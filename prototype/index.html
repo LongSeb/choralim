@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="obsidian-amber">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CHORALIM — Acoustic-Aware Guitar Transcription Studio</title>
+  <title>Choralim · Browser prototype</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -22,70 +22,51 @@
         </a>
         <div class="header-divider"></div>
         <div class="brand-lockup">
-          <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="2" y="2" width="20" height="20" rx="3" stroke="rgba(255,255,255,0.2)" stroke-width="1.2" />
-            <path d="M6 15.5V8.5M10 17.5V6.5M14 15V9M18 13.5V10.5" stroke="url(#brandAmber)" stroke-width="1.7" stroke-linecap="round" />
-            <defs>
-              <linearGradient id="brandAmber" x1="6" y1="6" x2="18" y2="18" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#FFD9B8" />
-                <stop offset="0.55" stop-color="#FFAE78" />
-                <stop offset="1" stop-color="#FF7A2E" />
-              </linearGradient>
-            </defs>
-          </svg>
-          <span class="brand-name">CHORALIM</span>
-          <span class="brand-tag">STUDIO 1.0</span>
+          <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M1 12h22M8.5 3v18M15.5 3v18" stroke="currentColor" />
+          <circle cx="12" cy="12" r="2" fill="var(--accent-primary)" />
+        </svg>
+          <span class="brand-name">Choralim</span>
+          <span class="brand-tag">Prototype</span>
         </div>
       </div>
 
       <nav class="workspace-tabs" role="tablist" aria-label="Studio Workspaces">
-        <button class="ws-tab active" data-workspace="calibrate" role="tab" aria-selected="true">
+        <button class="ws-tab active" data-workspace="calibrate" aria-controls="ws-calibrate" role="tab" aria-selected="true">
           <span class="ws-num">01</span>
           <span class="ws-label">Calibrate</span>
-          <span class="ws-status-dot" id="tabCalDot" title="Calibration Status"></span>
+          <span class="ws-status-dot" id="tabCalDot" aria-hidden="true"></span>
         </button>
-        <button class="ws-tab" data-workspace="signal" role="tab" aria-selected="false">
+        <button class="ws-tab" data-workspace="signal" aria-controls="ws-signal" role="tab" aria-selected="false">
           <span class="ws-num">02</span>
-          <span class="ws-label">Signal Chain</span>
+          <span class="ws-label">Signal</span>
         </button>
-        <button class="ws-tab" data-workspace="record" role="tab" aria-selected="false">
+        <button class="ws-tab" data-workspace="record" aria-controls="ws-record" role="tab" aria-selected="false">
           <span class="ws-num">03</span>
-          <span class="ws-label">Record &amp; Tab</span>
+          <span class="ws-label">Record &amp; tab</span>
         </button>
       </nav>
 
       <div class="header-audio-bar">
-        <div class="audio-source-wrap">
-          <svg class="inline-icon muted" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="2" y="4" width="12" height="8" rx="1.5" stroke="currentColor" stroke-width="1.2" />
-            <circle cx="5.5" cy="8" r="1.3" stroke="currentColor" stroke-width="1.1" />
-            <circle cx="10.5" cy="8" r="1.3" stroke="currentColor" stroke-width="1.1" />
-          </svg>
-          <select id="audioSourceSelect" class="studio-select compact" aria-label="Audio Interface Source">
-            <option value="scarlett">Focusrite Scarlett 2i2 · Inst 1 (DI)</option>
-            <option value="apollo">UAD Apollo Twin X · Hi-Z</option>
-            <option value="sm57">Shure SM57 · Acoustic Mic</option>
-          </select>
+        <select class="studio-select compact theme-select" id="themeSelect" aria-label="Theme">
+          <option value="obsidian-amber">Obsidian Amber</option>
+          <option value="royal-purple">Royal Purple</option>
+        </select>
+
+        <div class="header-gain-group" title="Synth gain (Drag vertically or scroll)">
+          <span class="micro-label">SYNTH</span>
+          <div class="rotary-knob mini" data-knob="inputGain" data-min="-12" data-max="24" data-value="0" data-default="0" data-unit=" dB" tabindex="0" role="slider" aria-label="Synth gain"></div>
+          <span class="mono micro-val" id="inputGainReadout">0.0 dB</span>
         </div>
 
-        <div class="telemetry-pill mono" id="engineTelemetry" title="Sample Rate · Buffer Size · Round-Trip Latency">
-          48 kHz · 64 smpl · 3.8 ms
-        </div>
-
-        <div class="header-gain-group" title="Input Gain (Drag vertically or scroll)">
-          <span class="micro-label">IN GAIN</span>
-          <div class="rotary-knob mini" data-knob="inputGain" data-min="-12" data-max="24" data-value="6" data-default="6" data-unit=" dB" tabindex="0" role="slider" aria-label="Input Gain"></div>
-          <span class="mono micro-val" id="inputGainReadout">+6.0 dB</span>
-        </div>
-
-        <div class="peak-meter-wrap" title="Real-Time Input Peak Meter (dBFS)">
+        <div class="peak-meter-wrap" title="Input peak">
           <canvas id="headerPeakMeter" width="96" height="22"></canvas>
-          <span class="clip-led" id="headerClipLed" title="Input Clip Indicator"></span>
+          <span class="clip-led" id="headerClipLed" title="Input clip indicator">CLIP</span>
         </div>
 
         <button id="liveInputToggle" class="btn-live-input" type="button" aria-pressed="false">
           <span class="live-dot"></span>
-          <span class="live-label">Use Live Input</span>
+          <span class="live-label">Use live input</span>
         </button>
       </div>
     </header>
@@ -96,18 +77,19 @@
       <!-- ================================================================ -->
       <!-- WORKSPACE 01: PER-STRING ACOUSTIC CALIBRATION STUDIO             -->
       <!-- ================================================================ -->
-      <section class="workspace-pane active" id="ws-calibrate" aria-label="Per-String Acoustic Calibration Studio">
+      <div id="calibrate" class="workspace-anchor"></div>
+      <section class="workspace-pane active" id="ws-calibrate" role="tabpanel" aria-label="Tuning and string references">
         <div class="pane-toolbar">
           <div class="toolbar-group">
             <span class="toolbar-label">INSTRUMENT</span>
             <div class="segmented-control" id="stringCountControl" role="group" aria-label="String Count">
-              <button type="button" class="seg-btn active" data-strings="6">6-String</button>
-              <button type="button" class="seg-btn" data-strings="7">7-String</button>
+              <button type="button" class="seg-btn active" aria-pressed="true" data-strings="6">6-String</button>
+              <button type="button" class="seg-btn" aria-pressed="false" data-strings="7">7-String</button>
             </div>
           </div>
 
           <div class="toolbar-group">
-            <label for="tuningPresetSelect" class="toolbar-label">TUNING PRESET</label>
+            <label for="tuningPresetSelect" class="toolbar-label">TUNING</label>
             <select id="tuningPresetSelect" class="studio-select">
               <option value="e_standard">E Standard (E A D G B E)</option>
               <option value="drop_d">Drop D (D A D G B E)</option>
@@ -125,7 +107,7 @@
                 <rect x="5.5" y="2" width="5" height="8" rx="2.5" stroke="currentColor" stroke-width="1.2" />
                 <path d="M3.5 7.5C3.5 10 5.5 12 8 12C10.5 12 12.5 10 12.5 7.5M8 12V14.5M5.5 14.5H10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
               </svg>
-              <span>Acoustic Mic Mode</span>
+              <span>Room level</span>
             </button>
           </div>
 
@@ -137,39 +119,22 @@
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M3 8H13M8 3L13 8L8 13" stroke="currentColor" stroke-width="1.3" stroke-linecap="square" />
               </svg>
-              <span>Pluck Selected</span>
+              <span>Play string</span>
             </button>
-            <button type="button" class="btn-amber" id="autoCalibrateBtn">
+            <button type="button" class="btn-primary" id="autoCalibrateBtn">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3" />
                 <circle cx="8" cy="8" r="2" fill="currentColor" />
               </svg>
-              <span>Auto-Calibrate All</span>
+              <span>Play all strings</span>
             </button>
           </div>
         </div>
 
-        <!-- Acoustic Mic Mode Sub-Panel (shown when SM57 or Acoustic Mic Mode active) -->
         <div class="acoustic-mic-banner hidden" id="acousticMicPanel">
-          <div class="acoustic-banner-left">
-            <span class="status-badge info">ACOUSTIC MIC ENGINE</span>
-            <span class="acoustic-desc">Room-compensated transient separation enabled for condenser &amp; dynamic microphones (Shure SM57 / Neumann KM184).</span>
-          </div>
-          <div class="acoustic-metrics">
-            <div class="acoustic-metric">
-              <span class="micro-label">ROOM NOISE FLOOR</span>
-              <span class="mono metric-val green" id="roomNoiseFloorVal">-62.4 dBFS</span>
-            </div>
-            <div class="acoustic-metric">
-              <span class="micro-label">BLEED REJECTION</span>
-              <span class="mono metric-val">Spectral Gate · Active</span>
-            </div>
-            <div class="acoustic-metric">
-              <span class="micro-label">MIC READINESS</span>
-              <span class="mono metric-val amber" id="micReadinessVal">94.2% · Optimal</span>
-            </div>
-            <button type="button" class="btn-subtle compact" id="measureNoiseBtn">Sample Room Noise</button>
-          </div>
+          <span>Enable live input, mute the strings and check the level in the room.</span>
+          <output class="mono" id="roomNoiseFloorVal">No input</output>
+          <button type="button" class="btn-secondary" id="measureNoiseBtn" disabled>Read RMS level</button>
         </div>
 
         <div class="calibrate-grid">
@@ -178,10 +143,10 @@
             <div class="studio-panel">
               <div class="panel-header">
                 <div class="panel-title-group">
-                  <h2 class="panel-title">Per-String Harmonic Calibration</h2>
-                  <span class="panel-sub">Pluck each open string to lock fundamental pitch &amp; Fletcher inharmonicity coefficient (B)</span>
+                  <h2 class="panel-title">Open strings</h2>
+                  <span class="panel-sub">Play a reference note, or turn on live input and pluck one string at a time.</span>
                 </div>
-                <span class="mono panel-badge" id="calProgressBadge">0 / 6 LOCKED</span>
+                <span class="mono panel-badge" id="calProgressBadge" role="status">0 / 6 played</span>
               </div>
 
               <div class="string-matrix-head mono">
@@ -189,7 +154,7 @@
                 <span>GAUGE</span>
                 <span>TUNING</span>
                 <span>TARGET</span>
-                <span>INHARMONICITY</span>
+                <span>MODEL B</span>
                 <span>STATUS</span>
                 <span></span>
               </div>
@@ -201,50 +166,32 @@
             <div class="studio-panel profile-card">
               <div class="panel-header">
                 <div class="panel-title-group">
-                  <h2 class="panel-title">Guitar Acoustic Profile</h2>
-                  <span class="panel-sub">Used by Choralim's string-assignment model to disambiguate identical fret positions</span>
+                  <h2 class="panel-title">Guitar setup</h2>
+                  <span class="panel-sub">Use a different setup when you change tuning or pickups.</span>
                 </div>
-                <span class="status-badge locked" id="profileSavedBadge">ACTIVE PROFILE</span>
+                <span class="mono" id="profileTuningSummary"></span>
               </div>
 
               <div class="profile-form-row">
                 <div class="field-group grow">
-                  <label for="profileNameInput" class="micro-label">PROFILE NAME</label>
-                  <input id="profileNameInput" type="text" class="studio-input" value="Stratocaster · Neck Pickup · E Standard" />
+                  <label for="profileNameInput" class="micro-label">GUITAR</label>
+                  <input id="profileNameInput" type="text" class="studio-input" value="Electric guitar" />
                 </div>
                 <div class="field-group">
-                  <label for="pickupCharSelect" class="micro-label">PICKUP / TRANSDUCER</label>
+                  <label for="pickupCharSelect" class="micro-label">PICKUP OR MIC</label>
                   <select id="pickupCharSelect" class="studio-select">
                     <option value="sc_neck">Single-Coil · Neck</option>
                     <option value="sc_bridge">Single-Coil · Bridge</option>
-                    <option value="humbucker">Humbucker · PAF Warm</option>
+                    <option value="humbucker">Humbucker</option>
                     <option value="active">Active Ceramic · High Output</option>
                     <option value="mic">Acoustic Mic · Cardioid</option>
                   </select>
                 </div>
               </div>
 
-              <div class="profile-telemetry-grid">
-                <div class="telemetry-box">
-                  <span class="micro-label">INHARM. SEPARATION</span>
-                  <span class="mono big-stat green" id="inharmScoreVal">98.6%</span>
-                  <span class="micro-note">Cross-string disambiguation</span>
-                </div>
-                <div class="telemetry-box">
-                  <span class="micro-label">FLETCHER MODEL FIT</span>
-                  <span class="mono big-stat" id="fletcherFitVal">R² 0.994</span>
-                  <span class="micro-note">Partials H1–H8 tracked</span>
-                </div>
-                <div class="telemetry-box">
-                  <span class="micro-label">ACTIVE TUNING</span>
-                  <span class="mono big-stat amber" id="profileTuningSummary">E A D G B E</span>
-                  <span class="micro-note" id="profileScaleNote">25.5" Scale · 6-String</span>
-                </div>
-              </div>
-
               <div class="profile-footer">
-                <span class="mono muted-copy" id="profileSaveNote">Profile synced to Transcription Engine</span>
-                <button type="button" class="btn-secondary" id="saveProfileBtn">Save Profile</button>
+                <span class="muted-copy">Saves the open notes and pickup setting.</span>
+                <button type="button" class="btn-secondary" id="saveProfileBtn">Download setup (.json)</button>
               </div>
             </div>
           </div>
@@ -254,15 +201,15 @@
             <div class="studio-panel tuner-panel">
               <div class="panel-header">
                 <div class="panel-title-group">
-                  <h2 class="panel-title">Precision Chromatic Strobe Tuner</h2>
-                  <span class="panel-sub" id="tunerSourceHint">Studio Demo Engine · Click any string or enable Live Input</span>
+                  <h2 class="panel-title">Tuner</h2>
+                  <span class="panel-sub" id="tunerSourceHint">Reference pitch · Enable live input for a reading.</span>
                 </div>
                 <span class="mono status-badge" id="tunerLockPill">STANDBY</span>
               </div>
 
               <div class="tuner-readout-row">
                 <div class="tuner-note-block">
-                  <span class="micro-label">DETECTED PITCH</span>
+                  <span class="micro-label">NOTE</span>
                   <div class="tuner-note-display">
                     <span class="tuner-note mono" id="tunerNoteName">E2</span>
                     <span class="tuner-string-tag mono" id="tunerStringTag">STR 6</span>
@@ -271,7 +218,7 @@
                 <div class="tuner-metrics-block">
                   <div class="tuner-metric">
                     <span class="micro-label">MEASURED</span>
-                    <span class="mono tuner-val" id="tunerMeasuredHz">82.41 Hz</span>
+                    <span class="mono tuner-val" id="tunerMeasuredHz">—</span>
                   </div>
                   <div class="tuner-metric">
                     <span class="micro-label">TARGET</span>
@@ -279,7 +226,7 @@
                   </div>
                   <div class="tuner-metric">
                     <span class="micro-label">DEVIATION</span>
-                    <span class="mono tuner-val green" id="tunerCentsVal">0.0¢</span>
+                    <span class="mono tuner-val green" id="tunerCentsVal">—</span>
                   </div>
                 </div>
               </div>
@@ -301,12 +248,12 @@
             <div class="studio-panel spectrum-panel">
               <div class="panel-header">
                 <div class="panel-title-group">
-                  <h2 class="panel-title">Harmonic Spectrum &amp; Fletcher Inharmonicity</h2>
-                  <span class="panel-sub">Real-time overtone stretch f<sub>n</sub> = n·f<sub>0</sub>·√(1 + B·n²) separates open vs. fretted strings</span>
+                  <h2 class="panel-title">Overtone stretch</h2>
+                  <span class="panel-sub">Example only. The curve shows how string stiffness (B) pulls the higher overtones sharp.</span>
                 </div>
-                <div class="spectrum-kpis mono">
-                  <span class="kpi-chip">B = <strong id="spectrumBVal">1.84×10⁻⁴</strong></span>
-                  <span class="kpi-chip amber">H6 <strong id="spectrumH6Val">+4.2¢</strong></span>
+                <div class="spectrum-values mono">
+                  <span class="partial-value">B = <strong id="spectrumBVal">1.84×10⁻⁴</strong></span>
+                  <span class="partial-value accent">H6 <strong id="spectrumH6Val">+4.2¢</strong></span>
                 </div>
               </div>
               <div class="canvas-frame">
@@ -320,42 +267,42 @@
         <div class="studio-panel fretboard-panel">
           <div class="panel-header compact">
             <div class="panel-title-group inline">
-              <h2 class="panel-title">Interactive Neck Verification</h2>
-              <span class="panel-sub">Click any open string or fret to audition Karplus-Strong synthesis and verify harmonic response</span>
+              <h2 class="panel-title">Fretboard</h2>
+              <span class="panel-sub">Choose a fret to hear the note.</span>
             </div>
-            <span class="mono muted-copy" id="calFretReadout">Ready · Click any fret to audition</span>
+            <span class="mono muted-copy" id="calFretReadout"></span>
           </div>
           <div class="fretboard-mount" id="calibrateFretboard"></div>
         </div>
       </section>
 
       <!-- ================================================================ -->
-      <!-- WORKSPACE 02: DUAL-PATH SIGNAL CHAIN & NEURAL DSP PLUGIN HOST    -->
+      <!-- WORKSPACE 02: DRY AND MONITOR PATHS    -->
       <!-- ================================================================ -->
-      <section class="workspace-pane" id="ws-signal" aria-label="Dual-Path Signal Chain and Plugin Host">
+      <div id="signal" class="workspace-anchor"></div>
+      <section class="workspace-pane" id="ws-signal" role="tabpanel" aria-label="Signal path and monitor effects">
         <div class="pane-toolbar">
           <div class="toolbar-group">
-            <span class="toolbar-label">DUAL-PATH MONITOR ROUTING</span>
-            <span class="status-badge di">PATH A: LOSSLESS DRY DI</span>
-            <span class="status-badge amber">PATH B: VST3 / AU MONITOR</span>
+            <span class="toolbar-label">MONITOR</span>
+            <span class="panel-sub">Listen to the synth guitar. Live input feeds the tuner and note tracker only.</span>
           </div>
           <div class="toolbar-spacer"></div>
           <div class="toolbar-actions">
             <div class="segmented-control" id="monitorPathCompare" role="group" aria-label="Audition Path">
-              <button type="button" class="seg-btn" data-path="dry">Audition Dry DI (Path A)</button>
-              <button type="button" class="seg-btn active" data-path="amp">Audition Amp Chain (Path B)</button>
+              <button type="button" class="seg-btn" aria-pressed="false" data-path="dry">Dry DI</button>
+              <button type="button" class="seg-btn active" aria-pressed="true" data-path="amp">Amp chain</button>
             </div>
             <button type="button" class="btn-secondary" id="pluckRiffSignalBtn">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M5 3.5L12.5 8L5 12.5V3.5Z" fill="currentColor" />
               </svg>
-              <span>Play Blues Lick</span>
+              <span>Play lick</span>
             </button>
-            <button type="button" class="btn-amber" id="strumTestChordBtn">
+            <button type="button" class="btn-primary" id="strumTestChordBtn">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M2.5 11.5L13.5 4.5M5 13L11.5 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
               </svg>
-              <span>Strum Test Chord</span>
+              <span>Strum chord</span>
             </button>
           </div>
         </div>
@@ -364,16 +311,16 @@
         <div class="signal-architecture">
           <div class="signal-node input-node">
             <div class="node-kicker mono">INPUT STAGE</div>
-            <div class="node-title" id="signalInputLabel">Scarlett 2i2 · Inst 1</div>
-            <div class="node-meta mono">Hi-Z 1 MΩ · 24-bit / 48 kHz</div>
-            <div class="node-split-tag mono">ZERO-LATENCY SPLIT</div>
+            <div class="node-title" id="signalInputLabel">Synth guitar</div>
+            <div class="node-meta mono">Web Audio</div>
+            <div class="node-split-tag mono">PRE-FX SPLIT</div>
           </div>
 
           <div class="signal-fork-svg" aria-hidden="true">
             <svg viewBox="0 0 64 148" preserveAspectRatio="none">
-              <path d="M0 74 H24 C36 74 36 34 48 34 H64" stroke="#7FB5FF" stroke-width="1.6" fill="none" stroke-opacity="0.75" />
-              <path d="M0 74 H24 C36 74 36 114 48 114 H64" stroke="#FF8F45" stroke-width="1.6" fill="none" stroke-opacity="0.85" />
-              <circle cx="24" cy="74" r="3.5" fill="#F3F1EE" />
+              <path d="M0 74 H24 C36 74 36 34 48 34 H64" stroke="var(--telemetry-di)" stroke-width="1.6" fill="none" stroke-opacity="0.75" />
+              <path d="M0 74 H24 C36 74 36 114 48 114 H64" stroke="var(--accent-primary)" stroke-width="1.6" fill="none" stroke-opacity="0.85" />
+              <circle cx="24" cy="74" r="3.5" fill="var(--ink-primary)" />
             </svg>
           </div>
 
@@ -382,15 +329,15 @@
             <div class="branch-card branch-di">
               <div class="branch-head">
                 <div class="branch-title-row">
-                  <span class="branch-pill di mono">PATH A · DRY DI TAP</span>
+                  <span class="branch-pill di mono">TAP A · DRY DI</span>
                   <span class="branch-arrow">→</span>
-                  <span class="branch-dest">Choralim AI Harmonic Transcription Engine</span>
+                  <span class="branch-dest">Before effects</span>
                 </div>
-                <span class="mono di-telemetry" id="diTapTelemetry">-14.2 dBFS · Clean Harmonic Extraction · Active</span>
+                <span class="mono di-telemetry" id="diTapTelemetry">No signal</span>
               </div>
               <div class="branch-body">
                 <canvas id="dryDiWaveformCanvas" width="520" height="44"></canvas>
-                <p class="branch-note">Pre-FX lossless tap guarantees high-gain amp saturation, fuzz, and lush plate reverb on Path B never degrade pitch or string-assignment accuracy.</p>
+                <p class="branch-note">The blue trace shows the synth before any effects. Change the amp gain and strum again.</p>
               </div>
             </div>
 
@@ -398,43 +345,44 @@
             <div class="branch-card branch-monitor">
               <div class="branch-head">
                 <div class="branch-title-row">
-                  <span class="branch-pill amber mono">PATH B · MONITOR TONE CHAIN</span>
+                  <span class="branch-pill accent mono">TAP B · MONITOR</span>
                   <span class="branch-arrow">→</span>
-                  <span class="branch-dest">VST3 / AU Plugin Host → Studio Monitors</span>
+                  <span class="branch-dest">Amp and effects</span>
                 </div>
-                <span class="mono monitor-telemetry" id="monitorChainTelemetry">3 Active Slots · 1.2 ms Plugin PDC · Stereo Out</span>
+                <span class="mono monitor-telemetry" id="monitorChainTelemetry"></span>
               </div>
               <div class="branch-body monitor-summary-row">
-                <span class="branch-note">Play through your favorite Neural DSP amp sim with studio feel while Choralim transcribes the pristine dry DI underneath.</span>
-                <button type="button" class="btn-subtle compact" id="openPluginDrawerBtn">+ Load VST3 / AU Plugin</button>
+                <span class="branch-note">The browser uses built-in effects. Desktop plug-in hosting is planned.</span>
+                <button type="button" class="btn-subtle compact" id="openPluginDrawerBtn">Add effect</button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Modular Studio Plugin Rack -->
+        <!-- Monitor effects -->
         <div class="plugin-rack-section">
           <div class="rack-header">
-            <span class="toolbar-label">PATH B · MODULAR VST3 / AU INSERT RACK</span>
-            <span class="mono muted-copy">Drag knobs vertically or scroll · Double-click knob to reset</span>
+            <span class="toolbar-label">MONITOR EFFECTS</span>
+            <span class="mono muted-copy">Drag up or down. Double-click to reset.</span>
           </div>
 
           <div class="plugin-rack" id="pluginRack">
-            <!-- Rendered dynamically by app.js so slots can be added, bypassed, removed, and synced with Native UI -->
+            <!-- Built-in effects are rendered by app.js. -->
           </div>
         </div>
       </section>
 
       <!-- ================================================================ -->
-      <!-- WORKSPACE 03: RECORD, AI TRANSCRIPTION & INTERACTIVE TAB EDITOR  -->
+      <!-- WORKSPACE 03: RECORD & TAB  -->
       <!-- ================================================================ -->
-      <section class="workspace-pane" id="ws-record" aria-label="AI Transcription and Interactive Tablature Editor">
+      <div id="record" class="workspace-anchor"></div>
+      <section class="workspace-pane" id="ws-record" role="tabpanel" aria-label="Take and tab editor">
         <!-- Transport & Take Controls -->
         <div class="transport-bar">
           <div class="transport-primary">
-            <button type="button" class="btn-record" id="recordTakeBtn">
+            <button type="button" class="btn-record" id="recordTakeBtn" title="Replace the take with the selected example (R)">
               <span class="rec-dot"></span>
-              <span id="recordBtnLabel">Record Take</span>
+              <span id="recordBtnLabel">Run demo take</span>
             </button>
 
             <button type="button" class="btn-transport" id="playPauseBtn" title="Play / Pause (Space)">
@@ -482,43 +430,42 @@
 
           <div class="transport-secondary">
             <div class="punch-group">
-              <select id="punchBarSelect" class="studio-select compact" aria-label="Select Punch-In Bar">
+              <select id="punchBarSelect" class="studio-select compact" aria-label="Select Punch in">
                 <option value="0">Bar 1</option>
                 <option value="1">Bar 2</option>
                 <option value="2" selected>Bar 3</option>
                 <option value="3">Bar 4</option>
               </select>
-              <button type="button" class="btn-subtle compact" id="punchInBtn" title="Punch-In Re-Record Selected Bar">
-                Punch-In Bar
+              <button type="button" class="btn-subtle compact" id="punchInBtn" title="Replace this bar with the demo phrase (Shift+R)">
+                Demo punch
               </button>
             </div>
 
             <div class="transport-divider"></div>
 
             <select id="demoTakeSelect" class="studio-select compact take-select" aria-label="Select Take">
-              <option value="mayer">Take 01 · Neo-Soul Clean (Mayer Style)</option>
-              <option value="blues">Take 02 · Blues Double-Stops</option>
-              <option value="prog7">Take 03 · 7-String Prog Riff</option>
+              <option value="mayer">Take 01 · Clean arpeggio</option>
+              <option value="blues">Take 02 · Blues double-stops</option>
+              <option value="prog7">Take 03 · 7-string prog riff</option>
             </select>
 
-            <button type="button" class="btn-amber compact" id="openExportBtn">
+            <button type="button" class="btn-primary compact" id="openExportBtn">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M8 2.5V10.5M4.5 7L8 10.5L11.5 7M3 13H13" stroke="currentColor" stroke-width="1.3" stroke-linecap="square" />
               </svg>
-              <span>Export Tab</span>
+              <span>Export tab</span>
             </button>
           </div>
         </div>
 
-        <!-- Live Recorded DI Waveform Strip -->
+        <!-- Four-bar onset overview -->
         <div class="waveform-strip">
           <div class="waveform-meta">
-            <span class="branch-pill di mono">DRY DI CAPTURE</span>
-            <span class="mono muted-copy" id="takeAccuracyReadout">Avg Confidence: 97.4% · 2 Ambiguous Positions Flagged</span>
+            <span class="mono muted-copy" id="takeSummary"></span>
             <span class="mono muted-copy right" id="takeTuningReadout">E Standard · 4/4 · 16th Grid</span>
           </div>
           <div class="waveform-canvas-wrap" id="recordWaveformWrap">
-            <canvas id="recordWaveformCanvas" width="1200" height="54"></canvas>
+            <canvas id="recordWaveformCanvas" aria-label="Take overview. Each mark is a note, with string 1 at the top." width="1200" height="54"></canvas>
           </div>
         </div>
 
@@ -526,12 +473,12 @@
         <div class="studio-panel tab-editor-panel">
           <div class="panel-header compact">
             <div class="panel-title-group inline">
-              <h2 class="panel-title">Interactive Tablature Staff</h2>
-              <span class="panel-sub">Click any note to inspect or type 0–24 · Click empty beat to add note · Amber underline marks alternate string candidates</span>
+              <h2 class="panel-title">Tablature</h2>
+              <span class="panel-sub">Choose a note and type a fret (0–24). Select an empty space to add a note.</span>
             </div>
             <div class="tab-legend mono">
-              <span class="legend-item"><i class="dot-conf-warn"></i> Alt Pos Candidate</span>
-              <span class="legend-item"><i class="dot-playing"></i> Active Playhead</span>
+              <span class="legend-item"><i class="dot-conf-warn"></i> Check string · [ ]</span>
+              <span class="legend-item"><i class="dot-playing"></i> Playhead</span>
             </div>
           </div>
 
@@ -542,11 +489,11 @@
           </div>
         </div>
 
-        <!-- Precision Note Inspector Bar -->
+        <!-- Selected note -->
         <div class="note-inspector-bar" id="noteInspectorBar">
           <div class="inspector-section inspector-summary">
             <span class="micro-label">SELECTED NOTE</span>
-            <div class="inspector-note-title mono" id="inspNoteTitle">Click any note on the tab staff to inspect</div>
+            <div class="inspector-note-title mono" id="inspNoteTitle" role="status">Select a note.</div>
           </div>
 
           <div class="inspector-divider"></div>
@@ -554,25 +501,25 @@
           <div class="inspector-section">
             <span class="micro-label">FRET (TYPE 0–24)</span>
             <div class="fret-stepper">
-              <button type="button" class="step-btn" id="inspFretDec" disabled>-</button>
+              <button type="button" class="step-btn" id="inspFretDec" aria-label="Decrease fret" disabled>-</button>
               <span class="mono fret-val-box" id="inspFretVal">—</span>
-              <button type="button" class="step-btn" id="inspFretInc" disabled>+</button>
+              <button type="button" class="step-btn" id="inspFretInc" aria-label="Increase fret" disabled>+</button>
             </div>
           </div>
 
           <div class="inspector-divider"></div>
 
           <div class="inspector-section alt-pos-section">
-            <span class="micro-label">SAME-PITCH ALTERNATE STRING</span>
+            <span class="micro-label">SAME PITCH · ALT + ↑ / ↓</span>
             <div class="alt-pos-controls">
-              <button type="button" class="btn-amber compact" id="moveAltStringBtn" disabled>
+              <button type="button" class="btn-primary compact" id="moveAltStringBtn" disabled>
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M4 5H12M9.5 2.5L12 5L9.5 7.5M12 11H4M6.5 8.5L4 11L6.5 13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="square" />
                 </svg>
-                <span>Move to Alternate String</span>
+                <span>Move to alternate string</span>
               </button>
               <div class="alt-pos-pills mono" id="altPosPills">
-                <span class="muted-copy">Select a note to compute string options</span>
+                <span class="muted-copy">Select a note.</span>
               </div>
             </div>
           </div>
@@ -595,7 +542,7 @@
           <div class="inspector-spacer"></div>
 
           <div class="inspector-actions">
-            <button type="button" class="btn-subtle compact" id="confirmNoteBtn" disabled title="Mark confidence 100% verified">Verify</button>
+            <button type="button" class="btn-subtle compact" id="confirmNoteBtn" disabled title="Keep this position (Enter)">Keep position</button>
             <button type="button" class="btn-danger compact" id="deleteNoteBtn" disabled title="Delete selected note (Backspace)">Delete</button>
           </div>
         </div>
@@ -604,10 +551,10 @@
         <div class="studio-panel fretboard-panel">
           <div class="panel-header compact">
             <div class="panel-title-group inline">
-              <h2 class="panel-title">Synchronized Fretboard Visualizer</h2>
-              <span class="panel-sub">Amber = active/selected note · Dashed blue = valid alternate string positions (click ghost position to move note!)</span>
+              <h2 class="panel-title">Fretboard</h2>
+              <span class="panel-sub">Choose a dashed marker to move the note without changing pitch.</span>
             </div>
-            <span class="mono muted-copy" id="recordFretReadout">Click any fret to audition</span>
+            <span class="mono muted-copy" id="recordFretReadout">Choose a fret to hear it.</span>
           </div>
           <div class="fretboard-mount" id="recordFretboard"></div>
         </div>
@@ -618,25 +565,25 @@
     <footer class="studio-footer mono">
       <div class="footer-left">
         <span class="footer-status-dot" id="footerEngineDot"></span>
-        <span id="footerStatusText">Studio Demo Engine Ready · Karplus-Strong Synthesis + Web Audio DSP</span>
+        <span id="footerStatusText">Synth guitar · Demo takes</span>
       </div>
       <div class="footer-right">
         <span id="footerStringTuning">6-STRING · E STANDARD</span>
         <span class="footer-sep">|</span>
-        <span>PATH A: DRY DI LOCKED</span>
+        <span>R · TAKE</span>
         <span class="footer-sep">|</span>
-        <span>SPACE: PLAY/PAUSE</span>
+        <span>SPACE · PLAY / PAUSE</span>
       </div>
     </footer>
   </div>
 
-  <!-- ==================== MODAL: LOAD VST3 / AU PLUGIN ==================== -->
+  <!-- ==================== MODAL: ADD MONITOR EFFECT ==================== -->
   <div class="modal-backdrop hidden" id="pluginDrawerModal" role="dialog" aria-modal="true" aria-labelledby="pluginModalTitle">
     <div class="studio-modal">
       <div class="modal-header">
         <div>
-          <h3 class="modal-title" id="pluginModalTitle">Load VST3 / AU Plugin into Path B</h3>
-          <p class="modal-sub">Scanned from /Library/Audio/Plug-Ins/VST3 &amp; C:\Program Files\Common Files\VST3</p>
+          <h3 class="modal-title" id="pluginModalTitle">Add a monitor effect</h3>
+          <p class="modal-sub">These controls adjust the synth’s amp, EQ and reverb.</p>
         </div>
         <button type="button" class="modal-close" data-close-modal="pluginDrawerModal" aria-label="Close">×</button>
       </div>
@@ -646,35 +593,19 @@
     </div>
   </div>
 
-  <!-- ==================== MODAL: NEURAL DSP NATIVE UI PREVIEW ==================== -->
+  <!-- ==================== MODAL: AMP PREVIEW ==================== -->
   <div class="modal-backdrop hidden" id="nativeUiModal" role="dialog" aria-modal="true" aria-labelledby="nativeUiTitle">
     <div class="studio-modal native-ui-modal">
       <div class="native-window-chrome">
         <div class="native-chrome-left">
-          <span class="mac-dot"></span>
-          <span class="mac-dot"></span>
-          <span class="mac-dot"></span>
-          <span class="native-title mono" id="nativeUiTitle">Neural DSP — Archetype: John Mayer X (VST3 · 64-bit)</span>
+          <span class="native-title mono" id="nativeUiTitle">Amp controls · Web Audio demo</span>
         </div>
         <div class="native-chrome-right">
-          <span class="mono native-badge">OVERSAMPLING: HIGH</span>
-          <span class="mono native-badge">PATH B MONITOR ONLY</span>
           <button type="button" class="modal-close" data-close-modal="nativeUiModal" aria-label="Close">×</button>
         </div>
       </div>
       <div class="native-amp-body">
-        <div class="native-grille">
-          <div class="native-grille-logo">
-            <span class="grille-sub">NEURAL DSP</span>
-            <span class="grille-main">ARCHETYPE: JOHN MAYER X</span>
-            <span class="grille-voicing mono" id="nativeVoicingReadout">SMOOTH OPERATOR · SILVERFACE CLEAN</span>
-          </div>
-          <div class="native-cab-strip mono">
-            <span>CABINET: 2×12 DUMBLE-STYLE OPEN BACK</span>
-            <span>MIC A: SHURE SM57 (AXIS 1.2")</span>
-            <span>MIC B: ROYER R-121 (RIBBON 2.4")</span>
-          </div>
-        </div>
+        <div class="mono" id="nativeVoicingReadout"></div>
         <div class="native-faceplate">
           <div class="native-faceplate-top">
             <div class="pilot-lamp-assembly">
@@ -682,11 +613,11 @@
               <span class="micro-label">POWER</span>
             </div>
             <div class="segmented-control" id="nativeAmpSwitch">
-              <button type="button" class="seg-btn active" data-amp="smooth">Smooth Operator</button>
-              <button type="button" class="seg-btn" data-amp="headroom">Headroom Hero</button>
-              <button type="button" class="seg-btn" data-amp="sig83">Signature 83</button>
+              <button type="button" class="seg-btn active" aria-pressed="true" data-amp="smooth">Clean</button>
+              <button type="button" class="seg-btn" aria-pressed="false" data-amp="headroom">Crunch</button>
+              <button type="button" class="seg-btn" aria-pressed="false" data-amp="sig83">Lead</button>
             </div>
-            <button type="button" class="btn-amber compact" id="nativeStrumBtn">Strum Test Chord</button>
+            <button type="button" class="btn-primary compact" id="nativeStrumBtn">Strum chord</button>
           </div>
           <div class="native-knobs-row" id="nativeKnobsRow">
             <!-- Synced knobs injected by app.js -->
@@ -701,15 +632,15 @@
     <div class="studio-modal export-modal">
       <div class="modal-header">
         <div>
-          <h3 class="modal-title" id="exportModalTitle">Export Transcription &amp; Tablature</h3>
-          <p class="modal-sub" id="exportSubtitle">6-String · E Standard · 88 BPM · 4 Measures</p>
+          <h3 class="modal-title" id="exportModalTitle">Export tab</h3>
+          <p class="modal-sub mono" id="exportSubtitle">6-String · E Standard · 88 BPM · 4 Measures</p>
         </div>
         <button type="button" class="modal-close" data-close-modal="exportModal" aria-label="Close">×</button>
       </div>
 
       <div class="export-format-tabs" id="exportFormatTabs">
         <button type="button" class="export-tab active" data-format="ascii">ASCII Tab (.txt)</button>
-        <button type="button" class="export-tab" data-format="gp">Guitar Pro 8 (.gp)</button>
+        <button type="button" class="export-tab" data-format="json">Take data (.json)</button>
         <button type="button" class="export-tab" data-format="musicxml">MusicXML (.musicxml)</button>
         <button type="button" class="export-tab" data-format="midi">Standard MIDI (.mid)</button>
       </div>
@@ -719,10 +650,10 @@
       </div>
 
       <div class="modal-footer">
-        <span class="mono muted-copy" id="exportMetaNote">Ready for download · All edits included</span>
+        <span class="mono muted-copy" id="exportMetaNote"></span>
         <div class="modal-footer-actions">
-          <button type="button" class="btn-secondary" id="copyExportBtn">Copy to Clipboard</button>
-          <button type="button" class="btn-amber" id="downloadExportBtn">Download File</button>
+          <button type="button" class="btn-secondary" id="copyExportBtn">Copy preview</button>
+          <button type="button" class="btn-primary" id="downloadExportBtn">Download</button>
         </div>
       </div>
     </div>

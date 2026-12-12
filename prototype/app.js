@@ -6,8 +6,36 @@
 (() => {
   'use strict';
 
+  const themeSelect = document.getElementById('themeSelect');
+  const root = document.documentElement;
+  try {
+    const saved = localStorage.getItem('choralim.theme');
+    if (saved === 'royal-purple' || saved === 'obsidian-amber') root.dataset.theme = saved;
+  } catch { /* Storage can be unavailable when opened from disk. */ }
+  themeSelect.value = root.dataset.theme;
+  themeSelect.addEventListener('change', () => {
+    root.dataset.theme = themeSelect.value;
+    try { localStorage.setItem('choralim.theme', themeSelect.value); } catch { /* Use this tab only. */ }
+  });
+
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const palette = {};
+  function refreshPalette() {
+    const style = getComputedStyle(root);
+    for (const key of ['border-hairline', 'border-emphasis', 'border-bright', 'accent-primary',
+      'accent-primary-soft', 'accent-primary-wash', 'ink-secondary', 'ink-muted-elevated',
+      'telemetry-di', 'telemetry-di-wash', 'telemetry-good', 'telemetry-good-wash',
+      'telemetry-warn', 'telemetry-clip', 'telemetry-clip-wash']) {
+      palette[key] = style.getPropertyValue('--' + key).trim();
+    }
+  }
+  new MutationObserver(refreshPalette).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  refreshPalette();
+
+  const needsReview = note => Number.isFinite(note.conf) && note.conf < 85;
+
   /* -------------------- MUSIC THEORY & TUNING CONSTANTS -------------------- */
-  const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const NOTE_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
 
   function midiToNoteName(midi) {
     const note = NOTE_NAMES[((midi % 12) + 12) % 12];
@@ -42,17 +70,11 @@
   const STRING_GAUGES = ['.010', '.013', '.017', '.026w', '.036w', '.046w', '.059w'];
   const STRING_BASE_B = [0.64e-4, 0.78e-4, 0.96e-4, 1.32e-4, 1.58e-4, 1.84e-4, 2.28e-4];
 
-  const AUDIO_SOURCES = {
-    scarlett: { label: 'Scarlett 2i2 · Inst 1', telemetry: '48 kHz · 64 smpl · 3.8 ms', isMic: false },
-    apollo:   { label: 'Apollo Twin X · Hi-Z',  telemetry: '48 kHz · 32 smpl · 2.4 ms', isMic: false },
-    sm57:     { label: 'Shure SM57 · Mic Pre',  telemetry: '48 kHz · 64 smpl · 4.1 ms', isMic: true  }
-  };
-
   /* -------------------- DEMO TAKES (64 16th-note steps = 4 bars) -------------------- */
   // Each note: { id, step (0..63), stringIdx (0..N-1), fret, tech, conf }
   const DEMO_TAKES = {
     mayer: {
-      title: 'Take 01 · Neo-Soul Clean (Mayer Style)',
+      title: 'Take 01 · Clean arpeggio',
       preset: 'e_standard',
       bpm: 88,
       notes: [
@@ -94,7 +116,7 @@
       ]
     },
     blues: {
-      title: 'Take 02 · Blues Double-Stops',
+      title: 'Take 02 · Blues double-stops',
       preset: 'e_standard',
       bpm: 94,
       notes: [
@@ -136,7 +158,7 @@
       ]
     },
     prog7: {
-      title: 'Take 03 · 7-String Prog Riff',
+      title: 'Take 03 · 7-string prog riff',
       preset: 'b_standard_7',
       bpm: 118,
       notes: [
@@ -180,85 +202,41 @@
     }
   };
 
-  /* -------------------- VST3 / AU PLUGIN CATALOG -------------------- */
+  // Additional controls adjust built-in Web Audio nodes in the monitor path.
   const PLUGIN_CATALOG = [
     {
-      uid: 'plini',
-      vendor: 'NEURAL DSP',
-      name: 'Archetype: Plini X',
-      category: 'Amp Suite · Boutique Clean & Lead',
-      format: 'VST3',
-      dspType: 'drive',
-      knobs: [
-        { key: 'drive', label: 'DRIVE', min: 0, max: 10, value: 4.5, def: 4.5 },
-        { key: 'tone',  label: 'BRIGHT', min: 0, max: 10, value: 6.2, def: 6.2 }
-      ]
+      uid: 'drive', name: 'Drive', category: 'Adds saturation to the amp.', dspType: 'drive',
+      knobs: [{ key: 'drive', label: 'DRIVE', min: 0, max: 10, value: 4.5, def: 4.5 }]
     },
     {
-      uid: 'gojira',
-      vendor: 'NEURAL DSP',
-      name: 'Archetype: Gojira X',
-      category: 'Amp Suite · High-Gain Modern',
-      format: 'VST3',
-      dspType: 'highgain',
-      knobs: [
-        { key: 'drive', label: 'GAIN', min: 0, max: 10, value: 7.4, def: 7.4 },
-        { key: 'tight', label: 'TIGHT', min: 0, max: 10, value: 6.8, def: 6.8 }
-      ]
+      uid: 'highgain', name: 'High gain', category: 'Pushes the amp harder.', dspType: 'highgain',
+      knobs: [{ key: 'drive', label: 'GAIN', min: 0, max: 10, value: 7.4, def: 7.4 }]
     },
     {
-      uid: 'proq3',
-      vendor: 'FABFILTER',
-      name: 'Pro-Q 3',
-      category: 'Dynamic Mastering EQ',
-      format: 'VST3',
-      dspType: 'eq',
-      knobs: [
-        { key: 'air',  label: 'AIR 8K', min: -6, max: 6, value: 2.2, def: 0 },
-        { key: 'low',  label: 'HPF CUT', min: 0, max: 10, value: 3.5, def: 3.5 }
-      ]
+      uid: 'eq', name: 'High shelf', category: 'Cuts or boosts treble above 3.1 kHz.', dspType: 'eq',
+      knobs: [{ key: 'air', label: 'GAIN dB', min: -6, max: 6, value: 2.2, def: 0 }]
     },
     {
-      uid: 'helix',
-      vendor: 'LINE 6',
-      name: 'Helix Native',
-      category: 'Multi-FX & Amp Modeler',
-      format: 'AU / VST3',
-      dspType: 'drive',
-      knobs: [
-        { key: 'drive', label: 'COMP', min: 0, max: 10, value: 4.0, def: 4.0 },
-        { key: 'tone',  label: 'PRES', min: 0, max: 10, value: 5.5, def: 5.5 }
-      ]
-    },
-    {
-      uid: 'valhalla',
-      vendor: 'VALHALLA DSP',
-      name: 'Valhalla VintageVerb',
-      category: 'Algorithmic Concert Reverb',
-      format: 'VST3',
-      dspType: 'reverb',
-      knobs: [
-        { key: 'mix',   label: 'MIX', min: 0, max: 100, value: 28, def: 28 },
-        { key: 'decay', label: 'DECAY', min: 0, max: 10, value: 4.6, def: 4.6 }
-      ]
+      uid: 'reverb', name: 'Plate send', category: 'Adds more of the plate return.', dspType: 'reverb',
+      knobs: [{ key: 'mix', label: 'SEND', min: 0, max: 100, value: 28, def: 28 }]
     }
   ];
 
   const MAYER_PRESETS = {
     slow_dancing: {
-      label: 'Slow Dancing Clean',
+      label: 'Clean',
       ampModel: 'smooth',
       gain: 3.6, bass: 5.8, mid: 6.4, treble: 5.4, presence: 5.8, master: 7.2,
       boost: 2.8, reverbMix: 34, reverbDecay: 4.8
     },
     gravity_edge: {
-      label: 'Gravity Edge',
+      label: 'Edge of breakup',
       ampModel: 'headroom',
       gain: 5.2, bass: 5.2, mid: 7.1, treble: 6.0, presence: 6.5, master: 7.6,
       boost: 5.4, reverbMix: 28, reverbDecay: 4.2
     },
     bold_as_drive: {
-      label: 'Bold As Drive',
+      label: 'Overdrive',
       ampModel: 'sig83',
       gain: 7.4, bass: 6.2, mid: 7.6, treble: 6.4, presence: 6.8, master: 7.0,
       boost: 7.2, reverbMix: 22, reverbDecay: 3.4
@@ -270,8 +248,7 @@
 
   const state = {
     workspace: 'calibrate',
-    audioSource: 'scarlett',
-    inputGainDb: 6.0,
+    inputGainDb: 0,
     liveInputActive: false,
     acousticMicMode: false,
 
@@ -279,19 +256,17 @@
     tuningPreset: 'e_standard',
     tuningMidis: [...TUNING_PRESETS.e_standard.midis],
     selectedCalString: 5, // Low E2 initially selected
-    calibratedStrings: new Set([0, 1, 2, 3, 4, 5]), // Pre-calibrated baseline so app feels alive; Reset clears it
-    measuredB: [...STRING_BASE_B],
-    isAutoCalibrating: false,
+    calibratedStrings: new Set(),
+    referenceTimer: null,
 
     tuner: {
       noteName: 'E2',
       stringIdx: 5,
       measuredHz: 82.41,
       targetHz: 82.41,
-      cents: -0.3,
-      displayCents: -0.3,
-      locked: true,
-      lastPluckTime: 0,
+      cents: 0,
+      displayCents: 0,
+      locked: false,
       activeB: 1.84e-4
     },
 
@@ -303,8 +278,7 @@
         id: 'slot_boost',
         type: 'pedal',
         slotTag: 'SLOT 01 · PRE-FX',
-        vendor: 'CHORALIM PEDALBOARD',
-        name: 'Justa Boost',
+        name: 'Clean boost',
         bypassed: false,
         removable: false,
         params: { boost: 2.8, tone: 5.6 }
@@ -312,9 +286,8 @@
       {
         id: 'slot_mayer',
         type: 'amp',
-        slotTag: 'SLOT 02 · AMP SIM (VST3)',
-        vendor: 'NEURAL DSP',
-        name: 'Archetype: John Mayer X',
+        slotTag: 'SLOT 02 · AMP DEMO',
+        name: 'Guitar amp',
         bypassed: false,
         removable: false,
         ampModel: 'smooth', // 'smooth' | 'headroom' | 'sig83'
@@ -324,8 +297,7 @@
         id: 'slot_plate',
         type: 'reverb',
         slotTag: 'SLOT 03 · POST-FX',
-        vendor: 'CHORALIM STUDIO FX',
-        name: 'Studio Plate Reverb',
+        name: 'Plate reverb',
         bypassed: false,
         removable: false,
         params: { mix: 34, decay: 4.8 }
@@ -347,7 +319,6 @@
     digitBuffer: '',
     digitTimer: null,
     activeFretHighlights: [], // [{ stringIdx, fret, expireAt }]
-    waveformPeaks: new Array(192).fill(0.08),
     exportFormat: 'ascii'
   };
 
@@ -513,7 +484,7 @@
       const now = this.ctx.currentTime;
 
       // Header input gain (-12 to +24 dB scaled musically)
-      const linearIn = Math.pow(10, (state.inputGainDb - 6) / 20);
+      const linearIn = Math.pow(10, state.inputGainDb / 20);
       this.inputGain.gain.setTargetAtTime(linearIn, now, 0.02);
 
       // Path A vs Path B audition switch
@@ -528,20 +499,20 @@
 
       // Extra plugin modifiers
       let extraDrive = 0;
-      let extraAirDb = 0;
+      let extraAirDb = boostSlot && !boostSlot.bypassed ? boostSlot.params.tone - 5.6 : 0;
       let extraReverbMix = 0;
       extras.forEach(p => {
-        if (p.dspType === 'drive') extraDrive += (p.params.drive || 4) * 0.35;
-        if (p.dspType === 'highgain') extraDrive += (p.params.drive || 7) * 0.85;
+        if (p.dspType === 'drive') extraDrive += p.params.drive * 0.35;
+        if (p.dspType === 'highgain') extraDrive += p.params.drive * 0.85;
         if (p.dspType === 'eq') extraAirDb += (p.params.air || 0);
-        if (p.dspType === 'reverb') extraReverbMix += (p.params.mix || 25) * 0.5;
+        if (p.dspType === 'reverb') extraReverbMix += p.params.mix * 0.5;
       });
 
-      // Slot 1: Justa Boost
+      // Slot 1: Boost
       const boostFactor = (!boostSlot || boostSlot.bypassed) ? 1.0 : (1.0 + boostSlot.params.boost * 0.16);
       this.boostGain.gain.setTargetAtTime(boostFactor, now, 0.02);
 
-      // Slot 2: Archetype: John Mayer X
+      // Slot 2: Amp
       if (!ampSlot || ampSlot.bypassed) {
         this.preDriveGain.gain.setTargetAtTime(1.0, now, 0.02);
         this.tubeShaper.curve = this.makeTubeCurve(0.8);
@@ -703,7 +674,6 @@
       this.liveAnalyser.fftSize = 2048;
 
       this.liveSource.connect(this.liveAnalyser);
-      this.liveSource.connect(this.diAnalyser);
       return true;
     }
 
@@ -759,7 +729,7 @@
       }
 
       if (bestCorr < 0.72 || bestLag <= 0) return null;
-      return { freq: sr / bestLag, rms, confidence: bestCorr };
+      return { freq: sr / bestLag, rms };
     }
   }
 
@@ -777,8 +747,10 @@
 
   function getAlternatePositions(midi, excludeStringIdx = -1) {
     const positions = [];
+    const selected = excludeStringIdx === -1 ? null : state.notes.find(n => n.id === state.selectedNoteId);
     for (let s = 0; s < state.stringCount; s++) {
       if (s === excludeStringIdx) continue;
+      if (selected && state.notes.some(n => n.step === selected.step && n.stringIdx === s)) continue;
       const fret = midi - state.tuningMidis[s];
       if (fret >= 0 && fret <= 24) {
         positions.push({ stringIdx: s, fret });
@@ -787,27 +759,6 @@
     // Sort by ergonomic comfort (frets 2..12 preferred)
     positions.sort((a, b) => Math.abs(a.fret - 6) - Math.abs(b.fret - 6));
     return positions;
-  }
-
-  function findBestPositionForMidi(midi) {
-    const all = getAlternatePositions(midi, -1);
-    return all.length ? all[0] : { stringIdx: 0, fret: Math.max(0, Math.min(24, midi - state.tuningMidis[0])) };
-  }
-
-  function generateWaveformForCurrentTake() {
-    const peaks = new Array(192).fill(0.05);
-    state.notes.forEach(n => {
-      const center = Math.floor((n.step / 64) * 192);
-      const decayLen = n.tech === 'PM' ? 4 : 11;
-      for (let k = 0; k < decayLen; k++) {
-        const idx = center + k;
-        if (idx >= 0 && idx < 192) {
-          const amp = (0.85 * Math.pow(0.76, k)) + (Math.random() * 0.08);
-          peaks[idx] = Math.min(0.96, Math.max(peaks[idx], amp));
-        }
-      }
-    });
-    state.waveformPeaks = peaks;
   }
 
   /* -------------------- HARDWARE ROTARY KNOB CONTROLLER -------------------- */
@@ -836,8 +787,8 @@
     if (!knobEl.querySelector('.knob-cap')) {
       knobEl.innerHTML = `
         <svg class="knob-arc-svg" viewBox="0 0 100 100" aria-hidden="true">
-          <path class="knob-track" d="${bgPath}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="5" stroke-linecap="round" />
-          <path class="knob-fill" d="${valPath}" fill="none" stroke="#FF8F45" stroke-width="5.5" stroke-linecap="round" />
+          <path class="knob-track" d="${bgPath}" fill="none" stroke="var(--border-emphasis)" stroke-width="5" stroke-linecap="round" />
+          <path class="knob-fill" d="${valPath}" fill="none" stroke="var(--accent-primary)" stroke-width="5.5" stroke-linecap="round" />
         </svg>
         <div class="knob-cap"><span class="knob-pointer"></span></div>
       `;
@@ -848,6 +799,8 @@
 
     const cap = knobEl.querySelector('.knob-cap');
     if (cap) cap.style.transform = `rotate(${angle.toFixed(1)}deg)`;
+    knobEl.setAttribute('aria-valuemin', min);
+    knobEl.setAttribute('aria-valuemax', max);
     knobEl.setAttribute('aria-valuenow', val.toFixed(1));
   }
 
@@ -864,8 +817,13 @@
       onChange(rounded);
     };
 
-    knobEl.addEventListener('mousedown', (e) => {
+    knobEl.addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      if (e.altKey) {
+        applyVal(Number(knobEl.dataset.default));
+        return;
+      }
+      knobEl.setPointerCapture(e.pointerId);
       knobEl.classList.add('dragging');
       const startY = e.clientY;
       const startVal = parseFloat(knobEl.dataset.value ?? 5);
@@ -875,23 +833,23 @@
 
       const onMove = (ev) => {
         const dy = startY - ev.clientY;
-        const speed = ev.shiftKey ? 420 : 150;
+        const speed = ev.shiftKey ? 1800 : 180;
         applyVal(startVal + (dy / speed) * range);
       };
       const onUp = () => {
         knobEl.classList.remove('dragging');
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        knobEl.removeEventListener('pointermove', onMove);
+        knobEl.removeEventListener('lostpointercapture', onUp);
       };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      knobEl.addEventListener('pointermove', onMove);
+      knobEl.addEventListener('lostpointercapture', onUp);
     });
 
     knobEl.addEventListener('wheel', (e) => {
       e.preventDefault();
       const min = parseFloat(knobEl.dataset.min ?? 0);
       const max = parseFloat(knobEl.dataset.max ?? 10);
-      const step = (max - min) / 40;
+      const step = (max - min) / (e.shiftKey ? 200 : 50);
       const cur = parseFloat(knobEl.dataset.value ?? 5);
       applyVal(cur + (e.deltaY < 0 ? step : -step));
     }, { passive: false });
@@ -904,7 +862,12 @@
     knobEl.addEventListener('keydown', (e) => {
       const min = parseFloat(knobEl.dataset.min ?? 0);
       const max = parseFloat(knobEl.dataset.max ?? 10);
-      const step = (max - min) / 25;
+      const step = (max - min) / (e.shiftKey ? 10 : 100);
+      if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        applyVal(e.key === 'Home' ? min : max);
+        return;
+      }
       const cur = parseFloat(knobEl.dataset.value ?? 5);
       if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
         e.preventDefault();
@@ -1048,11 +1011,11 @@
 
     if (mode === 'calibrate') {
       state.selectedCalString = stringIdx;
-      const bCoeff = STRING_BASE_B[stringIdx] * (1 + fret * 0.045);
-      updateTunerTarget(stringIdx, noteName, freq, freq, (Math.random() - 0.5) * 0.8, true, bCoeff);
+      const bCoeff = STRING_BASE_B[stringIdx] * 2 ** (fret / 6);
+      updateTunerTarget(stringIdx, noteName, null, freq, 0, false, bCoeff);
       document.getElementById('calFretReadout').textContent =
         `Auditioning Str ${stringIdx + 1} · Fret ${fret} · ${noteName} (${freq.toFixed(2)} Hz)`;
-      if (fret === 0) {
+      if (fret === 0 && !state.liveInputActive) {
         lockCalibratedString(stringIdx);
       } else {
         renderCalibrationMatrix();
@@ -1082,7 +1045,7 @@
       const hz = midiToFreq(midi);
       const isLocked = state.calibratedStrings.has(s);
       const isSelected = state.selectedCalString === s;
-      const bFormatted = `${(state.measuredB[s] * 1e4).toFixed(2)}e-4`;
+      const bFormatted = `${(STRING_BASE_B[s] * 1e4).toFixed(2)}e-4`;
 
       html += `
         <div class="string-row ${isSelected ? 'selected' : ''}" data-cal-row="${s}">
@@ -1094,13 +1057,16 @@
           <span class="str-freq mono">${hz.toFixed(2)} Hz</span>
           <span class="str-bval mono">B=${bFormatted}</span>
           <span class="str-status ${isLocked ? 'locked' : ''}">
-            <i class="dot"></i>${isLocked ? 'LOCKED' : 'READY'}
+            <i class="dot"></i>${isLocked ? (state.liveInputActive ? 'IN TUNE' : 'PLAYED') : '—'}
           </span>
-          <button type="button" class="str-pluck-btn" data-pluck-str="${s}">Pluck</button>
+          <button type="button" class="str-pluck-btn" data-pluck-str="${s}" aria-label="Play reference for string ${s + 1}">Play</button>
         </div>
       `;
     }
+    const focus = container.contains(document.activeElement) ? document.activeElement.dataset : null;
     container.innerHTML = html;
+    if (focus?.pluckStr) container.querySelector('[data-pluck-str="' + focus.pluckStr + '"]')?.focus({ preventScroll: true });
+    if (focus?.strTuning) container.querySelector('[data-str-tuning="' + focus.strTuning + '"]')?.focus({ preventScroll: true });
 
     // Bind row selection, manual per-string tuning change, and pluck button
     container.querySelectorAll('.string-row').forEach(row => {
@@ -1110,7 +1076,7 @@
         state.selectedCalString = s;
         const midi = state.tuningMidis[s];
         const hz = midiToFreq(midi);
-        updateTunerTarget(s, midiToNoteName(midi), hz, hz, 0, state.calibratedStrings.has(s), state.measuredB[s]);
+        updateTunerTarget(s, midiToNoteName(midi), null, hz, 0, false, STRING_BASE_B[s]);
         renderCalibrationMatrix();
       });
     });
@@ -1121,16 +1087,17 @@
         state.tuningMidis[s] = parseInt(sel.value, 10);
         state.tuningPreset = 'custom';
         document.getElementById('tuningPresetSelect').value = 'custom';
+        stopReferences();
         state.calibratedStrings.delete(s);
         syncTuningAcrossApp();
-        pluckOpenStringForCalibration(s);
+        playReference(s);
       });
     });
 
     container.querySelectorAll('.str-pluck-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const s = parseInt(btn.dataset.pluckStr, 10);
-        pluckOpenStringForCalibration(s);
+        playReference(s);
       });
     });
 
@@ -1139,18 +1106,10 @@
 
   function updateCalibrationSummary() {
     const lockedCount = [...state.calibratedStrings].filter(s => s < state.stringCount).length;
-    document.getElementById('calProgressBadge').textContent = `${lockedCount} / ${state.stringCount} LOCKED`;
+    document.getElementById('calProgressBadge').textContent = `${lockedCount} / ${state.stringCount} ${state.liveInputActive ? 'in tune' : 'played'}`;
 
     const tabDot = document.getElementById('tabCalDot');
     tabDot.classList.toggle('locked', lockedCount === state.stringCount);
-
-    const score = lockedCount === 0
-      ? 72.0
-      : Math.min(99.2, 82.4 + (lockedCount / state.stringCount) * 16.2);
-    document.getElementById('inharmScoreVal').textContent = `${score.toFixed(1)}%`;
-
-    const fit = lockedCount === 0 ? '0.880' : (0.945 + (lockedCount / state.stringCount) * 0.049).toFixed(3);
-    document.getElementById('fletcherFitVal').textContent = `R² ${fit}`;
 
     // Tuning summary (low to high standard guitar notation)
     const tuningLetters = [...state.tuningMidis]
@@ -1159,9 +1118,6 @@
       .map(m => NOTE_NAMES[m % 12])
       .join(' ');
     document.getElementById('profileTuningSummary').textContent = tuningLetters;
-    document.getElementById('profileScaleNote').textContent =
-      `${state.stringCount === 7 ? '26.5"' : '25.5"'} Scale · ${state.stringCount}-String`;
-
     const presetName = state.tuningPreset === 'custom'
       ? 'CUSTOM'
       : TUNING_PRESETS[state.tuningPreset].name.toUpperCase();
@@ -1177,22 +1133,21 @@
     state.tuner.targetHz = targetHz;
     state.tuner.cents = cents;
     state.tuner.locked = locked;
-    state.tuner.lastPluckTime = performance.now();
     if (bVal) state.tuner.activeB = bVal;
 
     document.getElementById('tunerNoteName').textContent = noteName;
     document.getElementById('tunerStringTag').textContent = `STR ${stringIdx + 1}`;
-    document.getElementById('tunerMeasuredHz').textContent = `${measuredHz.toFixed(2)} Hz`;
-    document.getElementById('tunerTargetHz').textContent = `${targetHz.toFixed(2)} Hz`;
-
+    const detected = measuredHz !== null;
+    document.getElementById('tunerMeasuredHz').textContent = detected ? measuredHz.toFixed(2) + ' Hz' : '—';
+    document.getElementById('tunerTargetHz').textContent = targetHz.toFixed(2) + ' Hz';
     const centsEl = document.getElementById('tunerCentsVal');
-    const sign = cents >= 0 ? '+' : '';
-    centsEl.textContent = `${sign}${cents.toFixed(1)}¢`;
-    centsEl.className = `mono tuner-val ${Math.abs(cents) <= 3.0 ? 'green' : 'amber'}`;
+    centsEl.textContent = detected ? (cents >= 0 ? '+' : '') + cents.toFixed(1) + '¢' : '—';
+    centsEl.className = 'mono tuner-val' + (locked ? ' green' : '');
 
     const pill = document.getElementById('tunerLockPill');
-    pill.textContent = locked ? `LOCKED · ${measuredHz.toFixed(2)} Hz` : 'TRACKING...';
-    pill.className = `mono status-badge ${locked ? 'locked' : 'amber'}`;
+    pill.textContent = !detected ? (state.liveInputActive ? 'LISTENING' : 'REFERENCE')
+      : locked ? 'IN TUNE' : Math.abs(cents) <= 3 ? 'ON PITCH' : cents > 0 ? 'SHARP' : 'FLAT';
+    pill.className = 'mono status-badge' + (locked ? ' locked' : '');
 
     const bMantissa = (state.tuner.activeB * 1e4).toFixed(2);
     document.getElementById('spectrumBVal').textContent = `${bMantissa}×10⁻⁴`;
@@ -1201,65 +1156,48 @@
   }
 
   function lockCalibratedString(stringIdx) {
-    const jitter = (Math.random() - 0.5) * 0.08e-4;
-    state.measuredB[stringIdx] = Math.max(0.45e-4, STRING_BASE_B[stringIdx] + jitter);
     state.calibratedStrings.add(stringIdx);
     renderCalibrationMatrix();
   }
 
-  function pluckOpenStringForCalibration(stringIdx) {
-    state.selectedCalString = stringIdx;
-    const midi = state.tuningMidis[stringIdx];
-    const targetHz = midiToFreq(midi);
-    const noteName = midiToNoteName(midi);
-
-    audio.pluck(midi, { stringIdx, duration: 1.9, velocity: 0.9 });
-    flashFretHighlight(stringIdx, 0, 620);
-
-    // Realistic pitch transient: starts slightly sharp from pick attack, settles to locked
-    const attackCents = 4.5 + Math.random() * 4.5;
-    updateTunerTarget(stringIdx, noteName, targetHz * Math.pow(2, attackCents / 1200), targetHz, attackCents, false, state.measuredB[stringIdx]);
-    renderCalibrationMatrix();
-
-    setTimeout(() => {
-      const settledCents = (Math.random() - 0.5) * 0.9;
-      const settledHz = targetHz * Math.pow(2, settledCents / 1200);
-      lockCalibratedString(stringIdx);
-      updateTunerTarget(stringIdx, noteName, settledHz, targetHz, settledCents, true, state.measuredB[stringIdx]);
-    }, 340);
+  function stopReferences() {
+    clearTimeout(state.referenceTimer);
+    state.referenceTimer = null;
+    document.getElementById('autoCalibrateBtn').textContent = 'Play all strings';
   }
 
-  function runAutoCalibrateAll() {
-    if (state.isAutoCalibrating) return;
-    state.isAutoCalibrating = true;
+  function resetReferences() {
+    stopReferences();
+    liveLockStableFrames = 0;
     state.calibratedStrings.clear();
+    const s = state.selectedCalString;
+    const midi = state.tuningMidis[s];
+    updateTunerTarget(s, midiToNoteName(midi), null, midiToFreq(midi), 0, false, STRING_BASE_B[s]);
+    document.getElementById('calFretReadout').textContent = '';
     renderCalibrationMatrix();
+  }
 
-    const btn = document.getElementById('autoCalibrateBtn');
-    btn.disabled = true;
+  function playReference(stringIdx) {
+    auditionFretPosition(stringIdx, 0, 'calibrate');
+  }
 
-    // Pluck from lowest string to highest string (authentic guitarist workflow)
-    const order = [];
-    for (let s = state.stringCount - 1; s >= 0; s--) order.push(s);
-
-    order.forEach((s, idx) => {
-      setTimeout(() => {
-        pluckOpenStringForCalibration(s);
-        if (idx === order.length - 1) {
-          setTimeout(() => {
-            state.isAutoCalibrating = false;
-            btn.disabled = false;
-            showToast(`All ${state.stringCount} strings calibrated · Fletcher Inharmonicity locked`);
-          }, 500);
-        }
-      }, idx * 540);
-    });
+  function playAllStrings() {
+    if (state.referenceTimer !== null) return stopReferences();
+    let index = state.stringCount - 1;
+    document.getElementById('autoCalibrateBtn').textContent = 'Stop sequence';
+    function playNext() {
+      playReference(index--);
+      if (index >= 0) state.referenceTimer = setTimeout(playNext, 800);
+      else stopReferences();
+    }
+    playNext();
   }
 
   function applyStringCount(count, preservePreset = false) {
+    if (!preservePreset && count === state.stringCount) return;
     state.stringCount = count;
     document.querySelectorAll('#stringCountControl .seg-btn').forEach(b => {
-      b.classList.toggle('active', parseInt(b.dataset.strings, 10) === count);
+      b.setAttribute('aria-pressed', b.classList.toggle('active', Number(b.dataset.strings) === count));
     });
 
     if (!preservePreset) {
@@ -1274,13 +1212,12 @@
       }
     }
 
-    // Clamp notes & selected string
+    // Remove notes on strings that are no longer part of the instrument.
     state.notes = state.notes.filter(n => n.stringIdx < state.stringCount);
-    if (state.selectedCalString >= state.stringCount) {
-      state.selectedCalString = state.stringCount - 1;
-    }
-
+    state.selectedCalString = count - 1;
+    resetReferences();
     syncTuningAcrossApp();
+    updateTakeStats();
   }
 
   function applyTuningPreset(presetKey, silent = false) {
@@ -1296,12 +1233,6 @@
     applyStringCount(preset.strings, true);
     document.getElementById('tuningPresetSelect').value = presetKey;
 
-    const profInput = document.getElementById('profileNameInput');
-    if (profInput.value.includes('Stratocaster') || profInput.value.includes('7-String')) {
-      profInput.value = preset.strings === 7
-        ? `Strandberg 7-String · Bridge Hum · ${preset.name}`
-        : `Stratocaster · Neck Pickup · ${preset.name}`;
-    }
     if (!silent) showToast(`Tuning set to ${preset.name}`);
   }
 
@@ -1314,26 +1245,19 @@
     updateCalibrationSummary();
   }
 
-  /* -------------------- WORKSPACE 02: SIGNAL CHAIN & NEURAL DSP RACK -------------------- */
+  /* -------------------- WORKSPACE 02: SIGNAL CHAIN & MONITOR RACK -------------------- */
   function renderPluginRack() {
     const rack = document.getElementById('pluginRack');
     if (!rack) return;
 
     let html = '';
     state.plugins.forEach((slot, idx) => {
-      if (idx > 0) {
-        html += `<div class="rack-connector" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M2 8H13M9.5 4.5L13 8L9.5 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="square" />
-          </svg>
-        </div>`;
-      }
-
+      const tag = slot.type === 'extra' ? 'SLOT ' + String(idx + 1).padStart(2, '0') : slot.slotTag;
       if (slot.type === 'pedal') {
         html += `
           <div class="plugin-module pedal-slot ${slot.bypassed ? 'bypassed' : ''}" data-slot-id="${slot.id}">
             <div class="module-topbar">
-              <span class="module-slot-tag">${slot.slotTag}</span>
+              <span class="module-slot-tag">${tag}</span>
               <div class="module-top-actions">
                 <button type="button" class="bypass-btn ${slot.bypassed ? 'off' : ''}" data-bypass="${slot.id}">
                   <span class="led"></span>${slot.bypassed ? 'BYP' : 'ON'}
@@ -1342,19 +1266,12 @@
             </div>
             <div class="module-body">
               <div class="module-brand">
-                <div>
-                  <div class="module-vendor">${slot.vendor}</div>
-                  <div class="module-name">${slot.name}</div>
-                </div>
+                <div class="module-name">${slot.name}</div>
               </div>
               <div class="pedal-knobs-row">
                 ${makeKnobUnitHtml(slot.id, 'boost', 'BOOST', 0, 10, slot.params.boost, 2.8, 'sm')}
                 ${makeKnobUnitHtml(slot.id, 'tone', 'TONE', 0, 10, slot.params.tone, 5.6, 'sm')}
               </div>
-            </div>
-            <div class="module-footer mono">
-              <span class="muted-copy">CLEAN FET PREAMP</span>
-              <span class="muted-copy">+12 dB</span>
             </div>
           </div>
         `;
@@ -1365,7 +1282,7 @@
         html += `
           <div class="plugin-module amp-slot ${slot.bypassed ? 'bypassed' : ''}" data-slot-id="${slot.id}">
             <div class="module-topbar">
-              <span class="module-slot-tag">${slot.slotTag}</span>
+              <span class="module-slot-tag">${tag}</span>
               <div class="module-top-actions">
                 <select id="mayerPresetSelect" class="studio-select compact" aria-label="Amp Preset">${presetOptions}</select>
                 <button type="button" class="bypass-btn ${slot.bypassed ? 'off' : ''}" data-bypass="${slot.id}">
@@ -1375,11 +1292,8 @@
             </div>
             <div class="module-body">
               <div class="module-brand">
-                <div>
-                  <div class="module-vendor">${slot.vendor}</div>
-                  <div class="module-name">${slot.name}</div>
-                </div>
-                <div class="pilot-lamp-assembly" title="Tube Power Indicator">
+                <div class="module-name">${slot.name}</div>
+                <div class="pilot-lamp-assembly" title="Amp bypass indicator">
                   <div class="pilot-jewel ${slot.bypassed ? 'off' : ''}" id="rackPilotJewel"></div>
                   <span class="micro-label">PILOT</span>
                 </div>
@@ -1388,9 +1302,9 @@
               <div class="amp-controls-strip">
                 <span class="micro-label">AMP VOICING</span>
                 <div class="segmented-control" id="ampVoicingSwitch">
-                  <button type="button" class="seg-btn ${slot.ampModel === 'smooth' ? 'active' : ''}" data-amp="smooth">Smooth Operator</button>
-                  <button type="button" class="seg-btn ${slot.ampModel === 'headroom' ? 'active' : ''}" data-amp="headroom">Headroom Hero</button>
-                  <button type="button" class="seg-btn ${slot.ampModel === 'sig83' ? 'active' : ''}" data-amp="sig83">Signature 83</button>
+                  <button type="button" class="seg-btn ${slot.ampModel === 'smooth' ? 'active' : ''}" data-amp="smooth">Clean</button>
+                  <button type="button" class="seg-btn ${slot.ampModel === 'headroom' ? 'active' : ''}" data-amp="headroom">Crunch</button>
+                  <button type="button" class="seg-btn ${slot.ampModel === 'sig83' ? 'active' : ''}" data-amp="sig83">Lead</button>
                 </div>
               </div>
 
@@ -1404,8 +1318,8 @@
               </div>
             </div>
             <div class="module-footer">
-              <span class="mono muted-copy">CAB: 2×12 OPEN · SM57 + R121</span>
-              <button type="button" class="btn-secondary compact" id="openNativeUiBtn">Open Native UI</button>
+              <span class="mono muted-copy">MONITOR</span>
+              <button type="button" class="btn-secondary compact" id="openNativeUiBtn">Amp controls</button>
             </div>
           </div>
         `;
@@ -1413,7 +1327,7 @@
         html += `
           <div class="plugin-module reverb-slot ${slot.bypassed ? 'bypassed' : ''}" data-slot-id="${slot.id}">
             <div class="module-topbar">
-              <span class="module-slot-tag">${slot.slotTag}</span>
+              <span class="module-slot-tag">${tag}</span>
               <div class="module-top-actions">
                 <button type="button" class="bypass-btn ${slot.bypassed ? 'off' : ''}" data-bypass="${slot.id}">
                   <span class="led"></span>${slot.bypassed ? 'BYP' : 'ON'}
@@ -1422,71 +1336,44 @@
             </div>
             <div class="module-body">
               <div class="module-brand">
-                <div>
-                  <div class="module-vendor">${slot.vendor}</div>
-                  <div class="module-name">${slot.name}</div>
-                </div>
+                <div class="module-name">${slot.name}</div>
               </div>
               <div class="pedal-knobs-row">
                 ${makeKnobUnitHtml(slot.id, 'mix',   'MIX %', 0, 100, slot.params.mix,   34,  'sm')}
                 ${makeKnobUnitHtml(slot.id, 'decay', 'DECAY', 0, 10,  slot.params.decay, 4.8, 'sm')}
               </div>
             </div>
-            <div class="module-footer mono">
-              <span class="muted-copy">EMT 140 PLATE IR</span>
-              <span class="muted-copy">STEREO</span>
-            </div>
           </div>
         `;
       } else {
-        // Dynamically loaded extra VST3/AU plugin
+        // Extra monitor control
         const knobsHtml = slot.knobDefs
           .map(k => makeKnobUnitHtml(slot.id, k.key, k.label, k.min, k.max, slot.params[k.key], k.def, 'sm'))
           .join('');
         html += `
           <div class="plugin-module extra-slot ${slot.bypassed ? 'bypassed' : ''}" data-slot-id="${slot.id}">
             <div class="module-topbar">
-              <span class="module-slot-tag">${slot.slotTag}</span>
+              <span class="module-slot-tag">${tag}</span>
               <div class="module-top-actions">
                 <button type="button" class="bypass-btn ${slot.bypassed ? 'off' : ''}" data-bypass="${slot.id}">
                   <span class="led"></span>${slot.bypassed ? 'BYP' : 'ON'}
                 </button>
-                <button type="button" class="remove-slot-btn" data-remove="${slot.id}" title="Unload Plugin">×</button>
+                <button type="button" class="remove-slot-btn" data-remove="${slot.id}" title="Remove effect">×</button>
               </div>
             </div>
             <div class="module-body">
               <div class="module-brand">
-                <div>
-                  <div class="module-vendor">${slot.vendor}</div>
-                  <div class="module-name">${slot.name}</div>
-                </div>
+                <div class="module-name">${slot.name}</div>
               </div>
               <div class="pedal-knobs-row">${knobsHtml}</div>
-            </div>
-            <div class="module-footer mono">
-              <span class="muted-copy">${slot.format} HOSTED</span>
-              <span class="muted-copy">64-BIT</span>
             </div>
           </div>
         `;
       }
     });
 
-    // + Load VST3 / AU Plugin Card
-    html += `
-      <div class="rack-connector" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <path d="M2 8H13M9.5 4.5L13 8L9.5 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="square" />
-        </svg>
-      </div>
-      <button type="button" class="add-plugin-card" id="rackAddPluginBtn">
-        <span class="add-plus-circle">+</span>
-        <span style="font-weight:600; font-size:12.5px;">Load VST3 / AU</span>
-        <span class="mono muted-copy">Add amp, EQ, or reverb slot</span>
-      </button>
-    `;
-
     rack.innerHTML = html;
+    rack.querySelectorAll('[data-amp]').forEach(b => b.setAttribute('aria-pressed', b.classList.contains('active')));
 
     // Bind rack controls
     rack.querySelectorAll('.rotary-knob[data-slot]').forEach(knobEl => {
@@ -1519,7 +1406,7 @@
         state.plugins = state.plugins.filter(p => p.id !== btn.dataset.remove);
         audio.syncDspParams();
         renderPluginRack();
-        showToast('Plugin unloaded from Path B');
+        showToast('Effect removed');
       });
     });
 
@@ -1547,15 +1434,9 @@
       nativeBtn.addEventListener('click', openNativeUiModal);
     }
 
-    const addBtn = document.getElementById('rackAddPluginBtn');
-    if (addBtn) {
-      addBtn.addEventListener('click', openPluginDrawerModal);
-    }
-
     const activeCount = state.plugins.filter(p => !p.bypassed).length;
-    const pdc = (activeCount * 0.4).toFixed(1);
     document.getElementById('monitorChainTelemetry').textContent =
-      `${activeCount} Active Slot${activeCount === 1 ? '' : 's'} · ${pdc} ms Plugin PDC · Stereo Out`;
+      `${activeCount} active effect${activeCount === 1 ? '' : 's'}`;
   }
 
   function makeKnobUnitHtml(slotId, paramKey, label, min, max, val, def, sizeClass = '') {
@@ -1591,7 +1472,7 @@
     audio.syncDspParams();
     renderPluginRack();
     syncNativeUiIfOpen();
-    showToast(`Preset loaded: ${preset.label}`);
+    showToast(`Preset · ${preset.label}`);
   }
 
   function strumTestChord() {
@@ -1629,11 +1510,10 @@
     list.innerHTML = PLUGIN_CATALOG.map(item => `
       <div class="plugin-catalog-item">
         <div class="plugin-cat-info">
-          <span class="module-vendor">${item.vendor} · ${item.format}</span>
           <span class="plugin-cat-name">${item.name}</span>
           <span class="plugin-cat-meta">${item.category}</span>
         </div>
-        <button type="button" class="btn-amber compact" data-add-plugin="${item.uid}">+ Insert Slot</button>
+        <button type="button" class="btn-primary compact" data-add-plugin="${item.uid}">Add</button>
       </div>
     `).join('');
 
@@ -1643,14 +1523,10 @@
         if (!spec) return;
         const params = {};
         spec.knobs.forEach(k => { params[k.key] = k.value; });
-        const slotNum = String(state.plugins.length + 1).padStart(2, '0');
         state.plugins.push({
           id: `extra_${spec.uid}_${Date.now()}`,
           type: 'extra',
-          slotTag: `SLOT ${slotNum} · ${spec.format}`,
-          vendor: spec.vendor,
           name: spec.name,
-          format: spec.format,
           dspType: spec.dspType,
           bypassed: false,
           removable: true,
@@ -1659,17 +1535,17 @@
         });
         audio.syncDspParams();
         renderPluginRack();
-        document.getElementById('pluginDrawerModal').classList.add('hidden');
-        showToast(`Inserted ${spec.vendor} · ${spec.name} into Path B`);
+        closeModal();
+        showToast(`${spec.name} added`);
       });
     });
 
-    document.getElementById('pluginDrawerModal').classList.remove('hidden');
+    openModal('pluginDrawerModal');
   }
 
   function openNativeUiModal() {
     syncNativeUiModalContent();
-    document.getElementById('nativeUiModal').classList.remove('hidden');
+    openModal('nativeUiModal');
   }
 
   function syncNativeUiIfOpen() {
@@ -1684,15 +1560,15 @@
     if (!amp) return;
 
     const voicingMap = {
-      smooth: 'SMOOTH OPERATOR · SILVERFACE CLEAN',
-      headroom: 'HEADROOM HERO · DUMBLE STEEL STRING SINGER',
-      sig83: 'SIGNATURE 83 · OVERDRIVE SPECIAL'
+      smooth: 'CLEAN',
+      headroom: 'CRUNCH',
+      sig83: 'LEAD'
     };
     document.getElementById('nativeVoicingReadout').textContent = voicingMap[amp.ampModel] || '';
     document.getElementById('nativePilotJewel').classList.toggle('off', amp.bypassed);
 
     document.querySelectorAll('#nativeAmpSwitch .seg-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.amp === amp.ampModel);
+      b.setAttribute('aria-pressed', b.classList.toggle('active', b.dataset.amp === amp.ampModel));
     });
 
     const row = document.getElementById('nativeKnobsRow');
@@ -1723,6 +1599,7 @@
     const take = DEMO_TAKES[takeKey];
     if (!take) return;
     state.currentTakeKey = takeKey;
+    state.takeTitle = take.title;
     state.bpm = take.bpm;
     document.getElementById('bpmInput').value = take.bpm;
     document.getElementById('demoTakeSelect').value = takeKey;
@@ -1738,11 +1615,10 @@
       conf: n.conf ?? 98
     }));
 
-    // Pre-select the first ambiguous note so stakeholder immediately sees the Note Inspector & Alt-String workflow
-    const firstAmbig = state.notes.find(n => n.conf < 92) || state.notes[0];
+    // Start on the first position to review.
+    const firstAmbig = state.notes.find(needsReview) || state.notes[0];
     state.selectedNoteId = firstAmbig ? firstAmbig.id : null;
 
-    generateWaveformForCurrentTake();
     renderTabStaff();
     renderNoteInspector();
     renderFretboard('recordFretboard', 'record');
@@ -1750,17 +1626,18 @@
   }
 
   function updateTakeStats() {
-    if (!state.notes.length) {
-      document.getElementById('takeAccuracyReadout').textContent = 'Empty Take · Click Record Take or click any grid cell';
-      return;
+    const count = state.notes.filter(needsReview).length;
+    const summary = [];
+    if (state.notes.length) {
+      summary.push(state.notes.length + (state.notes.length === 1 ? ' note' : ' notes'));
+      if (state.notes.some(n => n.suggested)) summary.push('Suggested positions');
+      if (count) summary.push('Check ' + count + (count === 1 ? ' position' : ' positions'));
     }
-    const avg = state.notes.reduce((sum, n) => sum + n.conf, 0) / state.notes.length;
-    const ambig = state.notes.filter(n => n.conf < 92).length;
-    document.getElementById('takeAccuracyReadout').textContent =
-      `Avg Confidence: ${avg.toFixed(1)}% · ${ambig === 0 ? 'All Positions Verified' : `${ambig} Ambiguous Position${ambig > 1 ? 's' : ''} Flagged`}`;
+    document.getElementById('takeSummary').textContent =
+      summary.join(' · ') || 'No notes. Choose a space on the staff to add one.';
   }
 
-  function renderTabStaff() {
+  function renderTabStaff(followSelection = false) {
     const container = document.getElementById('tabStaffContainer');
     if (!container) return;
 
@@ -1772,50 +1649,53 @@
       }
     });
 
-    let html = `<div class="tab-measure-header-row"><div></div>`;
+    // Wrap at bar lines so the grid stays playable on a narrow screen.
+    let html = '';
     for (let bar = 0; bar < 4; bar++) {
-      const isPunchTarget = state.punchBar === bar;
-      html += `
-        <div class="tab-measure-cell ${isPunchTarget ? 'punch-target' : ''}">
-          <span>BAR ${bar + 1}</span>
+      html += `<div class="tab-bar">
+        <div class="tab-measure-cell ${state.punchBar === bar ? 'punch-target' : ''}">
+          <span aria-label="Bar ${bar + 1}">B${bar + 1}</span>
           <div class="tab-beat-ticks"><span>1</span><span>2</span><span>3</span><span>4</span></div>
-        </div>
-      `;
-    }
-    html += `</div>`;
+        </div>`;
+      for (let s = 0; s < state.stringCount; s++) {
+        const label = midiToShortLabel(state.tuningMidis[s], s === 0);
+        html += `<div class="tab-string-row"><div class="tab-string-label">${label}</div>`;
+        for (let step = bar * 16; step < (bar + 1) * 16; step++) {
+          const isBarStart = step % 16 === 0;
+          const isBeatStart = step % 4 === 0;
+          const isPlayhead = (state.isPlaying || state.isRecording) && state.playheadStep === step;
+          const note = noteMap.get(`${s}_${step}`);
 
-    for (let s = 0; s < state.stringCount; s++) {
-      const label = midiToShortLabel(state.tuningMidis[s], s === 0);
-      html += `<div class="tab-string-row">`;
-      html += `<div class="tab-string-label">${label}</div>`;
+          let pillHtml = '';
+          if (note) {
+            const isSelected = note.id === state.selectedNoteId;
+            const isLowConf = needsReview(note);
+            const techSup = note.tech ? `<span class="note-tech-sup">${note.tech}</span>` : '';
+            const titleTip = `String ${s + 1} · Fret ${note.fret}${isLowConf ? ' · Check position' : ''}`;
+            pillHtml = `
+              <span class="tab-note-pill ${isSelected ? 'selected' : ''} ${isLowConf ? 'low-conf' : ''} ${isPlayhead ? 'playing-now' : ''}" data-note-id="${note.id}" title="${titleTip}">
+                ${note.fret}${techSup}
+              </span>
+            `;
+          }
 
-      for (let step = 0; step < 64; step++) {
-        const isBarStart = step % 16 === 0;
-        const isBeatStart = step % 4 === 0;
-        const isPlayhead = (state.isPlaying || state.isRecording) && state.playheadStep === step;
-        const note = noteMap.get(`${s}_${step}`);
-
-        let pillHtml = '';
-        if (note) {
-          const isSelected = note.id === state.selectedNoteId;
-          const isLowConf = note.conf < 92;
-          const techSup = note.tech ? `<span class="note-tech-sup">${note.tech === 'PM' ? 'x' : note.tech}</span>` : '';
-          const titleTip = isLowConf
-            ? `Fret ${note.fret} · ${note.conf}% confidence — click to inspect alternate string positions`
-            : `Fret ${note.fret} · ${note.conf}% confidence`;
-          pillHtml = `
-            <span class="tab-note-pill ${isSelected ? 'selected' : ''} ${isLowConf ? 'low-conf' : ''} ${isPlayhead ? 'playing-now' : ''}" data-note-id="${note.id}" title="${titleTip}">
-              ${note.fret}${techSup}
-            </span>
-          `;
+          const cellLabel = `Bar ${bar + 1}, step ${step % 16 + 1}, string ${s + 1}` +
+            (note ? `, fret ${note.fret}${needsReview(note) ? ', check position' : ''}` : ', empty');
+          html += `<button type="button" tabindex="-1" aria-label="${cellLabel}" class="tab-step-cell ${isBarStart ? 'bar-start' : ''} ${isBeatStart ? 'beat-start' : ''} ${isPlayhead ? 'playhead-col' : ''}" data-cell-str="${s}" data-cell-step="${step}">${pillHtml}</button>`;
         }
-
-        html += `<div class="tab-step-cell ${isBarStart ? 'bar-start' : ''} ${isBeatStart ? 'beat-start' : ''} ${isPlayhead ? 'playhead-col' : ''}" data-cell-str="${s}" data-cell-step="${step}">${pillHtml}</div>`;
+        html += '</div>';
       }
-      html += `</div>`;
+      html += '</div>';
     }
 
+    const focused = container.contains(document.activeElement) ? document.activeElement.dataset : null;
     container.innerHTML = html;
+    const current = focused && (followSelection
+      ? container.querySelector('.selected')?.closest('button')
+      : container.querySelector(`[data-cell-str="${focused.cellStr}"][data-cell-step="${focused.cellStep}"]`));
+    const entry = current || container.querySelector('.selected')?.closest('button') || container.querySelector('button');
+    entry.tabIndex = 0;
+    current?.focus({ preventScroll: true });
 
     // Bind clicks on cells & notes
     container.querySelectorAll('.tab-step-cell').forEach(cell => {
@@ -1836,7 +1716,6 @@
             conf: 100
           };
           state.notes.push(newNote);
-          generateWaveformForCurrentTake();
           selectNote(newNote.id, true);
           updateTakeStats();
         }
@@ -1846,6 +1725,7 @@
 
   function selectNote(noteId, audition = false) {
     state.selectedNoteId = noteId;
+    if (document.activeElement.closest('.tab-step-cell')) document.activeElement.blur();
     state.digitBuffer = '';
     const note = state.notes.find(n => n.id === noteId);
     if (note && audition) {
@@ -1853,9 +1733,10 @@
       audio.pluck(midi, { stringIdx: note.stringIdx, tech: note.tech, duration: 1.2 });
       vibrateStringVisual(note.stringIdx);
     }
-    renderTabStaff();
+    renderTabStaff(true);
     renderNoteInspector();
     renderFretboard('recordFretboard', 'record');
+    document.querySelector('.tab-step-cell[tabindex="0"]')?.focus({ preventScroll: true });
   }
 
   function renderNoteInspector() {
@@ -1871,14 +1752,14 @@
     const techBtns = document.querySelectorAll('#techBtnGroup .tech-btn');
 
     if (!note) {
-      titleEl.textContent = 'Click any note on the tab staff to inspect';
+      titleEl.textContent = 'Select a note.';
       fretValEl.textContent = '—';
       decBtn.disabled = true;
       incBtn.disabled = true;
       moveBtn.disabled = true;
       confirmBtn.disabled = true;
       delBtn.disabled = true;
-      altPillsEl.innerHTML = `<span class="muted-copy">Select a note to compute string options</span>`;
+      altPillsEl.innerHTML = `<span class="muted-copy">Select a note.</span>`;
       techBtns.forEach(b => { b.disabled = true; b.classList.remove('active'); });
       return;
     }
@@ -1888,16 +1769,13 @@
     const midi = state.tuningMidis[note.stringIdx] + note.fret;
     const pitchName = midiToNoteName(midi);
     const hz = midiToFreq(midi).toFixed(1);
-    const confTag = note.conf < 92
-      ? `<span class="amber">Conf ${note.conf}% (Alt pos available)</span>`
-      : `<span class="green">Conf ${note.conf}%</span>`;
-
-    titleEl.innerHTML = `Bar ${bar} · Beat ${beat} &nbsp;|&nbsp; <strong>${pitchName}</strong> (${hz} Hz) &nbsp;|&nbsp; Str ${note.stringIdx + 1} · Fret ${note.fret} &nbsp;|&nbsp; ${confTag}`;
+    titleEl.textContent = `Bar ${bar} · Beat ${beat} · ${pitchName} (${hz} Hz) · String ${note.stringIdx + 1} · Fret ${note.fret}` +
+      (note.suggested ? ' · Suggested position' : needsReview(note) ? ' · Check string' : '');
     fretValEl.textContent = note.fret;
 
     decBtn.disabled = note.fret <= 0;
     incBtn.disabled = note.fret >= 24;
-    confirmBtn.disabled = note.conf >= 100;
+    confirmBtn.disabled = !needsReview(note) && !note.suggested;
     delBtn.disabled = false;
 
     techBtns.forEach(b => {
@@ -1909,7 +1787,7 @@
     const alts = getAlternatePositions(midi, note.stringIdx);
     moveBtn.disabled = alts.length === 0;
     if (alts.length === 0) {
-      altPillsEl.innerHTML = `<span class="muted-copy">Unique position on neck</span>`;
+      altPillsEl.innerHTML = `<span class="muted-copy">No other string available.</span>`;
     } else {
       altPillsEl.innerHTML = alts.map(pos => `
         <button type="button" class="alt-pill-btn" data-alt-str="${pos.stringIdx}" data-alt-fret="${pos.fret}">
@@ -1928,21 +1806,21 @@
     const note = state.notes.find(n => n.id === state.selectedNoteId);
     if (!note) return;
 
-    // Remove any duplicate note colliding on the exact target string/step
-    state.notes = state.notes.filter(n => !(n.id !== note.id && n.step === note.step && n.stringIdx === targetStr));
+    if (state.notes.some(n => n.step === note.step && n.stringIdx === targetStr)) return;
     note.stringIdx = targetStr;
     note.fret = targetFret;
     note.conf = 100;
+    note.suggested = false;
 
     const midi = state.tuningMidis[targetStr] + targetFret;
     audio.pluck(midi, { stringIdx: targetStr, tech: note.tech, duration: 1.2 });
     vibrateStringVisual(targetStr);
 
-    renderTabStaff();
+    renderTabStaff(true);
     renderNoteInspector();
     renderFretboard('recordFretboard', 'record');
     updateTakeStats();
-    showToast(`Moved ${midiToNoteName(midi)} to String ${targetStr + 1} · Fret ${targetFret} (Verified 100%)`);
+    showToast(`Moved ${midiToNoteName(midi)} to String ${targetStr + 1} · Fret ${targetFret}`);
   }
 
   function setSelectedNoteFret(newFret) {
@@ -1950,6 +1828,7 @@
     if (!note) return;
     note.fret = Math.max(0, Math.min(24, newFret));
     note.conf = 100;
+    note.suggested = false;
     const midi = state.tuningMidis[note.stringIdx] + note.fret;
     audio.pluck(midi, { stringIdx: note.stringIdx, tech: note.tech, duration: 1.0 });
     vibrateStringVisual(note.stringIdx);
@@ -1963,7 +1842,6 @@
     if (state.selectedNoteId === null) return;
     state.notes = state.notes.filter(n => n.id !== state.selectedNoteId);
     state.selectedNoteId = null;
-    generateWaveformForCurrentTake();
     renderTabStaff();
     renderNoteInspector();
     renderFretboard('recordFretboard', 'record');
@@ -2022,7 +1900,7 @@
 
     const recBtn = document.getElementById('recordTakeBtn');
     recBtn.classList.remove('recording');
-    document.getElementById('recordBtnLabel').textContent = 'Record Take';
+    document.getElementById('recordBtnLabel').textContent = state.liveInputActive ? 'Record notes' : 'Run demo take';
 
     updateTransportPosDisplay();
     renderTabStaff();
@@ -2037,16 +1915,16 @@
 
     const recBtn = document.getElementById('recordTakeBtn');
     recBtn.classList.add('recording');
-    document.getElementById('recordBtnLabel').textContent = isPunch ? `Punch Bar ${state.punchBar + 1}` : 'Recording...';
+    document.getElementById('recordBtnLabel').textContent = isPunch ? `Stop bar ${state.punchBar + 1}` : 'Stop take';
 
     const startStep = isPunch ? state.punchBar * 16 : 0;
     const endStep = isPunch ? startStep + 16 : 64;
     state.playheadStep = startStep;
 
-    // Prepare source riff for Demo Mode live transcription pass
+    if (!isPunch) state.takeTitle = state.liveInputActive ? 'Live input' : DEMO_TAKES[state.currentTakeKey].title;
     const baseTemplate = DEMO_TAKES[state.currentTakeKey].notes;
     if (isPunch) {
-      // Clear only the punch-in bar and create a fresh musical variation for that bar!
+      // Replace only the selected bar.
       state.notes = state.notes.filter(n => n.step < startStep || n.step >= endStep);
       recordingSourcePattern = [
         { step: startStep + 0,  stringIdx: Math.min(4, state.stringCount - 1), fret: 5, tech: '',  conf: 99 },
@@ -2057,15 +1935,14 @@
         { step: startStep + 12, stringIdx: Math.min(1, state.stringCount - 1), fret: 7, tech: '~', conf: 99 },
         { step: startStep + 14, stringIdx: Math.min(2, state.stringCount - 1), fret: 7, tech: '',  conf: 98 }
       ];
-      showToast(`Punch-In Recording Bar ${state.punchBar + 1}...`);
+      showToast(`Replacing bar ${state.punchBar + 1}`);
     } else {
       state.notes = [];
       state.selectedNoteId = null;
-      state.waveformPeaks = new Array(192).fill(0.04);
       recordingSourcePattern = baseTemplate.map(n => ({ ...n }));
       showToast(state.liveInputActive
-        ? 'Live Recording Armed — Play your guitar across 4 bars!'
-        : 'Recording 4-Bar Demo Take — Transcribing Dry DI live...');
+        ? 'Play single notes for four bars.'
+        : 'Playing the four-bar example.');
     }
 
     renderTabStaff();
@@ -2093,10 +1970,9 @@
       });
       renderTabStaff();
     } else if (state.isRecording) {
-      const waveIdx = Math.floor((step / 64) * 192);
 
       if (!state.liveInputActive) {
-        // Real-time simulated guitar capture + live AI transcription appearing note by note
+        // Replay the existing example pattern.
         const incoming = recordingSourcePattern.filter(n => n.step === step && n.stringIdx < state.stringCount);
         incoming.forEach(srcNote => {
           const newNote = {
@@ -2112,27 +1988,22 @@
           audio.pluck(midi, { stringIdx: newNote.stringIdx, tech: newNote.tech, duration: 0.95, velocity: 0.86 });
           flashFretHighlight(newNote.stringIdx, newNote.fret, Math.max(260, stepDurationMs() * 1.7));
 
-          for (let k = 0; k < 6 && waveIdx + k < 192; k++) {
-            state.waveformPeaks[waveIdx + k] = Math.max(state.waveformPeaks[waveIdx + k], 0.86 * Math.pow(0.76, k));
-          }
         });
       } else {
         // Live Mic / Interface recording capture
         const pitch = audio.detectLivePitch();
-        if (pitch && step !== lastLiveRecStep) {
-          const midi = Math.round(freqToMidiFloat(pitch.freq));
-          const pos = findBestPositionForMidi(midi);
+        const pos = pitch && getAlternatePositions(Math.round(freqToMidiFloat(pitch.freq)))[0];
+        if (pos && step !== lastLiveRecStep) {
           state.notes.push({
             id: nextNoteId++,
             step,
             stringIdx: pos.stringIdx,
             fret: pos.fret,
             tech: '',
-            conf: Math.round(86 + pitch.confidence * 13)
+            suggested: true
           });
           lastLiveRecStep = step;
           flashFretHighlight(pos.stringIdx, pos.fret, 320);
-          state.waveformPeaks[waveIdx] = Math.min(0.95, pitch.rms * 6.5);
         }
       }
 
@@ -2149,16 +2020,15 @@
         const wasPunch = state.punchMode;
         const pBar = state.punchBar + 1;
         stopTransport();
-        generateWaveformForCurrentTake();
-        const firstAmbig = state.notes.find(n => n.conf < 92) || state.notes[0];
+        const firstAmbig = state.notes.find(needsReview) || state.notes[0];
         if (firstAmbig) state.selectedNoteId = firstAmbig.id;
         renderTabStaff();
         renderNoteInspector();
         renderFretboard('recordFretboard', 'record');
         updateTakeStats();
         showToast(wasPunch
-          ? `Punch-In Bar ${pBar} merged cleanly into take`
-          : `4-Bar Take Transcribed · ${state.notes.length} notes captured`);
+          ? `Bar ${pBar} replaced`
+          : `Four bars · ${state.notes.length} notes`);
         return;
       } else if (state.loop) {
         state.playheadStep = 0;
@@ -2173,15 +2043,15 @@
     transportTimer = setTimeout(scheduleTransportTick, stepDurationMs());
   }
 
-  /* -------------------- EXPORT GENERATORS (ASCII, GP8, MUSICXML, BINARY MIDI) -------------------- */
+  /* -------------------- EXPORT GENERATORS (ASCII, JSON, MUSICXML, BINARY MIDI) -------------------- */
   function generateAsciiTab() {
     const presetName = state.tuningPreset === 'custom'
       ? 'Custom Tuning'
       : TUNING_PRESETS[state.tuningPreset].name;
     const header = [
-      `CHORALIM STUDIO — ACOUSTIC-AWARE GUITAR TABLATURE`,
-      `Take:   ${DEMO_TAKES[state.currentTakeKey]?.title || 'Custom Recording'}`,
-      `Tuning: ${presetName} (${state.stringCount}-String) | Tempo: ${state.bpm} BPM | 4/4`,
+      `Choralim · Guitar tab`,
+      state.takeTitle,
+      `${presetName} · ${state.stringCount} strings · ${state.bpm} BPM · 4/4`,
       ``
     ];
 
@@ -2206,12 +2076,11 @@
     return [...header, ...lines].join('\n');
   }
 
-  function generateGp8Spec() {
+  function generateTakeJson() {
     const payload = {
-      format: 'GuitarPro8-ChoralimPackage',
-      version: '8.1.2',
+      format: 'Choralim prototype take',
       score: {
-        title: DEMO_TAKES[state.currentTakeKey]?.title || 'Choralim Take',
+        title: state.takeTitle,
         tempoBpm: state.bpm,
         timeSignature: '4/4',
         track: {
@@ -2230,8 +2099,7 @@
               string: n.stringIdx + 1,
               fret: n.fret,
               pitch: midiToNoteName(state.tuningMidis[n.stringIdx] + n.fret),
-              technique: n.tech || 'normal',
-              confidence: n.conf
+              technique: n.tech || 'normal'
             }))
         }))
       }
@@ -2240,8 +2108,8 @@
   }
 
   function generateMusicXml() {
-    const pitchStep = m => ['C', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'A', 'A', 'B', 'B'][m % 12];
-    const pitchAlter = m => [0, 1, 0, -1, 0, 0, 1, 0, -1, 0, -1, 0][m % 12];
+    const pitchStep = m => NOTE_NAMES[m % 12][0];
+    const pitchAlter = m => NOTE_NAMES[m % 12].endsWith('b') ? -1 : 0;
 
     const tuningXml = state.tuningMidis.slice(0, state.stringCount).map((m, idx) => {
       const lineNum = state.stringCount - idx;
@@ -2258,11 +2126,16 @@
         .filter(n => n.step >= bar * 16 && n.step < (bar + 1) * 16)
         .sort((a, b) => a.step - b.step || a.stringIdx - b.stringIdx);
 
+      // Keep the spaces between attacks. A chord advances the clock just once.
+      const rest = ticks => ticks > 0 ? `      <note><rest/><duration>${ticks}</duration></note>\n` : '';
+      let cursor = bar * 16;
       const notesXml = barNotes.map((n, i) => {
         const midi = state.tuningMidis[n.stringIdx] + n.fret;
         const alt = pitchAlter(midi);
         const isChord = i > 0 && barNotes[i - 1].step === n.step;
-        return `      <note>${isChord ? '\n        <chord/>' : ''}
+        const gap = rest(n.step - cursor);
+        cursor = n.step + 1;
+        return `${gap}      <note>${isChord ? '\n        <chord/>' : ''}
         <pitch>
           <step>${pitchStep(midi)}</step>${alt !== 0 ? `\n          <alter>${alt}</alter>` : ''}
           <octave>${Math.floor(midi / 12) - 1}</octave>
@@ -2276,7 +2149,7 @@
           </technical>
         </notations>
       </note>`;
-      }).join('\n');
+      }).join('\n') + '\n' + rest((bar + 1) * 16 - cursor);
 
       measuresXml += `    <measure number="${bar + 1}">
 ${bar === 0 ? `      <attributes>
@@ -2290,14 +2163,14 @@ ${tuningXml}
       </attributes>
       <direction placement="above">
         <sound tempo="${state.bpm}"/>
-      </direction>\n` : ''}${notesXml || '      <note><rest/><duration>16</duration><type>whole</type></note>'}
+      </direction>\n` : ''}${notesXml.trimEnd()}
     </measure>\n`;
     }
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0">
-  <work><work-title>Choralim Studio Transcription</work-title></work>
+  <work><work-title>${state.takeTitle}</work-title></work>
   <part-list>
     <score-part id="P1"><part-name>Electric Guitar (${state.stringCount}-String)</part-name></score-part>
   </part-list>
@@ -2372,42 +2245,41 @@ ${measuresXml}  </part>
     const codeEl = document.getElementById('exportPreviewCode');
     const subEl = document.getElementById('exportSubtitle');
     const metaEl = document.getElementById('exportMetaNote');
-    const presetName = state.tuningPreset === 'custom' ? 'Custom' : TUNING_PRESETS[state.tuningPreset].name;
-    subEl.textContent = `${state.stringCount}-String · ${presetName} · ${state.bpm} BPM · ${state.notes.length} Notes`;
+    const tuning = [...state.tuningMidis].reverse().map(midiToNoteName).join(' ');
+    subEl.textContent = `${tuning} · ${state.bpm} BPM`;
 
     if (state.exportFormat === 'ascii') {
       codeEl.textContent = generateAsciiTab();
-      metaEl.textContent = 'Aligned monospace ASCII Tab (.txt) · Ready to copy or download';
-    } else if (state.exportFormat === 'gp') {
-      codeEl.textContent = generateGp8Spec();
-      metaEl.textContent = 'Guitar Pro 8 structured track & technique manifest (.gp.json)';
+      metaEl.textContent = 'Plain text tab (.txt)';
+    } else if (state.exportFormat === 'json') {
+      codeEl.textContent = generateTakeJson();
+      metaEl.textContent = 'JSON · Tuning, timing, frets and techniques';
     } else if (state.exportFormat === 'musicxml') {
       codeEl.textContent = generateMusicXml();
-      metaEl.textContent = 'Valid MusicXML 4.0 score-partwise with <string> & <fret> technical tags';
+      metaEl.textContent = 'MusicXML · Includes string and fret positions';
     } else {
       const midiBytes = buildMidiBinary();
-      const hexPreview = Array.from(midiBytes.slice(0, 96))
-        .map(b => b.toString(16).padStart(2, '0').toUpperCase())
-        .join(' ');
-      codeEl.textContent =
-        `STANDARD MIDI FILE (FORMAT 0 · 480 TPQ · GM PROGRAM 27 ELECTRIC GUITAR)\n` +
-        `Binary Size: ${midiBytes.length} bytes | Notes Encoded: ${state.notes.length} | Tempo: ${state.bpm} BPM\n\n` +
-        `Header & Track Hex Dump:\n${hexPreview} ...`;
-      metaEl.textContent = `Real playable binary .mid file (${midiBytes.length} bytes) ready for DAW import`;
+      codeEl.textContent = ['MIDI · Single track', state.bpm + ' BPM · 4/4', '',
+        ...[...state.notes].sort((a, b) => a.step - b.step).map(note => {
+          const bar = 1 + Math.floor(note.step / 16);
+          const beat = 1 + (note.step % 16) / 4;
+          return `Bar ${bar} · Beat ${beat.toFixed(2)} · ${midiToNoteName(state.tuningMidis[note.stringIdx] + note.fret)}`;
+        })].join('\n');
+      metaEl.textContent = `MIDI · ${midiBytes.length} bytes · Pitch and timing only`;
     }
   }
 
   function downloadCurrentExport() {
-    const baseName = `choralim-${state.currentTakeKey}-${state.bpm}bpm`;
+    const baseName = `choralim-take-${state.bpm}bpm`;
     let blob;
     let filename;
 
     if (state.exportFormat === 'ascii') {
       blob = new Blob([generateAsciiTab()], { type: 'text/plain;charset=utf-8' });
       filename = `${baseName}.txt`;
-    } else if (state.exportFormat === 'gp') {
-      blob = new Blob([generateGp8Spec()], { type: 'application/json;charset=utf-8' });
-      filename = `${baseName}.gp.json`;
+    } else if (state.exportFormat === 'json') {
+      blob = new Blob([generateTakeJson()], { type: 'application/json;charset=utf-8' });
+      filename = `${baseName}.json`;
     } else if (state.exportFormat === 'musicxml') {
       blob = new Blob([generateMusicXml()], { type: 'application/xml;charset=utf-8' });
       filename = `${baseName}.musicxml`;
@@ -2416,6 +2288,10 @@ ${measuresXml}  </part>
       filename = `${baseName}.mid`;
     }
 
+    downloadBlob(blob, filename);
+  }
+
+  function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2424,7 +2300,6 @@ ${measuresXml}  </part>
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`Downloaded ${filename}`);
   }
 
   /* -------------------- REAL-TIME 60FPS CANVAS VISUALIZERS -------------------- */
@@ -2433,7 +2308,7 @@ ${measuresXml}  </part>
   function renderFrame() {
     drawHeaderPeakMeter();
 
-    if (state.liveInputActive) {
+    if (state.liveInputActive && state.workspace === 'calibrate') {
       pollLiveInputPitch();
     }
 
@@ -2443,7 +2318,7 @@ ${measuresXml}  </part>
     } else if (state.workspace === 'signal') {
       drawDryDiOscilloscope();
     } else if (state.workspace === 'record') {
-      drawRecordWaveform();
+      drawTakeOverview();
     }
 
     requestAnimationFrame(renderFrame);
@@ -2453,35 +2328,36 @@ ${measuresXml}  </part>
     const det = audio.detectLivePitch();
     if (!det) {
       liveLockStableFrames = 0;
+      if (state.tuner.measuredHz !== null && state.workspace === 'calibrate') {
+        const s = state.selectedCalString;
+        const midi = state.tuningMidis[s];
+        updateTunerTarget(s, midiToNoteName(midi), null, midiToFreq(midi), 0, false, STRING_BASE_B[s]);
+      }
       return;
     }
     const midiFloat = freqToMidiFloat(det.freq);
-    const nearestMidi = Math.round(midiFloat);
-    const cents = (midiFloat - nearestMidi) * 100;
-
-    // Find closest string in current tuning
+    // Compare to the closest open string, even if the incoming note is a semitone off.
     let bestStr = state.selectedCalString;
-    let bestDiff = 999;
+    let bestDiff = Math.abs(state.tuningMidis[bestStr] - midiFloat);
     for (let s = 0; s < state.stringCount; s++) {
-      const diff = Math.abs(state.tuningMidis[s] - nearestMidi);
+      const diff = Math.abs(state.tuningMidis[s] - midiFloat);
       if (diff < bestDiff) {
         bestDiff = diff;
         bestStr = s;
       }
     }
 
-    if (state.workspace === 'calibrate') {
-      const targetHz = midiToFreq(nearestMidi);
-      const isClose = bestDiff === 0 && Math.abs(cents) <= 6;
-      if (isClose) liveLockStableFrames++;
-      else liveLockStableFrames = 0;
+    const target = state.tuningMidis[bestStr];
+    const cents = (midiFloat - target) * 100;
+    if (state.tuner.stringIdx !== bestStr) liveLockStableFrames = 0;
+    liveLockStableFrames = Math.abs(cents) <= 3 ? liveLockStableFrames + 1 : 0;
 
-      const locked = liveLockStableFrames > 14;
-      updateTunerTarget(bestStr, midiToNoteName(nearestMidi), det.freq, targetHz, cents, locked, state.measuredB[bestStr]);
-      if (locked && !state.calibratedStrings.has(bestStr)) {
-        lockCalibratedString(bestStr);
-        showToast(`Live Input Locked String ${bestStr + 1} (${midiToNoteName(nearestMidi)})`);
-      }
+    const locked = liveLockStableFrames > 14;
+    updateTunerTarget(bestStr, midiToNoteName(target), det.freq, midiToFreq(target), cents, locked, STRING_BASE_B[bestStr]);
+    if (locked && !state.calibratedStrings.has(bestStr)) {
+      state.selectedCalString = bestStr;
+      lockCalibratedString(bestStr);
+      showToast(`In tune · String ${bestStr + 1} (${midiToNoteName(target)})`);
     }
   }
 
@@ -2492,18 +2368,14 @@ ${measuresXml}  </part>
     const w = canvas.width;
     const h = canvas.height;
 
-    let rms = 0;
+    let level = 0;
     const analyser = audio.liveAnalyser || audio.diAnalyser;
     if (analyser) {
       const td = new Float32Array(256);
       analyser.getFloatTimeDomainData(td);
-      let sum = 0;
-      for (let i = 0; i < td.length; i++) sum += td[i] * td[i];
-      rms = Math.sqrt(sum / td.length);
+      for (const sample of td) level = Math.max(level, Math.abs(sample));
     }
 
-    // Subtle idle studio noise floor so meter feels alive
-    const level = Math.min(1.05, rms * 4.4 + 0.03 + Math.random() * 0.012);
     if (level > audio.peakDisplay) audio.peakDisplay = level;
     else audio.peakDisplay *= 0.89;
 
@@ -2525,12 +2397,12 @@ ${measuresXml}  </part>
 
     for (let i = 0; i < segs; i++) {
       const x = i * (segW + gap);
-      let color = '#4FDC8B';
-      if (i >= 15) color = '#FF5B4F';
-      else if (i >= 11) color = '#FF8F45';
+      let color = palette['telemetry-good'];
+      if (i >= 15) color = palette['telemetry-clip'];
+      else if (i >= 11) color = palette['telemetry-warn'];
 
       const isLit = i < activeSegs || (i === holdSeg && audio.peakHold > 0.08);
-      ctx.fillStyle = isLit ? color : 'rgba(255,255,255,0.07)';
+      ctx.fillStyle = isLit ? color : palette['border-hairline'];
       ctx.fillRect(x, 3, segW, h - 6);
     }
   }
@@ -2542,7 +2414,7 @@ ${measuresXml}  </part>
     const w = canvas.width;
     const h = canvas.height;
 
-    // Smooth needle spring damping
+    if (reducedMotion.matches) state.tuner.displayCents = state.tuner.cents;
     state.tuner.displayCents += (state.tuner.cents - state.tuner.displayCents) * 0.18;
     const clamped = Math.max(-50, Math.min(50, state.tuner.displayCents));
     const norm = (clamped + 50) / 100; // 0..1
@@ -2552,7 +2424,7 @@ ${measuresXml}  </part>
     // Center locked sweet-spot band (±3¢)
     const centerX = w / 2;
     const sweetHalf = w * 0.035;
-    ctx.fillStyle = Math.abs(clamped) <= 3.0 ? 'rgba(79, 220, 139, 0.14)' : 'rgba(255, 255, 255, 0.03)';
+    ctx.fillStyle = state.tuner.locked ? palette['telemetry-good-wash'] : palette['border-hairline'];
     ctx.fillRect(centerX - sweetHalf, 4, sweetHalf * 2, h - 8);
 
     // Precision tick marks
@@ -2561,8 +2433,8 @@ ${measuresXml}  </part>
       const major = c % 10 === 0;
       const isZero = c === 0;
       ctx.strokeStyle = isZero
-        ? '#4FDC8B'
-        : major ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.09)';
+        ? palette['telemetry-good']
+        : major ? palette['border-bright'] : palette['border-hairline'];
       ctx.lineWidth = isZero ? 1.8 : 1;
       ctx.beginPath();
       ctx.moveTo(x, major ? 8 : 16);
@@ -2572,12 +2444,13 @@ ${measuresXml}  </part>
 
     // Active strobe illumination bar from center to needle
     const needleX = norm * w;
+    if (state.tuner.measuredHz === null) return;
     const inTune = Math.abs(clamped) <= 3.0;
-    ctx.fillStyle = inTune ? 'rgba(79, 220, 139, 0.25)' : 'rgba(255, 143, 69, 0.22)';
+    ctx.fillStyle = inTune ? palette['telemetry-good-wash'] : palette['accent-primary-wash'];
     ctx.fillRect(Math.min(centerX, needleX), h / 2 - 4, Math.abs(needleX - centerX), 8);
 
     // Needle cursor
-    ctx.strokeStyle = inTune ? '#4FDC8B' : '#FF8F45';
+    ctx.strokeStyle = inTune ? palette['telemetry-good'] : palette['accent-primary'];
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(needleX, 4);
@@ -2585,7 +2458,7 @@ ${measuresXml}  </part>
     ctx.stroke();
 
     // Specular head diamond
-    ctx.fillStyle = inTune ? '#4FDC8B' : '#FFD9B8';
+    ctx.fillStyle = inTune ? palette['telemetry-good'] : palette['accent-primary-soft'];
     ctx.beginPath();
     ctx.moveTo(needleX, 2);
     ctx.lineTo(needleX - 4, 8);
@@ -2610,7 +2483,7 @@ ${measuresXml}  </part>
     ctx.clearRect(0, 0, w, h);
 
     // Subtle gridlines
-    ctx.strokeStyle = 'rgba(255,255,255,0.055)';
+    ctx.strokeStyle = palette['border-hairline'];
     ctx.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
       const y = padT + (plotH * i) / 4;
@@ -2620,31 +2493,7 @@ ${measuresXml}  </part>
       ctx.stroke();
     }
 
-    // Live FFT background trace if audio running
-    const analyser = audio.liveAnalyser || audio.diAnalyser;
-    let liveEnergy = 0;
-    if (analyser) {
-      const freqData = new Uint8Array(analyser.frequencyBinCount);
-      analyser.getByteFrequencyData(freqData);
-      ctx.beginPath();
-      const binsToShow = 160;
-      for (let i = 0; i < binsToShow; i++) {
-        const val = freqData[i] / 255;
-        liveEnergy += val;
-        const x = padL + (i / (binsToShow - 1)) * plotW;
-        const y = padT + plotH - val * plotH * 0.88;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = 'rgba(127, 181, 255, 0.34)';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      liveEnergy /= binsToShow;
-    }
-
-    // Draw 8 Harmonic Partials H1..H8 with realistic decay envelope after pluck
-    const elapsed = (performance.now() - state.tuner.lastPluckTime) / 1000;
-    const pluckEnv = Math.max(0.28, Math.exp(-elapsed * 0.72) + liveEnergy * 1.4);
+    // Illustrative partials from the selected string model, independent of the input.
     const B = state.tuner.activeB || 1.84e-4;
 
     const partialAmps = [0.95, 0.78, 0.64, 0.48, 0.39, 0.29, 0.21, 0.14];
@@ -2653,17 +2502,17 @@ ${measuresXml}  </part>
 
     for (let n = 1; n <= 8; n++) {
       const x = padL + ((n - 0.5) / 8) * plotW;
-      const amp = Math.min(0.96, partialAmps[n - 1] * pluckEnv);
+      const amp = Math.min(0.96, partialAmps[n - 1]);
       const barH = amp * plotH;
       const barW = 14;
 
       const grad = ctx.createLinearGradient(0, padT + plotH - barH, 0, padT + plotH);
-      grad.addColorStop(0, n === 1 ? '#FFD9B8' : '#FF8F45');
-      grad.addColorStop(1, 'rgba(255, 143, 69, 0.08)');
+      grad.addColorStop(0, n === 1 ? palette['accent-primary-soft'] : palette['accent-primary']);
+      grad.addColorStop(1, palette['accent-primary-wash']);
       ctx.fillStyle = grad;
       ctx.fillRect(x - barW / 2, padT + plotH - barH, barW, barH);
 
-      ctx.fillStyle = 'rgba(243, 241, 238, 0.65)';
+      ctx.fillStyle = palette['ink-secondary'];
       ctx.fillText(`H${n}`, x, h - 8);
     }
 
@@ -2677,7 +2526,7 @@ ${measuresXml}  </part>
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#4FDC8B';
+    ctx.strokeStyle = palette['ink-secondary'];
     ctx.lineWidth = 2;
     ctx.stroke();
 
@@ -2686,19 +2535,19 @@ ${measuresXml}  </part>
       const centsStretch = 1200 * Math.log2(Math.sqrt(1 + B * n * n));
       const x = padL + ((n - 0.5) / 8) * plotW;
       const y = padT + plotH - Math.min(0.92, centsStretch / 14) * plotH;
-      ctx.fillStyle = '#4FDC8B';
+      ctx.fillStyle = palette['ink-secondary'];
       ctx.beginPath();
       ctx.arc(x, y, 2.7, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Axis label
-    ctx.fillStyle = '#85817C';
+    ctx.fillStyle = palette['ink-muted-elevated'];
     ctx.textAlign = 'left';
-    ctx.fillText('dB', 8, padT + 8);
-    ctx.fillStyle = '#4FDC8B';
+    ctx.fillText('H1–8', 4, padT + 8);
+    ctx.fillStyle = palette['ink-secondary'];
     ctx.textAlign = 'right';
-    ctx.fillText('Fletcher Curve (¢ stretch)', w - padR, padT + 8);
+    ctx.fillText('Example stretch (¢)', w - padR, padT + 8);
   }
 
   function drawDryDiOscilloscope() {
@@ -2710,14 +2559,14 @@ ${measuresXml}  </part>
     ctx.clearRect(0, 0, w, h);
 
     // Center hairline
-    ctx.strokeStyle = 'rgba(127, 181, 255, 0.16)';
+    ctx.strokeStyle = palette['telemetry-di-wash'];
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, h / 2);
     ctx.lineTo(w, h / 2);
     ctx.stroke();
 
-    const analyser = audio.liveAnalyser || audio.diAnalyser;
+    const analyser = audio.diAnalyser;
     let peak = 0;
     ctx.beginPath();
     if (analyser) {
@@ -2731,25 +2580,16 @@ ${measuresXml}  </part>
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-    } else {
-      const t = performance.now() * 0.002;
-      for (let i = 0; i < 120; i++) {
-        const x = (i / 119) * w;
-        const y = h / 2 + Math.sin(i * 0.25 + t) * 2.2;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
     }
-    ctx.strokeStyle = '#7FB5FF';
+    ctx.strokeStyle = palette['telemetry-di'];
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    const dbfs = peak > 0.002 ? Math.max(-54, Math.min(-0.5, 20 * Math.log10(peak))).toFixed(1) : '-48.2';
-    document.getElementById('diTapTelemetry').textContent =
-      `${dbfs} dBFS · Clean Harmonic Extraction · Active`;
+    document.getElementById('diTapTelemetry').textContent = peak > 0
+      ? (20 * Math.log10(peak)).toFixed(1) + ' dBFS peak' : 'No signal';
   }
 
-  function drawRecordWaveform() {
+  function drawTakeOverview() {
     const canvas = document.getElementById('recordWaveformCanvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -2760,13 +2600,13 @@ ${measuresXml}  </part>
     // Highlight Punch-In Bar region subtly
     const barW = w / 4;
     ctx.fillStyle = state.punchMode && state.isRecording
-      ? 'rgba(255, 91, 79, 0.14)'
-      : 'rgba(255, 143, 69, 0.045)';
+      ? palette['telemetry-clip-wash']
+      : palette['accent-primary-wash'];
     ctx.fillRect(state.punchBar * barW, 0, barW, h);
 
     // Bar vertical lines
     for (let b = 1; b < 4; b++) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.strokeStyle = palette['border-emphasis'];
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(b * barW, 0);
@@ -2774,32 +2614,21 @@ ${measuresXml}  </part>
       ctx.stroke();
     }
 
-    // Center line
-    ctx.strokeStyle = 'rgba(127, 181, 255, 0.14)';
-    ctx.beginPath();
-    ctx.moveTo(0, h / 2);
-    ctx.lineTo(w, h / 2);
-    ctx.stroke();
-
-    // Waveform bars
-    const peaks = state.waveformPeaks;
-    const stepW = w / peaks.length;
-    for (let i = 0; i < peaks.length; i++) {
-      const amp = peaks[i];
-      const bh = Math.max(2, amp * (h - 10));
-      const x = i * stepW;
-      const inPlayedZone = (i / peaks.length) <= (state.playheadStep / 64);
-      ctx.fillStyle = state.isRecording && inPlayedZone
-        ? 'rgba(255, 91, 79, 0.78)'
-        : inPlayedZone && state.isPlaying
-          ? 'rgba(255, 174, 120, 0.82)'
-          : 'rgba(127, 181, 255, 0.56)';
-      ctx.fillRect(x, (h - bh) / 2, Math.max(1.5, stepW - 1.5), bh);
+    // This is a map of the score, with string 1 on top. No audio is stored.
+    const lane = h / state.stringCount;
+    const column = w / 64;
+    for (let row = 0; row < state.stringCount; row++) {
+      ctx.fillStyle = palette['border-emphasis'];
+      ctx.fillRect(0, Math.floor(lane * (row + 0.5)), w, 1);
+    }
+    for (const note of state.notes) {
+      ctx.fillStyle = note.id === state.selectedNoteId ? palette['accent-primary'] : palette['ink-secondary'];
+      ctx.fillRect(note.step * column + 1, note.stringIdx * lane + 1, column * 0.8, lane - 2);
     }
 
     // Playhead line
     const phX = (state.playheadStep / 64) * w;
-    ctx.strokeStyle = state.isRecording ? '#FF5B4F' : '#FF8F45';
+    ctx.strokeStyle = state.isRecording ? palette['telemetry-clip'] : palette['accent-primary'];
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(phX, 0);
@@ -2808,11 +2637,55 @@ ${measuresXml}  </part>
   }
 
   /* -------------------- EVENT WIRING & INITIALIZATION -------------------- */
+  let modalTrigger;
+  function openModal(id) {
+    const modal = document.getElementById(id);
+    modalTrigger = document.activeElement;
+    document.querySelector('.app-shell').inert = true;
+    modal.classList.remove('hidden');
+    modal.querySelector('[data-close-modal]').focus();
+  }
+
+  function closeModal() {
+    const modal = document.querySelector('.modal-backdrop:not(.hidden)');
+    if (!modal) return;
+    modal.classList.add('hidden');
+    document.querySelector('.app-shell').inert = false;
+    const trigger = modalTrigger?.isConnected ? modalTrigger : document.getElementById(modalTrigger?.id);
+    trigger?.focus({ preventScroll: true });
+    modalTrigger = null;
+  }
+
+  function openWorkspaceFromHash() {
+    const workspace = location.hash.slice(1);
+    const tabs = [...document.querySelectorAll('.ws-tab')];
+    (tabs.find(tab => tab.dataset.workspace === workspace) || tabs[0]).click();
+  }
+
   function bindGlobalEvents() {
+    window.addEventListener('hashchange', openWorkspaceFromHash);
+    document.getElementById('tabStaffContainer').addEventListener('keydown', e => {
+      if (e.altKey || !e.key.startsWith('Arrow')) return;
+      const { cellStr, cellStep } = e.target.dataset;
+      const string = Number(cellStr) + (e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0);
+      const step = Number(cellStep) + (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0);
+      const next = document.querySelector(`[data-cell-str="${string}"][data-cell-step="${step}"]`);
+      e.preventDefault();
+      if (next) {
+        e.target.tabIndex = -1;
+        next.tabIndex = 0;
+        next.focus();
+      }
+    });
+
     // Workspace Tab Switcher
     document.querySelectorAll('.ws-tab').forEach(tab => {
       tab.addEventListener('click', () => {
         const ws = tab.dataset.workspace;
+        if (state.workspace !== ws) {
+          stopReferences();
+          document.querySelector('.workspace-viewport').scrollTop = 0;
+        }
         state.workspace = ws;
         document.querySelectorAll('.ws-tab').forEach(t => {
           const active = t.dataset.workspace === ws;
@@ -2823,18 +2696,6 @@ ${measuresXml}  </part>
           p.classList.toggle('active', p.id === `ws-${ws}`);
         });
       });
-    });
-
-    // Audio Source Selector
-    document.getElementById('audioSourceSelect').addEventListener('change', (e) => {
-      state.audioSource = e.target.value;
-      const spec = AUDIO_SOURCES[state.audioSource];
-      document.getElementById('engineTelemetry').textContent = spec.telemetry;
-      document.getElementById('signalInputLabel').textContent = spec.label;
-
-      state.acousticMicMode = spec.isMic;
-      updateAcousticMicUi();
-      showToast(`Audio Source: ${spec.label}`);
     });
 
     // Header Input Gain Rotary Knob
@@ -2854,32 +2715,45 @@ ${measuresXml}  </part>
         state.liveInputActive = false;
         liveBtn.classList.remove('active');
         liveBtn.setAttribute('aria-pressed', 'false');
-        liveBtn.querySelector('.live-label').textContent = 'Use Live Input';
-        document.getElementById('footerEngineDot').classList.remove('live');
-        document.getElementById('footerStatusText').textContent =
-          'Studio Demo Engine Ready · Karplus-Strong Synthesis + Web Audio DSP';
-        document.getElementById('tunerSourceHint').textContent =
-          'Studio Demo Engine · Click any string or enable Live Input';
-        showToast('Switched back to Studio Demo Engine');
+        liveBtn.querySelector('.live-label').textContent = 'Use live input';
+        updateInputMode();
         return;
       }
 
+      liveBtn.disabled = true;
       try {
         await audio.enableLiveInput();
         state.liveInputActive = true;
         liveBtn.classList.add('active');
         liveBtn.setAttribute('aria-pressed', 'true');
-        liveBtn.querySelector('.live-label').textContent = 'Live Input Active';
-        document.getElementById('footerEngineDot').classList.add('live');
-        document.getElementById('footerStatusText').textContent =
-          'Live Audio Interface / Mic Connected · Autocorrelation Pitch Tracking Active';
-        document.getElementById('tunerSourceHint').textContent =
-          'Live Mic / Interface Active · Play open strings to calibrate automatically';
-        showToast('Live Audio Input enabled — play your guitar!');
-      } catch (_) {
-        showToast('Mic permission unavailable — continuing with Studio Demo Engine');
+        liveBtn.querySelector('.live-label').textContent = 'Stop live input';
+        updateInputMode();
+      } catch {
+        audio.disableLiveInput();
+        showToast('Could not open the microphone. Check browser permissions.');
+      } finally {
+        liveBtn.disabled = false;
       }
     });
+
+    function updateInputMode() {
+      if (state.isRecording) stopTransport();
+      const live = state.liveInputActive;
+      document.getElementById('footerEngineDot').classList.toggle('live', live);
+      document.getElementById('footerStatusText').textContent = live
+        ? 'Live input · Single notes only' : 'Synth guitar · Demo takes';
+      document.getElementById('tunerSourceHint').textContent = live
+        ? 'Pluck one open string at a time.' : 'Reference pitch · Enable live input for a reading.';
+      document.getElementById('recordBtnLabel').textContent = live ? 'Record notes' : 'Run demo take';
+      document.getElementById('recordTakeBtn').title = live
+        ? 'Replace the take with four bars of single notes (R)' : 'Replace the take with the selected example (R)';
+      const punch = document.getElementById('punchInBtn');
+      punch.textContent = live ? 'Punch in' : 'Demo punch';
+      punch.title = live ? 'Record over this bar (Shift+R)' : 'Replace this bar with the demo phrase (Shift+R)';
+      document.getElementById('measureNoiseBtn').disabled = !live;
+      document.getElementById('roomNoiseFloorVal').textContent = live ? '—' : 'No input';
+      resetReferences();
+    }
 
     // Workspace 01 Controls
     document.querySelectorAll('#stringCountControl .seg-btn').forEach(btn => {
@@ -2896,29 +2770,25 @@ ${measuresXml}  </part>
     });
 
     document.getElementById('measureNoiseBtn').addEventListener('click', () => {
-      const floor = (-64.5 + Math.random() * 4.2).toFixed(1);
-      const ready = (92.8 + Math.random() * 4.5).toFixed(1);
-      document.getElementById('roomNoiseFloorVal').textContent = `${floor} dBFS`;
-      document.getElementById('micReadinessVal').textContent = `${ready}% · Optimal`;
-      showToast(`Room Noise Profile captured (${floor} dBFS)`);
+      if (!audio.liveAnalyser) return;
+      const samples = new Float32Array(audio.liveAnalyser.fftSize);
+      audio.liveAnalyser.getFloatTimeDomainData(samples);
+      const power = samples.reduce((total, v) => total + v * v, 0) / samples.length;
+      document.getElementById('roomNoiseFloorVal').textContent =
+        power ? (10 * Math.log10(power)).toFixed(1) + ' dBFS RMS' : 'No signal';
     });
 
-    document.getElementById('pluckSelectedBtn').addEventListener('click', () => {
-      pluckOpenStringForCalibration(state.selectedCalString);
-    });
-
-    document.getElementById('autoCalibrateBtn').addEventListener('click', runAutoCalibrateAll);
-
-    document.getElementById('resetCalibrationBtn').addEventListener('click', () => {
-      state.calibratedStrings.clear();
-      renderCalibrationMatrix();
-      showToast('Calibration reset — pluck each string to re-lock');
-    });
+    document.getElementById('pluckSelectedBtn').addEventListener('click', () => playReference(state.selectedCalString));
+    document.getElementById('autoCalibrateBtn').addEventListener('click', playAllStrings);
+    document.getElementById('resetCalibrationBtn').addEventListener('click', resetReferences);
 
     document.getElementById('saveProfileBtn').addEventListener('click', () => {
-      const name = document.getElementById('profileNameInput').value.trim() || 'Custom Guitar Profile';
-      document.getElementById('profileSaveNote').textContent = `Saved "${name}" · Active in Engine`;
-      showToast(`Acoustic profile saved: ${name}`);
+      const setup = {
+        guitar: document.getElementById('profileNameInput').value.trim(),
+        pickup: document.getElementById('pickupCharSelect').selectedOptions[0].textContent,
+        openStrings: state.tuningMidis.map(midiToNoteName)
+      };
+      downloadBlob(new Blob([JSON.stringify(setup, null, 2)], { type: 'application/json' }), 'choralim-setup.json');
     });
 
     // Workspace 02 Controls
@@ -2926,13 +2796,13 @@ ${measuresXml}  </part>
       btn.addEventListener('click', () => {
         state.auditionPath = btn.dataset.path;
         document.querySelectorAll('#monitorPathCompare .seg-btn').forEach(b => {
-          b.classList.toggle('active', b.dataset.path === state.auditionPath);
+          b.setAttribute('aria-pressed', b.classList.toggle('active', b.dataset.path === state.auditionPath));
         });
         audio.syncDspParams();
         strumTestChord();
         showToast(state.auditionPath === 'dry'
-          ? 'Auditioning Path A: Raw Lossless Dry DI'
-          : 'Auditioning Path B: Full VST3 / AU Amp Chain');
+          ? 'Dry DI · Before effects'
+          : 'Monitor · Web Audio effects');
       });
     });
 
@@ -2994,7 +2864,7 @@ ${measuresXml}  </part>
       loadDemoTake(e.target.value);
     });
 
-    // Clickable waveform scrub
+    // Seek within the four-bar overview
     document.getElementById('recordWaveformWrap').addEventListener('click', (e) => {
       const rect = e.currentTarget.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(0.99, (e.clientX - rect.left) / rect.width));
@@ -3027,7 +2897,6 @@ ${measuresXml}  </part>
         const note = state.notes.find(n => n.id === state.selectedNoteId);
         if (!note) return;
         note.tech = btn.dataset.tech;
-        note.conf = 100;
         const midi = state.tuningMidis[note.stringIdx] + note.fret;
         audio.pluck(midi, { stringIdx: note.stringIdx, tech: note.tech, duration: 1.1 });
         renderTabStaff();
@@ -3040,10 +2909,11 @@ ${measuresXml}  </part>
       const note = state.notes.find(n => n.id === state.selectedNoteId);
       if (!note) return;
       note.conf = 100;
+      note.suggested = false;
       renderTabStaff();
       renderNoteInspector();
       updateTakeStats();
-      showToast('Note position verified (100%)');
+      showToast('Position kept.');
     });
 
     document.getElementById('deleteNoteBtn').addEventListener('click', deleteSelectedNote);
@@ -3051,7 +2921,7 @@ ${measuresXml}  </part>
     // Export Modal
     document.getElementById('openExportBtn').addEventListener('click', () => {
       renderExportPreview();
-      document.getElementById('exportModal').classList.remove('hidden');
+      openModal('exportModal');
     });
 
     document.querySelectorAll('#exportFormatTabs .export-tab').forEach(tab => {
@@ -3068,9 +2938,9 @@ ${measuresXml}  </part>
       const text = document.getElementById('exportPreviewCode').textContent;
       try {
         await navigator.clipboard.writeText(text);
-        showToast('Copied export to clipboard');
+        showToast('Preview copied.');
       } catch (_) {
-        showToast('Select text to copy (clipboard restricted in file://)');
+        showToast('Clipboard unavailable. Select the preview text to copy it.');
       }
     });
 
@@ -3078,14 +2948,12 @@ ${measuresXml}  </part>
 
     // Modal close buttons & backdrop click
     document.querySelectorAll('[data-close-modal]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.getElementById(btn.dataset.closeModal).classList.add('hidden');
-      });
+      btn.addEventListener('click', closeModal);
     });
 
     document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) backdrop.classList.add('hidden');
+        if (e.target === backdrop) closeModal();
       });
     });
 
@@ -3095,11 +2963,60 @@ ${measuresXml}  </part>
       const inInput = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
 
       if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.add('hidden'));
+        closeModal();
         return;
       }
 
-      if (inInput) return;
+      if (inInput || document.querySelector('.modal-backdrop:not(.hidden)')) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (state.workspace === 'record' && e.key.toLowerCase() === 'e') {
+          e.preventDefault();
+          document.getElementById('openExportBtn').click();
+          return;
+        }
+        if (['1', '2', '3'].includes(e.key)) {
+          e.preventDefault();
+          document.querySelectorAll('.ws-tab')[Number(e.key) - 1].click();
+        }
+        return;
+      }
+      if (state.workspace === 'record') {
+        const selected = state.notes.find(n => n.id === state.selectedNoteId);
+        if (e.key.toLowerCase() === 'r' && !e.repeat) {
+          e.preventDefault();
+          if (state.isRecording) stopTransport();
+          else startRecording(e.shiftKey);
+          return;
+        }
+        if (e.key === '[' || e.key === ']') {
+          e.preventDefault();
+          const notes = state.notes.filter(needsReview).sort((a, b) => a.step - b.step);
+          if (!notes.length) return showToast('No positions to review.');
+          if (e.key === '[') notes.reverse();
+          const index = notes.indexOf(selected);
+          const next = index >= 0 ? notes[index + 1] :
+            notes.find(n => e.key === '[' ? n.step < selected?.step : n.step > selected?.step);
+          selectNote((next || notes[0]).id);
+          document.querySelector('.tab-note-pill.selected')?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        if (selected && e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+          e.preventDefault();
+          const direction = e.key === 'ArrowUp' ? -1 : 1;
+          const alt = getAlternatePositions(state.tuningMidis[selected.stringIdx] + selected.fret, selected.stringIdx)
+            .filter(p => (p.stringIdx - selected.stringIdx) * direction > 0)
+            .sort((a, b) => (a.stringIdx - b.stringIdx) * direction)[0];
+          if (alt) moveSelectedNoteToPosition(alt.stringIdx, alt.fret);
+          return;
+        }
+        if (e.key === 'Enter' && selected && (needsReview(selected) || selected.suggested) &&
+            (tag !== 'BUTTON' || e.target.querySelector('.tab-note-pill.selected'))) {
+          e.preventDefault();
+          document.getElementById('confirmNoteBtn').click();
+          return;
+        }
+      }
+      if (tag === 'BUTTON' && !e.target.matches('.tab-step-cell') && e.code === 'Space') return;
 
       if (e.code === 'Space' && state.workspace === 'record') {
         e.preventDefault();
@@ -3150,9 +3067,7 @@ ${measuresXml}  </part>
     bindGlobalEvents();
     renderPluginRack();
     loadDemoTake('mayer', true);
-    updateTunerTarget(5, 'E2', 82.41, 82.41, -0.3, true, STRING_BASE_B[5]);
-    renderCalibrationMatrix();
-    renderFretboard('calibrateFretboard', 'calibrate');
+    openWorkspaceFromHash();
     requestAnimationFrame(renderFrame);
   }
 

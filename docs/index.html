@@ -1,1051 +1,149 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en" data-theme="obsidian-amber">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Choralim — Tablature, calibrated to your hands.</title>
-  <meta name="description" content="Acoustic-first, on-device guitar tablature studio with per-string inharmonicity calibration and a built-in dual-path VST3 / AU plugin host. Open source for macOS &amp; Windows.">
-  <meta name="theme-color" content="#000000">
-  <meta property="og:title" content="Choralim — Tablature, calibrated to your hands.">
-  <meta property="og:description" content="Plug into your audio interface, host your favorite amp plugins, and record clean, string-accurate guitar tablature on-device.">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choralim · Guitar transcription and tablature</title>
+  <meta name="description" content="An open-source guitar transcription studio in development for macOS and Windows. Hear reference pitches, compare dry and processed sounds, and edit a four-bar take in your browser.">
+  <meta property="og:title" content="Choralim · Guitar transcription and tablature">
+  <meta property="og:description" content="Move the same E between strings, hear the phrase and edit the tab in the browser prototype.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="assets/hero-rig.jpg">
-
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <script defer src="script.js"></script>
 </head>
-<body>
-  <!-- Tier 1: Minimalist Global Top Navigation -->
-  <header class="site-header" id="top">
-    <div class="container header-inner">
-      <a href="#top" class="brand-lockup" aria-label="Choralim Home">
-        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="2" y="2" width="20" height="20" rx="3" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
-          <line x1="7" y1="6" x2="7" y2="18" stroke="currentColor" stroke-width="1.5"/>
-          <line x1="12" y1="4.5" x2="12" y2="19.5" stroke="#FFAE78" stroke-width="1.6"/>
-          <line x1="17" y1="8" x2="17" y2="16" stroke="currentColor" stroke-width="1.5"/>
-          <circle cx="12" cy="12" r="2.1" fill="#FF7A2E"/>
-        </svg>
-        <span class="brand-name">CHORALIM</span>
-      </a>
-
-      <nav class="primary-nav" aria-label="Primary Navigation">
-        <a href="#overview">Overview</a>
-        <a href="#calibration">Calibration</a>
-        <a href="#plugin-chain">Plugin Chain</a>
-        <a href="#interactive-demo">Interactive Demo</a>
-        <a href="https://github.com/longseb/choralim/blob/main/docs/PROPOSAL.md" target="_blank" rel="noopener noreferrer">
-          Docs
-          <svg class="ext-icon" width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-            <path d="M3.5 8.5L8.5 3.5M8.5 3.5H4.5M8.5 3.5V7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </a>
-        <a href="https://github.com/longseb/choralim" target="_blank" rel="noopener noreferrer">
-          GitHub
-          <svg class="ext-icon" width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-            <path d="M3.5 8.5L8.5 3.5M8.5 3.5H4.5M8.5 3.5V7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </a>
-      </nav>
-
-      <button class="mobile-nav-toggle" id="mobileNavToggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobileNavDrawer">
-        <span></span>
-        <span></span>
-      </button>
-    </div>
-
-    <div class="mobile-nav-drawer" id="mobileNavDrawer" hidden>
-      <nav class="mobile-nav-links" aria-label="Mobile Navigation">
-        <a href="#overview">Overview</a>
-        <a href="#calibration">Calibration</a>
-        <a href="#plugin-chain">Plugin Chain</a>
-        <a href="#interactive-demo">Interactive Demo</a>
-        <a href="#features">Features</a>
-        <a href="https://github.com/longseb/choralim/blob/main/docs/PROPOSAL.md" target="_blank" rel="noopener noreferrer">Docs (Proposal)</a>
-        <a href="https://github.com/longseb/choralim" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="../prototype/index.html" class="btn-pill-white mobile-drawer-cta">Try Interactive Mockup</a>
-      </nav>
-    </div>
+<body id="top">
+  <header class="wrap">
+    <a href="#top" class="wordmark">
+      <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M1 12h22M8.5 3v18M15.5 3v18" stroke="currentColor" />
+        <circle cx="12" cy="12" r="2" fill="var(--accent-primary)" />
+      </svg>
+      Choralim
+    </a>
+    <nav aria-label="Main">
+      <a href="#interactive-demo">Tab example</a>
+      <a href="#calibration">Calibration</a>
+      <a href="#plugin-chain">Signal path</a>
+      <a href="https://github.com/LongSeb/choralim">GitHub</a>
+    </nav>
+    <select class="theme-select" id="themeSelect" aria-label="Theme">
+      <option value="obsidian-amber">Obsidian Amber</option>
+      <option value="royal-purple">Royal Purple</option>
+    </select>
   </header>
 
-  <!-- Tier 2: Neural DSP-style Sticky Product Action Bar -->
-  <div class="product-bar" id="productBar" role="region" aria-label="Product Quick Actions">
-    <div class="container product-bar-inner">
-      <div class="product-bar-left">
-        <span class="product-title">Choralim Studio</span>
-        <span class="v-divider" aria-hidden="true"></span>
-        <span class="product-meta mono">Open Source · macOS &amp; Windows</span>
-      </div>
-      <div class="product-bar-right">
-        <a href="#interactive-demo" class="product-bar-link">Explore Workflow</a>
-        <a href="../prototype/index.html" class="btn-pill-white btn-pill-sm">
-          Try Interactive Mockup
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <main>
+    <section id="overview" class="hero">
+      <img src="assets/hero-rig.jpg" width="1344" height="756" fetchpriority="high"
+           alt="Purple flame-maple electric guitar with two humbuckers">
+      <div class="wrap">
+        <div class="eyebrow">Guitar transcription studio</div>
+        <h1>Guitar tab from<br>your dry DI.</h1>
+        <p>We’re building Choralim to write tab from the clean signal at your interface while you listen through an amp sim.</p>
+        <a class="primary" href="../prototype/index.html">Open browser prototype
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M1 8h13M9 3l5 5-5 5" stroke="currentColor" stroke-width="1.5"/>
           </svg>
         </a>
-      </div>
-    </div>
-  </div>
-
-  <main>
-    <!-- SECTION 1: Full-Bleed Studio-Noir Hero -->
-    <section class="hero" id="overview" aria-labelledby="hero-heading">
-      <div class="hero-media" aria-hidden="true">
-        <img
-          src="assets/hero-rig.jpg"
-          alt=""
-          class="hero-bg-image"
-          width="1920"
-          height="1080"
-          fetchpriority="high"
-          decoding="async"
-        >
-        <div class="hero-mask-horizontal"></div>
-        <div class="hero-mask-vertical"></div>
-      </div>
-
-      <div class="container hero-container">
-        <div class="hero-content reveal is-visible">
-          <div class="compat-pill mono">
-            <span class="compat-dot" aria-hidden="true"></span>
-            macOS CoreAudio / AU · Windows ASIO / VST3
-          </div>
-
-          <h1 id="hero-heading" class="hero-headline">
-            Tablature,<br>
-            <span class="text-amber-gradient">calibrated to your hands.</span>
-          </h1>
-
-          <p class="hero-subtitle">
-            Plug into your audio interface, host your favorite amp plugins, and capture clean, string-accurate guitar tablature on-device. Grounded in the physical acoustics of your strings—never guesswork.
-          </p>
-
-          <div class="hero-actions">
-            <a href="../prototype/index.html" class="btn-pill-white btn-pill-lg">
-              Launch Interactive Prototype
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </a>
-            <a href="https://github.com/longseb/choralim/blob/main/docs/PROPOSAL.md" target="_blank" rel="noopener noreferrer" class="btn-pill-hairline btn-pill-lg">
-              Read Pre-Sales Proposal
-            </a>
-            <a href="https://github.com/longseb/choralim" target="_blank" rel="noopener noreferrer" class="btn-ghost-link">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
-              </svg>
-              Star on GitHub
-            </a>
-          </div>
-        </div>
-      </div>
-
-      <!-- Live Telemetry Strip -->
-      <div class="hero-telemetry-bar">
-        <div class="container telemetry-grid">
-          <div class="telemetry-item">
-            <span class="telemetry-value mono">&lt; 4.2 ms</span>
-            <span class="telemetry-label">Round-Trip Monitor</span>
-          </div>
-          <div class="telemetry-item">
-            <span class="telemetry-value mono">6 &amp; 7-String</span>
-            <span class="telemetry-label">Inharmonicity Lock</span>
-          </div>
-          <div class="telemetry-item">
-            <span class="telemetry-value mono">VST3 / AU Host</span>
-            <span class="telemetry-label">Dry DI Pre-Amp Split</span>
-          </div>
-          <div class="telemetry-item">
-            <span class="telemetry-value mono">100% On-Device</span>
-            <span class="telemetry-label">Zero Cloud · Apache-2.0</span>
-          </div>
-        </div>
+        <span class="platforms">Open source · In development for macOS and Windows</span>
       </div>
     </section>
 
-    <!-- SECTION 2: 3-Column Constellation Hairline Bento Grid -->
-    <section class="section section-bento" id="calibration" aria-labelledby="bento-heading">
-      <div class="container">
-        <div class="section-header centered reveal">
-          <span class="section-eyebrow mono">SIGNAL ARCHITECTURE</span>
-          <div class="section-rule" aria-hidden="true"><span class="section-rule-accent"></span></div>
-          <h2 id="bento-heading" class="section-title">Why automatic tab transcribers fail—<br class="hide-sm">and how Choralim locks the fretboard.</h2>
-          <p class="section-lead">Generic pitch-to-MIDI tools ignore string physics and listen after amp distortion. Choralim solves both at the source.</p>
+    <section id="interactive-demo" class="strip">
+      <div class="wrap split">
+        <div>
+          <div class="eyebrow">Tab editor · Bar 1</div>
+          <h2>One E, three ways to play it.</h2>
+          <p>Let the high E ring open, or fret it on the B string for vibrato. Try moving the E on beat three. The pitch stays put.</p>
+          <a href="../prototype/index.html#record">Edit the four-bar take</a>
         </div>
-
-        <div class="bento-grid reveal">
-          <!-- Card 01 -->
-          <article class="bento-card">
-            <div class="bento-card-meta mono">
-              <span class="bento-num">01</span>
-              <span>INHARMONICITY FINGERPRINT</span>
-            </div>
-
-            <div class="bento-diagram" aria-label="Harmonic overtone dispersion chart separating String 2 Fret 5 from String 3 Fret 9">
-              <svg viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg" class="telemetry-svg">
-                <!-- Background Grid -->
-                <g stroke="rgba(255,255,255,0.06)" stroke-width="1">
-                  <line x1="36" y1="24" x2="340" y2="24"/>
-                  <line x1="36" y1="60" x2="340" y2="60"/>
-                  <line x1="36" y1="96" x2="340" y2="96"/>
-                  <line x1="36" y1="132" x2="340" y2="132"/>
-                  <line x1="36" y1="158" x2="340" y2="158"/>
-                  <line x1="92" y1="24" x2="92" y2="158"/>
-                  <line x1="168" y1="24" x2="168" y2="158"/>
-                  <line x1="244" y1="24" x2="244" y2="158"/>
-                  <line x1="320" y1="24" x2="320" y2="158"/>
-                </g>
-
-                <!-- Axes Labels -->
-                <text x="36" y="14" fill="#85817C" font-family="JetBrains Mono, monospace" font-size="9">Δ CENTS (PARTIAL STRETCH)</text>
-                <text x="274" y="14" fill="#FFAE78" font-family="JetBrains Mono, monospace" font-size="9">E4 · 329.6 Hz</text>
-                <text x="86" y="174" fill="#575450" font-family="JetBrains Mono, monospace" font-size="9">f₂</text>
-                <text x="162" y="174" fill="#575450" font-family="JetBrains Mono, monospace" font-size="9">f₄</text>
-                <text x="238" y="174" fill="#575450" font-family="JetBrains Mono, monospace" font-size="9">f₆</text>
-                <text x="314" y="174" fill="#575450" font-family="JetBrains Mono, monospace" font-size="9">f₈</text>
-
-                <!-- Ideal Harmonic Baseline -->
-                <line x1="36" y1="146" x2="340" y2="146" stroke="rgba(255,255,255,0.18)" stroke-dasharray="3 3" stroke-width="1"/>
-
-                <!-- Curve 1: String 2 Fret 5 (B = 1.42e-4, lighter stretch) -->
-                <path d="M 36 146 Q 150 141, 244 123 T 336 96" stroke="#BDB9B4" stroke-width="1.6" fill="none"/>
-                <circle cx="168" cy="136" r="3" fill="#0C0C0F" stroke="#BDB9B4" stroke-width="1.5"/>
-                <circle cx="244" cy="123" r="3" fill="#0C0C0F" stroke="#BDB9B4" stroke-width="1.5"/>
-                <circle cx="320" cy="101" r="3" fill="#0C0C0F" stroke="#BDB9B4" stroke-width="1.5"/>
-
-                <!-- Curve 2: String 3 Fret 9 (B = 3.18e-4, steeper stretch) -->
-                <defs>
-                  <linearGradient id="amberCurve" x1="36" y1="146" x2="336" y2="34" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#FFD9B8"/>
-                    <stop offset="50%" stop-color="#FFAE78"/>
-                    <stop offset="100%" stop-color="#FF7A2E"/>
-                  </linearGradient>
-                  <linearGradient id="amberFill" x1="186" y1="34" x2="186" y2="146" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#FF7A2E" stop-opacity="0.22"/>
-                    <stop offset="100%" stop-color="#FF7A2E" stop-opacity="0.0"/>
-                  </linearGradient>
-                </defs>
-                <path d="M 36 146 Q 150 132, 244 86 T 336 34 L 336 146 Z" fill="url(#amberFill)"/>
-                <path d="M 36 146 Q 150 132, 244 86 T 336 34" stroke="url(#amberCurve)" stroke-width="2" fill="none"/>
-                <circle cx="168" cy="121" r="3.2" fill="#0C0C0F" stroke="#FFAE78" stroke-width="1.6"/>
-                <circle cx="244" cy="86" r="3.2" fill="#0C0C0F" stroke="#FFAE78" stroke-width="1.6"/>
-                <circle cx="320" cy="43" r="3.5" fill="#FF7A2E"/>
-
-                <!-- Separation Callout -->
-                <line x1="320" y1="49" x2="320" y2="95" stroke="#FFAE78" stroke-width="1" stroke-dasharray="2 2"/>
-                <rect x="206" y="34" width="106" height="20" rx="2" fill="#141417" stroke="rgba(255,174,120,0.4)" stroke-width="1"/>
-                <text x="213" y="47" fill="#FFD9B8" font-family="JetBrains Mono, monospace" font-size="8.5">Str 3 · Fr 9 (B=3.18)</text>
-
-                <rect x="206" y="109" width="106" height="20" rx="2" fill="#141417" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
-                <text x="213" y="122" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="8.5">Str 2 · Fr 5 (B=1.42)</text>
-              </svg>
-            </div>
-
-            <h3 class="bento-title">Per-String Acoustic Calibration</h3>
-            <p class="bento-body">
-              A 60-second open-string sweep measures each string’s stiffness coefficient (<em>B</em>) and overtone dispersion—cleanly separating identical pitches like <strong>String 2 · Fret 5</strong> from <strong>String 3 · Fret 9</strong>.
-            </p>
-          </article>
-
-          <!-- Card 02 -->
-          <article class="bento-card">
-            <div class="bento-card-meta mono">
-              <span class="bento-num">02</span>
-              <span>DUAL-PATH SIGNAL CHAIN</span>
-            </div>
-
-            <div class="bento-diagram" aria-label="Dual-path VST3 and AU routing diagram tapping dry DI before amp modeling">
-              <svg viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg" class="telemetry-svg">
-                <defs>
-                  <linearGradient id="dryPathGrad" x1="88" y1="54" x2="326" y2="54" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#FFD9B8"/>
-                    <stop offset="100%" stop-color="#FF7A2E"/>
-                  </linearGradient>
-                </defs>
-
-                <!-- Input Node -->
-                <rect x="16" y="76" width="66" height="38" rx="3" fill="#141417" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-                <text x="27" y="93" fill="#F3F1EE" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600">HI-Z DI</text>
-                <text x="27" y="105" fill="#85817C" font-family="JetBrains Mono, monospace" font-size="7.5">48k · 24b</text>
-
-                <!-- Split Junction -->
-                <line x1="82" y1="95" x2="108" y2="95" stroke="rgba(255,255,255,0.45)" stroke-width="1.5"/>
-                <circle cx="108" cy="95" r="3.5" fill="#FFAE78"/>
-
-                <!-- Top Path: Dry DI to Choralim Engine -->
-                <path d="M 108 95 L 108 48 L 144 48" stroke="url(#dryPathGrad)" stroke-width="1.6" fill="none"/>
-                <rect x="144" y="26" width="198" height="44" rx="3" fill="#121216" stroke="rgba(255,174,120,0.45)" stroke-width="1"/>
-                <circle cx="158" cy="40" r="2.8" fill="#38D399"/>
-                <text x="167" y="43" fill="#FFD9B8" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600">CHORALIM DSP ENGINE</text>
-                <text x="156" y="59" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="8">Untouched Dry DI · SNR 94 dB</text>
-
-                <!-- Bottom Path: Plugin Host to Monitors -->
-                <path d="M 108 95 L 108 140 L 144 140" stroke="rgba(255,255,255,0.35)" stroke-width="1.4" fill="none"/>
-                <rect x="144" y="114" width="124" height="52" rx="3" fill="#141417" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
-                <text x="154" y="131" fill="#85817C" font-family="JetBrains Mono, monospace" font-size="7.5">VST3 / AU HOST</text>
-                <text x="154" y="145" fill="#F3F1EE" font-family="Inter, sans-serif" font-size="9.5" font-weight="500">Archetype: JM X</text>
-                <text x="154" y="158" fill="#FFAE78" font-family="JetBrains Mono, monospace" font-size="7.5">MONITORING ONLY</text>
-
-                <!-- Output Monitors -->
-                <line x1="268" y1="140" x2="290" y2="140" stroke="rgba(255,255,255,0.35)" stroke-width="1.4"/>
-                <rect x="290" y="122" width="52" height="36" rx="3" fill="#141417" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
-                <text x="299" y="138" fill="#F3F1EE" font-family="JetBrains Mono, monospace" font-size="8.5">OUT</text>
-                <text x="299" y="150" fill="#85817C" font-family="JetBrains Mono, monospace" font-size="7.5">3.8 ms</text>
-
-                <!-- Isolation Label -->
-                <line x1="144" y1="95" x2="342" y2="95" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>
-                <text x="192" y="92" fill="#575450" font-family="JetBrains Mono, monospace" font-size="7.5">ZERO OVERDRIVE BLEED</text>
-              </svg>
-            </div>
-
-            <h3 class="bento-title">Dual-Path VST3 / AU Plugin Host</h3>
-            <p class="bento-body">
-              Monitor through Neural DSP Archetype: John Mayer X or any VST3/AU chain while Choralim silently taps the clean DI pre-amp—no Quad Cortex or hardware splitter needed.
-            </p>
-          </article>
-
-          <!-- Card 03 -->
-          <article class="bento-card">
-            <div class="bento-card-meta mono">
-              <span class="bento-num">03</span>
-              <span>HUMAN-FIRST RE-VOICING</span>
-            </div>
-
-            <div class="bento-diagram" aria-label="One-click string re-voicing and Guitar Pro export preview">
-              <svg viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg" class="telemetry-svg">
-                <!-- Fretboard Strings -->
-                <g stroke="rgba(255,255,255,0.14)" stroke-width="1">
-                  <line x1="24" y1="42" x2="336" y2="42"/>
-                  <line x1="24" y1="62" x2="336" y2="62"/>
-                  <line x1="24" y1="82" x2="336" y2="82"/>
-                  <line x1="24" y1="102" x2="336" y2="102"/>
-                  <line x1="24" y1="122" x2="336" y2="122"/>
-                </g>
-                <!-- Fret Bars -->
-                <g stroke="rgba(255,255,255,0.08)" stroke-width="1">
-                  <line x1="82" y1="36" x2="82" y2="128"/>
-                  <line x1="146" y1="36" x2="146" y2="128"/>
-                  <line x1="210" y1="36" x2="210" y2="128"/>
-                  <line x1="274" y1="36" x2="274" y2="128"/>
-                </g>
-
-                <!-- String Labels -->
-                <text x="12" y="45" fill="#575450" font-family="JetBrains Mono, monospace" font-size="8">e</text>
-                <text x="12" y="65" fill="#FFAE78" font-family="JetBrains Mono, monospace" font-size="8">B</text>
-                <text x="12" y="85" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="8">G</text>
-                <text x="12" y="105" fill="#575450" font-family="JetBrains Mono, monospace" font-size="8">D</text>
-                <text x="12" y="125" fill="#575450" font-family="JetBrains Mono, monospace" font-size="8">A</text>
-
-                <!-- Context Notes -->
-                <rect x="103" y="93" width="22" height="18" rx="3" fill="#141417" stroke="rgba(255,255,255,0.18)"/>
-                <text x="111" y="105" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="9.5">5</text>
-
-                <!-- Active Voicing Node (B-str Fr 5) -->
-                <rect x="165" y="52" width="26" height="20" rx="3" fill="#FF7A2E" fill-opacity="0.18" stroke="#FFAE78" stroke-width="1.4"/>
-                <text x="175" y="66" fill="#FFD9B8" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600">5</text>
-
-                <!-- Swap Arc to Alt Voicing (G-str Fr 9) -->
-                <path d="M 193 62 C 218 62, 224 72, 232 82" stroke="#FFAE78" stroke-width="1.3" stroke-dasharray="2.5 2.5" fill="none"/>
-                <rect x="232" y="72" width="26" height="20" rx="3" fill="#141417" stroke="rgba(255,255,255,0.32)" stroke-dasharray="3 2"/>
-                <text x="242" y="86" fill="#F3F1EE" font-family="JetBrains Mono, monospace" font-size="10">9</text>
-
-                <!-- Confidence & Export Strip -->
-                <rect x="24" y="146" width="128" height="24" rx="3" fill="#141417" stroke="rgba(56,211,153,0.28)"/>
-                <circle cx="36" cy="158" r="2.6" fill="#38D399"/>
-                <text x="45" y="161" fill="#F3F1EE" font-family="JetBrains Mono, monospace" font-size="8.5">98.4% LOCK · SPAN 3</text>
-
-                <rect x="164" y="146" width="48" height="24" rx="3" fill="#141417" stroke="rgba(255,255,255,0.14)"/>
-                <text x="178" y="161" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="8.5">.gp</text>
-
-                <rect x="218" y="146" width="66" height="24" rx="3" fill="#141417" stroke="rgba(255,255,255,0.14)"/>
-                <text x="226" y="161" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="8.5">.musicxml</text>
-
-                <rect x="290" y="146" width="46" height="24" rx="3" fill="#141417" stroke="rgba(255,255,255,0.14)"/>
-                <text x="301" y="161" fill="#BDB9B4" font-family="JetBrains Mono, monospace" font-size="8.5">.mid</text>
-              </svg>
-            </div>
-
-            <h3 class="bento-title">Built for Musicians, Not Algorithms</h3>
-            <p class="bento-body">
-              Start with a 90–100% accurate draft immediately, swap any note to your preferred fret voicing in a single click, and export directly to Guitar Pro or MusicXML.
-            </p>
-          </article>
-        </div>
+        <figure>
+          <div class="score-head">
+            <span class="mono">E Standard · 4/4 · 88 BPM</span>
+            <button type="button" id="playPhraseBtn">Play bar</button>
+          </div>
+          <div id="staff" role="img" aria-label="One bar of guitar tab"></div>
+          <div class="options" role="group" aria-label="Choose a string for E4">
+            <button type="button" data-string="1" aria-pressed="false">High E · open</button>
+            <button type="button" data-string="2" aria-pressed="true">B · fret 5</button>
+            <button type="button" data-string="3" aria-pressed="false">G · fret 9</button>
+          </div>
+          <small id="position" role="status">E4 · String 2 · Fret 5 · Synth tone</small>
+        </figure>
       </div>
     </section>
 
-    <!-- SECTION 3: Editorial Craftsmanship Statement -->
-    <section class="section section-statement" aria-label="Design Philosophy">
-      <div class="container statement-container reveal">
-        <span class="section-eyebrow mono">CRAFT &amp; SIGNAL INTEGRITY</span>
-        <blockquote class="statement-quote">
-          “Software for musicians should feel like a great instrument — <span class="text-amber-gradient">calibrated, tactile, and completely out of your way.</span>”
-        </blockquote>
-        <div class="statement-notes">
-          <p>
-            Players don’t want black-box cloud generators that hallucinate unplayable eleven-fret stretches and strip the feel out of a take. Choralim is engineered around measurable string physics, ergonomic hand modeling, and transparent local processing.
-          </p>
-          <p>
-            You keep your tone, your phrasing, and final authority over every fret number. Choralim simply listens cleanly, removes the tedious manual transcription pass, and hands you an editable score in seconds.
-          </p>
+    <section class="wrap split" id="calibration">
+      <div>
+        <div class="eyebrow">Calibration</div>
+        <h2>Start on the low string.</h2>
+        <p>Pick a tuning or set each string by hand. Pluck the lowest open string, let it ring, then mute it before you move on.</p>
+        <p>The desktop app will use the attack, the stretch of the overtones (inharmonicity) and the notches left by the pickup to tell an open E from a fretted one.</p>
+        <a href="../prototype/index.html#calibrate">Try the tuner</a>
+      </div>
+      <figure>
+        <div class="score-head">
+          <label for="tuning" class="eyebrow">Open strings</label>
+          <select id="tuning">
+            <option value="40 45 50 55 59 64">E Standard</option>
+            <option value="38 45 50 55 59 64" selected>Drop D</option>
+            <option value="39 44 49 54 58 63">Eb Standard</option>
+            <option value="38 45 50 55 57 62">DADGAD</option>
+            <option value="35 40 45 50 55 59 64">B Standard · 7-string</option>
+            <option value="33 40 45 50 55 59 64">Drop A · 7-string</option>
+          </select>
         </div>
+        <div id="strings" role="group" aria-label="Play an open string"></div>
+        <figcaption id="pitch" class="mono" role="status">Choose a string to hear its pitch.</figcaption>
+      </figure>
+    </section>
+
+    <section class="strip" id="plugin-chain">
+      <div class="wrap split">
+        <div>
+          <div class="eyebrow">Signal path</div>
+          <h2>Split before the amp.</h2>
+          <p>The desktop app will send the dry signal to the transcriber. Drive and reverb go to your headphones. In a DAW, the Choralim insert belongs before the amp sim.</p>
+          <a href="../prototype/index.html#signal">Hear the dry and processed chord</a>
+        </div>
+        <figure class="routing">
+          <figcaption class="eyebrow">Guitar → Interface</figcaption>
+          <div class="route dry"><span class="mono">Tap A</span>Dry DI → Transcription</div>
+          <div class="route"><span class="mono">Tap B</span>Amp sim → Headphones</div>
+          <small>The browser demo runs a synth guitar through built-in effects. VST3, AU and CLAP hosting is planned for desktop.</small>
+        </figure>
       </div>
     </section>
 
-    <!-- SECTION 4: Interactive 01–05 Workflow Explorer ("Inside Choralim") -->
-    <section class="section section-explorer" id="interactive-demo" aria-labelledby="explorer-heading">
-      <div class="container">
-        <div class="section-header centered reveal">
-          <span class="section-eyebrow mono">INSIDE CHORALIM</span>
-          <div class="section-rule" aria-hidden="true"><span class="section-rule-accent"></span></div>
-          <h2 id="explorer-heading" class="section-title">Five stages. One focused studio instrument.</h2>
-          <p class="section-lead">Interact directly with each stage of the signal path—from open-string calibration to Guitar Pro re-voicing.</p>
-        </div>
-
-        <div class="explorer-shell reveal">
-          <!-- 01-05 Numbered Tabs -->
-          <div class="explorer-tabs" role="tablist" aria-label="Choralim Workflow Stages">
-            <button type="button" class="explorer-tab is-active" role="tab" id="tab-01" aria-selected="true" aria-controls="panel-01" data-tab="01">
-              <span class="tab-num mono">01</span>
-              <span class="tab-label">Calibrate</span>
-              <span class="tab-bar" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="explorer-tab" role="tab" id="tab-02" aria-selected="false" aria-controls="panel-02" data-tab="02">
-              <span class="tab-num mono">02</span>
-              <span class="tab-label">Plugin Host</span>
-              <span class="tab-bar" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="explorer-tab" role="tab" id="tab-03" aria-selected="false" aria-controls="panel-03" data-tab="03">
-              <span class="tab-num mono">03</span>
-              <span class="tab-label">Transcribe</span>
-              <span class="tab-bar" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="explorer-tab" role="tab" id="tab-04" aria-selected="false" aria-controls="panel-04" data-tab="04">
-              <span class="tab-num mono">04</span>
-              <span class="tab-label">Edit &amp; Re-Voice</span>
-              <span class="tab-bar" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="explorer-tab" role="tab" id="tab-05" aria-selected="false" aria-controls="panel-05" data-tab="05">
-              <span class="tab-num mono">05</span>
-              <span class="tab-label">Acoustic &amp; Mic</span>
-              <span class="tab-bar" aria-hidden="true"></span>
-            </button>
-          </div>
-
-          <!-- Studio Viewport Chrome -->
-          <div class="explorer-stage">
-            <div class="stage-chrome mono">
-              <div class="stage-chrome-left">
-                <span class="stage-dot" aria-hidden="true"></span>
-                <span>CHORALIM STUDIO</span>
-                <span class="chrome-sep">/</span>
-                <span id="stageModeLabel">CALIBRATION SUITE</span>
-              </div>
-              <div class="stage-chrome-right">
-                <span>48.0 kHz · 64 smp</span>
-                <span class="chrome-sep">·</span>
-                <span class="text-green">3.8 ms RT</span>
-              </div>
-            </div>
-
-            <!-- PANEL 01: CALIBRATE -->
-            <div class="stage-panel is-active" id="panel-01" role="tabpanel" aria-labelledby="tab-01">
-              <div class="cal-layout">
-                <div class="cal-controls">
-                  <div class="panel-header-row">
-                    <div>
-                      <span class="mono panel-kicker">OPEN-STRING SWEEP</span>
-                      <h3 class="panel-heading">Click a string to inspect its acoustic fingerprint</h3>
-                    </div>
-                    <button type="button" class="toggle-chip mono" id="sevenStringToggle" aria-pressed="false">
-                      7-String (B1): OFF
-                    </button>
-                  </div>
-
-                  <div class="string-selector" id="stringSelector" role="group" aria-label="Guitar Strings">
-                    <!-- Populated & wired by script.js -->
-                  </div>
-
-                  <div class="cal-metrics-grid">
-                    <div class="metric-box">
-                      <span class="metric-k mono">FUNDAMENTAL</span>
-                      <span class="metric-v mono" id="calHz">82.41 Hz</span>
-                    </div>
-                    <div class="metric-box">
-                      <span class="metric-k mono">TUNING OFFSET</span>
-                      <span class="metric-v mono" id="calCents">-0.2 ¢</span>
-                    </div>
-                    <div class="metric-box">
-                      <span class="metric-k mono">INHARMONICITY B</span>
-                      <span class="metric-v mono text-amber" id="calBeta">0.84 × 10⁻⁴</span>
-                    </div>
-                    <div class="metric-box">
-                      <span class="metric-k mono">STRING PROFILE</span>
-                      <span class="metric-v mono" id="calGauge">.046 Wound</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="cal-visualizer">
-                  <div class="vis-top mono">
-                    <span id="calActiveStringLabel">STRING 6 · E2 · LOCKED</span>
-                    <span class="status-pill-green">● CALIBRATED</span>
-                  </div>
-                  <svg id="calSpectrumSvg" viewBox="0 0 420 180" class="vis-svg" aria-label="Harmonic partials readout"></svg>
-                  <div class="tuner-bar-wrap">
-                    <div class="tuner-scale mono">
-                      <span>-25¢</span>
-                      <span>0¢</span>
-                      <span>+25¢</span>
-                    </div>
-                    <div class="tuner-track">
-                      <div class="tuner-center-mark"></div>
-                      <div class="tuner-needle" id="calNeedle"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- PANEL 02: PLUGIN HOST -->
-            <div class="stage-panel" id="panel-02" role="tabpanel" aria-labelledby="tab-02" hidden>
-              <div class="host-layout">
-                <div class="host-routing">
-                  <div class="routing-rail routing-dry">
-                    <div class="rail-header mono">
-                      <span>PATH A · DRY DI ANALYSIS TAP</span>
-                      <span class="status-pill-green">PRE-FX · LOCKED</span>
-                    </div>
-                    <div class="rail-body">
-                      <div class="rail-meter">
-                        <span class="mono">INPUT HI-Z</span>
-                        <div class="meter-track"><div class="meter-fill meter-dry" id="dryMeter"></div></div>
-                        <span class="mono">-12.4 dBFS</span>
-                      </div>
-                      <p class="rail-note">Audio reaches Choralim’s polyphonic engine completely untouched—even under heavy gain, compression, or ambient reverb.</p>
-                    </div>
-                  </div>
-
-                  <div class="routing-rail routing-wet" id="wetRailCard">
-                    <div class="rail-header mono">
-                      <span>PATH B · HOSTED VST3 / AU MONITOR CHAIN</span>
-                      <button type="button" class="bypass-btn mono" id="ampBypassBtn" aria-pressed="false">
-                        <span class="led-dot"></span>
-                        <span id="ampBypassLabel">AMP ACTIVE</span>
-                      </button>
-                    </div>
-
-                    <div class="plugin-unit">
-                      <div class="plugin-unit-top">
-                        <div>
-                          <span class="mono plugin-vendor">NEURAL DSP · AU / VST3</span>
-                          <h4 class="plugin-name">Archetype: John Mayer X</h4>
-                        </div>
-                        <div class="preset-pills" role="group" aria-label="Amp Presets">
-                          <button type="button" class="preset-pill is-active mono" data-preset="clean">Clean Two-Rock</button>
-                          <button type="button" class="preset-pill mono" data-preset="edge">Edge of Breakup</button>
-                          <button type="button" class="preset-pill mono" data-preset="lead">Lead Boost</button>
-                        </div>
-                      </div>
-
-                      <div class="knobs-row">
-                        <div class="knob-item">
-                          <div class="rotary-knob" id="knobGain"><span class="knob-indicator"></span></div>
-                          <span class="knob-label mono">GAIN</span>
-                          <span class="knob-val mono" id="valGain">2.8</span>
-                        </div>
-                        <div class="knob-item">
-                          <div class="rotary-knob" id="knobTreble"><span class="knob-indicator"></span></div>
-                          <span class="knob-label mono">TREBLE</span>
-                          <span class="knob-val mono" id="valTreble">6.4</span>
-                        </div>
-                        <div class="knob-item">
-                          <div class="rotary-knob" id="knobMid"><span class="knob-indicator"></span></div>
-                          <span class="knob-label mono">MID</span>
-                          <span class="knob-val mono" id="valMid">5.6</span>
-                        </div>
-                        <div class="knob-item">
-                          <div class="rotary-knob" id="knobReverb"><span class="knob-indicator"></span></div>
-                          <span class="knob-label mono">SPRING</span>
-                          <span class="knob-val mono" id="valReverb">3.9</span>
-                        </div>
-                        <div class="knob-item">
-                          <div class="rotary-knob" id="knobMaster"><span class="knob-indicator"></span></div>
-                          <span class="knob-label mono">MASTER</span>
-                          <span class="knob-val mono" id="valMaster">7.2</span>
-                        </div>
-                      </div>
-
-                      <div class="plugin-footer mono">
-                        <span id="presetSummary">Monitor: Warm clean headroom · Dry DI untouched</span>
-                        <span id="monitorLatency">Buffer: 64 smp (3.8 ms)</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- PANEL 03: TRANSCRIBE -->
-            <div class="stage-panel" id="panel-03" role="tabpanel" aria-labelledby="tab-03" hidden>
-              <div class="transcribe-layout">
-                <div class="transcribe-toolbar">
-                  <div class="transcribe-transport">
-                    <button type="button" class="btn-pill-white btn-pill-xs" id="playPhraseBtn">
-                      <span id="playPhraseIcon">❚❚</span>
-                      <span id="playPhraseText">Pause Live Stream</span>
-                    </button>
-                    <span class="mono transport-meta" id="transcribeNoteReadout">ACTIVE: G3 · STR 4 FR 5 (99.1%)</span>
-                  </div>
-                  <span class="mono transport-bpm">G MAJ · 92 BPM · 1/16 QUANTIZE OFF</span>
-                </div>
-
-                <!-- Live Dry Waveform & Playhead -->
-                <div class="wave-strip">
-                  <svg id="transcribeWaveSvg" viewBox="0 0 760 72" preserveAspectRatio="none" class="wave-svg" aria-label="Live DI waveform and note onsets"></svg>
-                  <div class="wave-playhead" id="wavePlayhead"></div>
-                </div>
-
-                <!-- Mini Fretboard Trace -->
-                <div class="fretboard-live" id="liveFretboard" aria-label="Live fretboard fingering trace"></div>
-
-                <!-- Real-time 6-line Tablature -->
-                <div class="tab-stream mono" id="liveTabStream" aria-label="Live tablature stream"></div>
-              </div>
-            </div>
-
-            <!-- PANEL 04: EDIT & RE-VOICE -->
-            <div class="stage-panel" id="panel-04" role="tabpanel" aria-labelledby="tab-04" hidden>
-              <div class="revoice-layout">
-                <div class="revoice-header">
-                  <div>
-                    <span class="mono panel-kicker">INTERACTIVE FRET RE-VOICING</span>
-                    <h3 class="panel-heading">Click a highlighted note or toggle its string position</h3>
-                  </div>
-                  <div class="revoice-actions">
-                    <button type="button" class="btn-pill-white btn-pill-xs" id="swapVoicingBtn">
-                      Swap Selected String ↔
-                    </button>
-                    <button type="button" class="toggle-chip mono" id="exportGpDemoBtn">
-                      Export .gp
-                    </button>
-                  </div>
-                </div>
-
-                <div class="revoice-workspace">
-                  <div class="revoice-tab-box mono" id="revoiceTabBox">
-                    <!-- Interactive clickable tab staff populated by script.js -->
-                  </div>
-
-                  <div class="revoice-inspector">
-                    <div class="inspector-row">
-                      <span class="mono inspector-k">SELECTED PITCH</span>
-                      <span class="mono inspector-v" id="rvPitch">E4 · 329.63 Hz</span>
-                    </div>
-                    <div class="inspector-row">
-                      <span class="mono inspector-k">CURRENT POSITION</span>
-                      <span class="mono inspector-v text-amber" id="rvPosition">Str 2 (B) · Fret 5</span>
-                    </div>
-                    <div class="inspector-row">
-                      <span class="mono inspector-k">ALTERNATE VOICING</span>
-                      <span class="mono inspector-v" id="rvAlt">Str 3 (G) · Fret 9</span>
-                    </div>
-                    <div class="inspector-row">
-                      <span class="mono inspector-k">ACOUSTIC B-MATCH</span>
-                      <span class="mono inspector-v text-green" id="rvConfidence">98.4% Locked</span>
-                    </div>
-                    <div class="inspector-row">
-                      <span class="mono inspector-k">HAND SPAN</span>
-                      <span class="mono inspector-v" id="rvSpan">3 Frets (Ergonomic)</span>
-                    </div>
-                    <div class="export-toast mono" id="exportToast" role="status" aria-live="polite"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- PANEL 05: ACOUSTIC & MIC -->
-            <div class="stage-panel" id="panel-05" role="tabpanel" aria-labelledby="tab-05" hidden>
-              <div class="acoustic-layout">
-                <div class="acoustic-left">
-                  <div class="panel-header-row">
-                    <div>
-                      <span class="mono panel-kicker">PHASE 2 · ROOM &amp; MICROPHONE ENGINE</span>
-                      <h3 class="panel-heading">Acoustic guitar capture with room profiling</h3>
-                    </div>
-                  </div>
-
-                  <div class="mic-mode-group" role="group" aria-label="Microphone Placement">
-                    <button type="button" class="mic-mode-btn is-active" data-mic="condenser">
-                      <span class="mono mic-mode-tag">01</span>
-                      <strong>12th Fret Condenser</strong>
-                      <span class="mic-mode-sub">Cardioid · 25 cm · Crisp transient lock</span>
-                    </button>
-                    <button type="button" class="mic-mode-btn" data-mic="stereo">
-                      <span class="mono mic-mode-tag">02</span>
-                      <strong>Stereo XY Pair</strong>
-                      <span class="mic-mode-sub">Dual small-diaphragm · Balanced body</span>
-                    </button>
-                    <button type="button" class="mic-mode-btn" data-mic="blend">
-                      <span class="mono mic-mode-tag">03</span>
-                      <strong>Mic + Piezo Blend</strong>
-                      <span class="mic-mode-sub">Phase-aligned hybrid · High isolation</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="acoustic-right">
-                  <div class="snr-card">
-                    <div class="vis-top mono">
-                      <span id="micSetupTitle">12TH FRET CARDIOID CONDENSER</span>
-                      <span class="status-pill-green" id="micReadyStatus">● STUDIO READY</span>
-                    </div>
-
-                    <div class="snr-big-readout">
-                      <span class="snr-value mono" id="micSnrVal">34.2 dB</span>
-                      <span class="snr-label mono">SIGNAL-TO-NOISE RATIO</span>
-                    </div>
-
-                    <div class="snr-meter-bar">
-                      <div class="snr-fill" id="micSnrFill" style="width: 82%;"></div>
-                    </div>
-
-                    <div class="acoustic-stats mono">
-                      <div>
-                        <span class="ac-k">NOISE FLOOR</span>
-                        <span class="ac-v" id="micFloor">-64.8 dBFS</span>
-                      </div>
-                      <div>
-                        <span class="ac-k">ROOM RT60</span>
-                        <span class="ac-v" id="micRt60">0.32 s</span>
-                      </div>
-                      <div>
-                        <span class="ac-k">TRANSIENT</span>
-                        <span class="ac-v text-amber" id="micTransient">96% Sharp</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- A / B / C Constellation Callout Badges -->
-          <div class="explorer-callouts" id="explorerCallouts" aria-live="polite">
-            <!-- Dynamically updated per tab by script.js -->
-          </div>
-        </div>
+    <section class="wrap split" id="features">
+      <div>
+        <div class="eyebrow">Project status</div>
+        <h2>What you can try today</h2>
+        <p>Edit one of three example takes or play a single-note line into your mic. The browser estimates one pitch at a time and suggests a fret. It can’t identify the string you played.</p>
+        <a href="../prototype/index.html#record">Open the tab editor</a>
       </div>
-    </section>
-
-    <!-- SECTION 5: Hardware & Plugin Ecosystem Showcase -->
-    <section class="section section-ecosystem" id="plugin-chain" aria-labelledby="ecosystem-heading">
-      <div class="container">
-        <div class="section-header centered reveal">
-          <span class="section-eyebrow mono">ECOSYSTEM &amp; COMPATIBILITY</span>
-          <div class="section-rule" aria-hidden="true"><span class="section-rule-accent"></span></div>
-          <h2 id="ecosystem-heading" class="section-title">Plugs directly into the rig you already own.</h2>
-          <p class="section-lead">No proprietary hardware, no forced subscriptions. Standard CoreAudio, ASIO, VST3, AU, and open score formats.</p>
-        </div>
-
-        <div class="ecosystem-matrix reveal">
-          <div class="eco-row">
-            <div class="eco-cat">
-              <span class="eco-index mono">01</span>
-              <h3 class="eco-title">Audio Interfaces</h3>
-              <span class="eco-sub mono">CoreAudio · ASIO · WASAPI</span>
-            </div>
-            <div class="eco-items">
-              <span class="eco-chip">Focusrite Scarlett / Clarett</span>
-              <span class="eco-chip">Universal Audio Apollo / Volt</span>
-              <span class="eco-chip">Audient iD Series</span>
-              <span class="eco-chip">MOTU M2 / M4</span>
-              <span class="eco-chip">RME Babyface Pro</span>
-              <span class="eco-chip">Solid State Logic SSL 2+</span>
-            </div>
-          </div>
-
-          <div class="eco-row">
-            <div class="eco-cat">
-              <span class="eco-index mono">02</span>
-              <h3 class="eco-title">Hosted Amp &amp; FX Plugins</h3>
-              <span class="eco-sub mono">VST3 · Audio Unit (AU)</span>
-            </div>
-            <div class="eco-items">
-              <span class="eco-chip eco-chip-highlight">Neural DSP Archetype Series</span>
-              <span class="eco-chip">Line 6 Helix Native</span>
-              <span class="eco-chip">IK AmpliTube 5</span>
-              <span class="eco-chip">FabFilter Pro-Q 3</span>
-              <span class="eco-chip">Valhalla VintageVerb</span>
-              <span class="eco-chip">Universal Audio UADx</span>
-            </div>
-          </div>
-
-          <div class="eco-row">
-            <div class="eco-cat">
-              <span class="eco-index mono">03</span>
-              <h3 class="eco-title">DAW Workflows</h3>
-              <span class="eco-sub mono">Standalone &amp; Drag-Drop</span>
-            </div>
-            <div class="eco-items">
-              <span class="eco-chip">Logic Pro</span>
-              <span class="eco-chip">Ableton Live</span>
-              <span class="eco-chip">REAPER</span>
-              <span class="eco-chip">Pro Tools</span>
-              <span class="eco-chip">Cubase</span>
-              <span class="eco-chip">Studio One</span>
-            </div>
-          </div>
-
-          <div class="eco-row">
-            <div class="eco-cat">
-              <span class="eco-index mono">04</span>
-              <h3 class="eco-title">Notation &amp; Tab Export</h3>
-              <span class="eco-sub mono">Lossless Score Standards</span>
-            </div>
-            <div class="eco-items">
-              <span class="eco-chip mono">.gp (Guitar Pro)</span>
-              <span class="eco-chip mono">.musicxml</span>
-              <span class="eco-chip mono">.mid (Standard MIDI)</span>
-              <span class="eco-chip mono">.txt (ASCII Tab)</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 6: 6-Card Global Features Grid (Neural DSP Aesthetic) -->
-    <section class="section section-features" id="features" aria-labelledby="features-heading">
-      <div class="container">
-        <div class="section-header centered reveal">
-          <span class="section-eyebrow mono">GLOBAL FEATURES</span>
-          <div class="section-rule" aria-hidden="true"><span class="section-rule-accent"></span></div>
-          <h2 id="features-heading" class="section-title">Engineered like studio hardware.</h2>
-        </div>
-
-        <div class="features-grid reveal">
-          <!-- Feature 1 -->
-          <article class="feature-card">
-            <div class="feature-widget" aria-hidden="true">
-              <svg width="64" height="48" viewBox="0 0 64 48" fill="none">
-                <circle cx="32" cy="26" r="16" stroke="rgba(255,255,255,0.22)" stroke-width="1.3"/>
-                <path d="M20 35.5A16 16 0 1 1 44 35.5" stroke="#FFAE78" stroke-width="1.6" stroke-linecap="round"/>
-                <circle cx="32" cy="26" r="10" fill="#141417" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
-                <line x1="32" y1="26" x2="39" y2="19" stroke="#F3F1EE" stroke-width="1.8" stroke-linecap="round"/>
-                <circle cx="32" cy="6" r="1.5" fill="#FF7A2E"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">Sub-5ms Audio Engine</h3>
-            <p class="feature-desc">Direct CoreAudio and ASIO scheduling keeps real-time amp monitoring tight and responsive at 64-sample buffers.</p>
-          </article>
-
-          <!-- Feature 2 -->
-          <article class="feature-card">
-            <div class="feature-widget" aria-hidden="true">
-              <svg width="64" height="48" viewBox="0 0 64 48" fill="none">
-                <rect x="10" y="10" width="44" height="28" rx="2" stroke="rgba(255,255,255,0.2)" stroke-width="1.2"/>
-                <line x1="18" y1="10" x2="18" y2="38" stroke="#F3F1EE" stroke-width="2"/>
-                <line x1="30" y1="10" x2="30" y2="38" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
-                <line x1="42" y1="10" x2="42" y2="38" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
-                <line x1="10" y1="15" x2="54" y2="15" stroke="rgba(255,255,255,0.35)" stroke-width="0.9"/>
-                <line x1="10" y1="20" x2="54" y2="20" stroke="rgba(255,255,255,0.4)" stroke-width="1"/>
-                <line x1="10" y1="25" x2="54" y2="25" stroke="#FFAE78" stroke-width="1.2"/>
-                <line x1="10" y1="30" x2="54" y2="30" stroke="rgba(255,255,255,0.5)" stroke-width="1.3"/>
-                <line x1="10" y1="35" x2="54" y2="35" stroke="rgba(255,255,255,0.6)" stroke-width="1.5"/>
-                <circle cx="36" cy="25" r="2.8" fill="#FF7A2E"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">6 &amp; 7-String Support</h3>
-            <p class="feature-desc">Calibrates standard, Drop D, Eb, DADGAD, Open G, and extended-range 7-string B1 profiles with custom gauge memory.</p>
-          </article>
-
-          <!-- Feature 3 -->
-          <article class="feature-card">
-            <div class="feature-widget" aria-hidden="true">
-              <svg width="64" height="48" viewBox="0 0 64 48" fill="none">
-                <rect x="8" y="14" width="18" height="20" rx="2.5" stroke="rgba(255,255,255,0.28)" stroke-width="1.3"/>
-                <rect x="38" y="14" width="18" height="20" rx="2.5" stroke="#FFAE78" stroke-width="1.3"/>
-                <line x1="26" y1="24" x2="38" y2="24" stroke="#F3F1EE" stroke-width="1.4"/>
-                <circle cx="17" cy="24" r="3.5" stroke="rgba(255,255,255,0.5)" stroke-width="1.2"/>
-                <circle cx="47" cy="24" r="3.5" stroke="#FF7A2E" stroke-width="1.4"/>
-                <circle cx="42" cy="18" r="1.2" fill="#38D399"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">Native VST3 / AU Host</h3>
-            <p class="feature-desc">Load amp sims, preamps, and time-based FX directly inside Choralim with clean pre-FX dry DI isolation for transcription.</p>
-          </article>
-
-          <!-- Feature 4 -->
-          <article class="feature-card">
-            <div class="feature-widget" aria-hidden="true">
-              <svg width="64" height="48" viewBox="0 0 64 48" fill="none">
-                <rect x="25" y="9" width="14" height="20" rx="7" stroke="#F3F1EE" stroke-width="1.4"/>
-                <line x1="25" y1="16" x2="39" y2="16" stroke="rgba(255,255,255,0.25)" stroke-width="1"/>
-                <line x1="25" y1="20" x2="39" y2="20" stroke="#FFAE78" stroke-width="1"/>
-                <path d="M19 23C19 30.18 24.82 36 32 36C39.18 36 45 30.18 45 23" stroke="rgba(255,255,255,0.38)" stroke-width="1.3" stroke-linecap="round"/>
-                <line x1="32" y1="36" x2="32" y2="42" stroke="rgba(255,255,255,0.38)" stroke-width="1.3" stroke-linecap="round"/>
-                <line x1="25" y1="42" x2="39" y2="42" stroke="rgba(255,255,255,0.38)" stroke-width="1.3" stroke-linecap="round"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">Acoustic Mic Capture</h3>
-            <p class="feature-desc">Phase 2 room noise-floor profiling and microphone SNR readiness let acoustic players transcribe cleanly without pickups.</p>
-          </article>
-
-          <!-- Feature 5 -->
-          <article class="feature-card">
-            <div class="feature-widget" aria-hidden="true">
-              <svg width="64" height="48" viewBox="0 0 64 48" fill="none">
-                <rect x="20" y="12" width="24" height="24" rx="3" stroke="#F3F1EE" stroke-width="1.4"/>
-                <rect x="26" y="18" width="12" height="12" rx="1.5" stroke="#FFAE78" stroke-width="1.3"/>
-                <path d="M26 7V12M32 7V12M38 7V12M26 36V41M32 36V41M38 36V41M15 18H20M15 24H20M15 30H20M44 18H49M44 24H49M44 30H49" stroke="rgba(255,255,255,0.32)" stroke-width="1.3" stroke-linecap="round"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">100% On-Device DSP</h3>
-            <p class="feature-desc">Every harmonic analysis and voicing solve runs locally on your CPU—zero cloud uploads, zero latency stalls, zero subscriptions.</p>
-          </article>
-
-          <!-- Feature 6 -->
-          <article class="feature-card">
-            <div class="feature-widget" aria-hidden="true">
-              <svg width="64" height="48" viewBox="0 0 64 48" fill="none">
-                <path d="M23 16L14 24L23 32" stroke="#F3F1EE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M41 16L50 24L41 32" stroke="#F3F1EE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <line x1="35" y1="13" x2="29" y2="35" stroke="#FFAE78" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-            </div>
-            <h3 class="feature-title">Apache-2.0 Open Source</h3>
-            <p class="feature-desc">Auditable DSP pipelines, transparent calibration math, and community-driven plugins built openly on GitHub.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 7: Open-Source Commercial Launch & Releases CTA Banner -->
-    <section class="section section-cta" id="releases" aria-labelledby="cta-heading">
-      <div class="container">
-        <div class="cta-banner reveal">
-          <div class="cta-top-glow" aria-hidden="true"></div>
-          <span class="section-eyebrow mono">OPEN SOURCE · APACHE-2.0 LICENSE</span>
-          <h2 id="cta-heading" class="cta-title">
-            Built in the open for players who care about <span class="text-amber-gradient">every note.</span>
-          </h2>
-          <p class="cta-subtitle">
-            Choralim is free, local-first, and engineered for macOS Universal and Windows 64-bit. Test-drive the interactive desktop mockup now or follow releases and DSP development on GitHub.
-          </p>
-
-          <div class="cta-actions">
-            <a href="../prototype/index.html" class="btn-pill-white btn-pill-lg">
-              Launch Interactive Prototype
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </a>
-            <a href="https://github.com/longseb/choralim/releases" target="_blank" rel="noopener noreferrer" class="btn-pill-hairline btn-pill-lg">
-              View Releases
-            </a>
-            <a href="https://github.com/longseb/choralim" target="_blank" rel="noopener noreferrer" class="btn-pill-hairline btn-pill-lg">
-              Contribute on GitHub
-            </a>
-          </div>
-
-          <div class="cta-platforms mono">
-            <span>macOS Universal (Apple Silicon &amp; Intel)</span>
-            <span class="dot-sep">·</span>
-            <span>Windows 10 / 11 (ASIO / WASAPI)</span>
-            <span class="dot-sep">·</span>
-            <span>Contributors Welcome</span>
-          </div>
-        </div>
-      </div>
+      <dl id="releases">
+        <dt>Export</dt>
+        <dd>Download ASCII tab, MusicXML, MIDI or the take as JSON. Guitar Pro (.gp) export is planned.</dd>
+        <dt>Desktop</dt>
+        <dd>Chord transcription and string identification are in development. Acoustic guitar and room noise profiling will come later.</dd>
+      </dl>
     </section>
   </main>
 
-  <!-- SECTION 8: Constellation-Style 5-Column Footer -->
-  <footer class="site-footer">
-    <div class="container">
-      <div class="footer-grid">
-        <!-- Col 1: Brand & Status -->
-        <div class="footer-brand-col">
-          <a href="#top" class="brand-lockup">
-            <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="2" y="2" width="20" height="20" rx="3" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
-              <line x1="7" y1="6" x2="7" y2="18" stroke="currentColor" stroke-width="1.5"/>
-              <line x1="12" y1="4.5" x2="12" y2="19.5" stroke="#FFAE78" stroke-width="1.6"/>
-              <line x1="17" y1="8" x2="17" y2="16" stroke="currentColor" stroke-width="1.5"/>
-              <circle cx="12" cy="12" r="2.1" fill="#FF7A2E"/>
-            </svg>
-            <span class="brand-name">CHORALIM</span>
-          </a>
-          <p class="footer-tagline">
-            Acoustic-first guitar tablature studio with per-string calibration and native VST3 / AU monitoring.
-          </p>
-          <div class="status-indicator mono">
-            <span class="status-dot-live" aria-hidden="true"></span>
-            <span>v0.1.0-proposal · macOS &amp; Windows</span>
-          </div>
-        </div>
-
-        <!-- Col 2: Product -->
-        <div class="footer-col">
-          <h4 class="footer-heading mono">PRODUCT</h4>
-          <ul>
-            <li><a href="#overview">Overview</a></li>
-            <li><a href="#calibration">Acoustic Calibration</a></li>
-            <li><a href="#interactive-demo">Interactive Explorer</a></li>
-            <li><a href="#plugin-chain">Plugin Ecosystem</a></li>
-            <li><a href="#features">Global Features</a></li>
-          </ul>
-        </div>
-
-        <!-- Col 3: Documentation -->
-        <div class="footer-col">
-          <h4 class="footer-heading mono">DOCUMENTATION</h4>
-          <ul>
-            <li><a href="https://github.com/longseb/choralim/blob/main/docs/PROPOSAL.md" target="_blank" rel="noopener noreferrer">Pre-Sales Proposal</a></li>
-            <li><a href="../prototype/index.html">Desktop UI Mockup</a></li>
-            <li><a href="https://github.com/longseb/choralim/blob/main/docs/architecture/DSP_AND_ML_ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">DSP &amp; ML Architecture</a></li>
-            <li><a href="https://github.com/longseb/choralim/blob/main/docs/qa/QA_AND_RELEASE_PLAN.md" target="_blank" rel="noopener noreferrer">QA &amp; Release Plan</a></li>
-          </ul>
-        </div>
-
-        <!-- Col 4: Open Source -->
-        <div class="footer-col">
-          <h4 class="footer-heading mono">OPEN SOURCE</h4>
-          <ul>
-            <li><a href="https://github.com/longseb/choralim" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
-            <li><a href="https://github.com/longseb/choralim/releases" target="_blank" rel="noopener noreferrer">Releases &amp; Builds</a></li>
-            <li><a href="https://github.com/longseb/choralim/pulls" target="_blank" rel="noopener noreferrer">Pull Requests</a></li>
-            <li><a href="https://github.com/longseb/choralim/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0 License</a></li>
-          </ul>
-        </div>
-
-        <!-- Col 5: Formats -->
-        <div class="footer-col">
-          <h4 class="footer-heading mono">EXPORTS</h4>
-          <ul>
-            <li><a href="#plugin-chain">Guitar Pro (.gp)</a></li>
-            <li><a href="#plugin-chain">MusicXML (.musicxml)</a></li>
-            <li><a href="#plugin-chain">Standard MIDI (.mid)</a></li>
-            <li><a href="#plugin-chain">ASCII Tab (.txt)</a></li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="footer-meta mono">
-        <span>© 2026 Choralim Contributors · Apache-2.0 Open Source</span>
-        <span>Zero Telemetry · 100% On-Device Processing</span>
-      </div>
-    </div>
-
-    <!-- Constellation-style Giant Faint Watermark -->
-    <div class="footer-watermark-wrap" aria-hidden="true">
-      <div class="footer-watermark">CHORALIM</div>
+  <footer class="strip">
+    <div class="wrap">
+      <span>Choralim · Apache-2.0 core / GPLv3 desktop and plug-in</span>
+      <nav aria-label="Project">
+        <a href="https://github.com/LongSeb/choralim">Source on GitHub</a>
+        <a href="https://github.com/LongSeb/choralim/blob/main/docs/qa/QA_AND_RELEASE_PLAN.md">Test plan</a>
+        <a href="https://github.com/LongSeb/choralim/blob/main/docs/architecture/DSP_AND_ML_ARCHITECTURE.md">Audio design</a>
+      </nav>
     </div>
   </footer>
-
-  <script src="script.js"></script>
 </body>
 </html>
