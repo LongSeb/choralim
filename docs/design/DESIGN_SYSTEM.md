@@ -669,7 +669,7 @@ Color **never** carries sole meaning anywhere in Intone:
 
 Every UI pull request in Intone **must pass all 10 rules** before merge. A single violation blocks approval.
 
-1. **Zero AI-Slop Color Pollution:** Are there any purple, indigo, cyan, or magenta gradients, glowing glassmorphism blurs, or rainbow badges anywhere in the diff? *(Must be NO.)*
+1. **Zero AI-Slop Color Pollution:** Are there any cheap neon purple-to-cyan SaaS gradients, glowing glassmorphism blurs, or rainbow badges anywhere in the diff? *(Must be NO. Note: intentional themes such as the Royal Purple Studio Theme in Section 10 use disciplined, muted royal-amethyst hardware tokens—never saturated neon or violet-cyan gradients.)*
 2. **Obsidian & Hairline Integrity:** Do all darkroom containers use exact `--bg-*` / `--surface-*` tokens and `1px solid var(--border-hairline)` borders instead of heavy drop shadows or bubbly `12px+` card radii? *(Must be YES.)*
 3. **Zero Emoji & AI-Hype Copy:** Are the UI strings completely free of emojis (`✨`, `🎸`, `🚀`), exclamation marks, and "AI magic" marketing fluff? *(Must be YES.)*
 4. **Tabular Monospace Discipline:** Do *all* live numbers (Hz, cents, BPM, timecode, dBFS, buffer/latency, fret numbers, `01`–`04` indices) use `JetBrains Mono` with `font-variant-numeric: tabular-nums` so nothing jitters horizontally at 60Hz? *(Must be YES.)*
@@ -679,3 +679,43 @@ Every UI pull request in Intone **must pass all 10 rules** before merge. A singl
 8. **Mechanical Motion Compliance:** Do all animations use `--ease-studio` (`cubic-bezier(0.2, 0.7, 0.1, 1)`), `--ease-snap`, or `--ease-thermal` with zero spring bounce, and fully respect `prefers-reduced-motion`? *(Must be YES.)*
 9. **Colorblind & Contrast Verified:** Does every text/surface pair meet WCAG AA (including `--ink-muted-elevated` on `#1B1B1F`), and does every audio status indicator pair color with shape, position, or text? *(Must be YES.)*
 10. **Keyboard-First Guitar Ergonomics:** Can a guitarist holding an instrument trigger calibration, transport, `Alt+↑/↓` same-pitch re-voicing, confidence jumping (`]`/`[`), and bar punch-in (`Shift+R`) without hunting through nested menus? *(Must be YES.)*
+
+---
+
+## 10. Multi-Theme Architecture & Royal Purple Studio Theme (Planned)
+
+While **Obsidian Amber** (`data-theme="obsidian-amber"`) ships as the default studio-lighting theme, the production WebView UI must be **theme-token-driven** from Day 1 so musicians can switch studio moods cleanly without breaking contrast or visual restraint.
+
+### 10.1 First-Class Theme: `royal-purple` (Stakeholder Favorite)
+
+Royal purple is easy to ruin if treated like cyberpunk neon. The Intone **Royal Purple Studio Theme** treats purple like a **custom-shop royal violet flame-maple PRS top under dim studio lighting**—deep plum-obsidian surfaces paired with understated imperial amethyst accents and crisp silver/warm-ivory ink:
+
+```css
+:root[data-theme="royal-purple"] {
+  /* Deep Plum-Obsidian Surfaces (subtle cool-violet undertone, never muddy gray) */
+  --bg-void: #030205;
+  --bg-backdrop: #07050C;
+  --surface-1: #0D0A14;
+  --surface-2: #14101E;
+  --surface-3: #191426;
+  --surface-4: #211B31;
+  --surface-recessed: #08060D;
+
+  /* Structural Hairlines */
+  --border-hairline: rgba(235, 226, 255, 0.085);
+  --border-emphasis: rgba(235, 226, 255, 0.16);
+  --border-hairline-accent: rgba(164, 124, 255, 0.42);
+
+  /* Royal Amethyst Accent Ramp (restrained luxury, zero cyan/magenta neon) */
+  --accent-primary: #9B6BFF;
+  --accent-primary-soft: #DCCBFF;
+  --accent-primary-deep: #6C3CE9;
+  --accent-primary-ramp: linear-gradient(92deg, #E2D4FF 0%, #B48CFF 45%, #7C4DFF 100%);
+}
+```
+
+### 10.2 Theme Implementation Invariants for Phase 1–2 UI Engineers
+
+1. **Zero Hardcoded Hex in Components:** Every component binds strictly to semantic accent tokens (`--accent-primary`, `--accent-primary-ramp`, `--border-hairline-accent`) rather than amber-specific names.
+2. **Semantic Audio Telemetry Stays Invariant:** Clipping (`#FF5B4F`), locked tuning (`#4FDC8B`), low-confidence caution (`#F5B942`), and pre-FX Dry DI tap (`#7FB5FF`) remain consistent across all themes so studio muscle memory never breaks.
+3. **Theme Switcher Location:** Clean segmented theme selector inside Studio Preferences (`Obsidian Amber` · `Royal Purple` · future custom community themes via JSON token packs).

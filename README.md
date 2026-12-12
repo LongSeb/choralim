@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/hero-rig.jpg" alt="Intone Studio — Boutique electric guitar and minimalist matte-black audio interface under warm amber studio light" width="100%" />
+<img src="docs/assets/hero-rig.jpg" alt="Intone Studio — Royal purple flame-maple PRS electric guitar and minimalist matte-black audio interface knob under studio light" width="100%" />
 
 # INTONE
 
@@ -76,6 +76,7 @@ You can inspect the full commercial proposal and click through both live web del
 ```
 
 Deep-dive technical documentation:
+- **[Engineering Handoff Brief (T3 Code / Phase 1)](docs/HANDOFF_T3_CODE.md)** & **[AGENTS.md](AGENTS.md)** — Ready-to-paste Phase 1 kickoff prompt, C++/JUCE 8 milestone plan, licensing strategy, and Royal Purple theme spec.
 - **[Executive Pre-Sales Proposal](docs/PROPOSAL.md)** — Product vision, architecture summary, phased roadmap, and sign-off checklist.
 - **[DSP, Audio & ML Architecture](docs/architecture/DSP_AND_ML_ARCHITECTURE.md)** — Acoustic physics, `IntoneNet-v1`, Viterbi decoding, crash-isolated plugin hosting, latency budgets, and Phase 2 acoustic mic engine.
 - **[Design System & UX Specification](docs/design/DESIGN_SYSTEM.md)** — Obsidian × Studio-Noir token system, 4-workspace layout, keyboard shortcuts, WCAG AA contrast audit, and 10-rule Anti-Slop PR bar.
