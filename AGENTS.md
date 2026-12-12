@@ -60,3 +60,19 @@ Read these before designing or implementing any subsystem:
 
 - Run JS syntax and link validation matching `.github/workflows/ci.yml` (`node --check` on JS files, no broken local Markdown/HTML links, no raw audio blobs > 10 MB committed to Git).
 - Once Phase 1 C++ code lands (`CMakeLists.txt` present), `.github/workflows/ci.yml` automatically activates macOS Universal + Windows x64 CMake/Ninja builds, Catch2 unit tests, and golden-WAV accuracy regression gates.
+- GitHub Actions only allows `hashFiles()` in **step-level** expressions. Using it in a `jobs.<id>.if:` fails the whole workflow at parse time ("No jobs were run").
+
+---
+
+## 6. Agent Model Roster (Owner-Set)
+
+When spawning or resuming delegated agents, use these models unless the owner says otherwise:
+
+| Role | Provider / Model |
+| :--- | :--- |
+| Raw coding (C++ core, JUCE app/plugin, tests, build/CI) | Claude `claude-opus-5-5` until Gemini 4 Neon is available after its session reset, then `gemini-4-neon` |
+| UI/UX, brand craft, and customer-facing polish (**permanent**) | Codex — `gpt-6.3-astra` |
+| Anti-slop reviewer for everything customer-facing (`docs/` site, `prototype/`, `ui/`) | Codex — `gpt-6.3-astra` |
+| Director / orchestrator | Codex — `gpt-6.3-astra` |
+
+After confirming the reset, switch Opus 5.5 engineering threads to `antigravity` / `gemini-4-neon` with high effort. If both engineering providers exhaust their credits, use `codex_2` / `gpt-6.2-sol` with high effort for non-Astra assignments. Preserve work on disk when resuming. Keep every existing `gpt-6.3-astra` assignment on Astra throughout.

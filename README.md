@@ -6,11 +6,11 @@
 
 **Precision guitar tablature. Calibrated to your instrument.**
 
-*Commercial-grade, open-source guitar transcription studio with per-string acoustic calibration and a zero-latency VST3/AU plugin host for macOS and Windows.*
+*An open-source guitar transcription studio in development for macOS and Windows.*
 
-[![Status](https://img.shields.io/badge/stage-v0.1.0--proposal-FF8F45?style=flat-square&labelColor=0C0C0F)](https://github.com/longseb/choralim/releases)
+[![Status](https://img.shields.io/badge/stage-M1.2%20calibration-FF8F45?style=flat-square&labelColor=0C0C0F)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-F3F1EE?style=flat-square&labelColor=0C0C0F)](docs/architecture/DSP_AND_ML_ARCHITECTURE.md)
-[![License](https://img.shields.io/badge/license-Apache--2.0-4FDC8B?style=flat-square&labelColor=0C0C0F)](LICENSE)
+[![Core license](https://img.shields.io/badge/core-Apache--2.0-4FDC8B?style=flat-square&labelColor=0C0C0F)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/longseb/choralim/ci.yml?style=flat-square&labelColor=0C0C0F&label=ci)](https://github.com/longseb/choralim/actions)
 
 [Product Launch Page](docs/index.html) · [Interactive App Prototype](prototype/index.html) · [Pre-Sales Proposal](docs/PROPOSAL.md) · [DSP & ML Architecture](docs/architecture/DSP_AND_ML_ARCHITECTURE.md) · [Design System](docs/design/DESIGN_SYSTEM.md) · [Releases](https://github.com/longseb/choralim/releases)
@@ -19,38 +19,66 @@
 
 ---
 
-## Why Choralim Exists
+## What works in Milestone 1.2
 
-Most audio-to-tab tools fail guitarists for two simple physical reasons:
+An E4 can be the open high E, the fifth fret of the B string, or the ninth fret of the G string. Each position has a different overtone pattern. Choralim measures those differences on your guitar and saves them in a local profile for the tuning and pickup you used.
 
-1. **Same pitch, four different places on the neck.** An `E4` (`329.63 Hz`) can be played open on String 1, Fret 5 on String 2, Fret 9 on String 3, or Fret 14 on String 4. Generic pitch detectors guess fret positions blindly.
-2. **Great tone ruins transcription—and dry DI ruins feel.** If you plug into an audio interface and monitor through **Neural DSP** plugins without a hardware modeler ahead of your interface, transcribing the distorted wet output destroys harmonic clarity.
+The standalone app monitors your input while a separate worker analyzes the dry signal. In a DAW, put the Choralim insert before your amp sim. It passes audio through unchanged and reports zero samples of latency.
 
-**Choralim solves both at the physics and routing layer:**
+Automatic transcription, tablature editing and third-party amp hosting are on the [roadmap](docs/HANDOFF_T3_CODE.md). The [accuracy and latency targets](docs/qa/QA_AND_RELEASE_PLAN.md) still need validation on recorded guitars and audio hardware.
 
-- **Per-String Acoustic Calibration (6 & 7-String + Custom Tunings):** Select a tuning preset (`E Standard`, `Drop D`, `Eb Standard`, `DADGAD`, `B Standard 7-Str`, `Drop A 7-Str`) or dial in any custom note per string. Pluck each string once and Choralim fingerprints its exact fundamental $f_0$, stiff-string inharmonicity coefficient $B$ ($f_n = n f_0 \sqrt{1 + B n^2}$), magnetic pickup comb notches, and transient envelope—disambiguating identical pitches across strings with **≥ 92% calibrated string+fret accuracy**.
-- **Dual-Path Signal Chain & Native VST3 / AU Plugin Host:** Choralim taps the **pristine Dry DI** immediately after your audio interface ADC for calibration and on-device AI transcription, while routing a **`< 5.2 ms` real-time monitor bus** through your own third-party plugins (Neural DSP *Archetype: John Mayer X*, *Gojira X*, *Helix Native*, *AmpliTube*, *FabFilter*, *Valhalla*). You hear your finished studio tone—Choralim hears clean strings.
-- **DAW Plugin Ready:** Also designed to run as a `0-sample` latency VST3/AU insert in Slot 1 of your DAW track directly before your amp sim.
-- **Built for Musicians to Finish Fast:** Gets you 90–100% of the way there automatically, highlights only the rare ambiguous notes with a quiet amber underline, supports 1-click **Move to Alternate String** re-voicing, punch-in bar re-recording, and exports to **Guitar Pro (`.gp`)**, **MusicXML**, **MIDI**, and **ASCII Tab**.
-- **Acoustic & Microphone Roadmap (Phase 2):** Room noise-floor profiling, microphone SNR readiness metering, and body-resonance whitening to bring the same calibrated workflow to acoustic steel and nylon guitars through any studio mic.
-- **100% On-Device & Private:** Runs locally via ONNX Runtime (`CoreML` on macOS, `DirectML` on Windows). No cloud uploads, no subscriptions, zero AI-slop aesthetics.
+### Build and test
 
----
+Use Git, CMake 3.22 or newer, Ninja and a C++20 toolchain. The first configure downloads dependencies. On Windows, open an x64 Visual Studio developer prompt. On macOS, use the Xcode toolchain and substitute `macos-universal-release` for `windows-x64-release` in all three commands. For the DSP tests alone, use `core-only-tests`.
 
-## Explore the Interactive Pre-Sales Build (`v0.1.0-proposal`)
+```sh
+cmake --preset windows-x64-release
+cmake --build --preset windows-x64-release
+ctest --preset windows-x64-release --output-on-failure
+```
 
-You can inspect the full commercial proposal and click through both live web deliverables immediately—no build tools required:
+Find the app under `build/<preset>/app/Choralim_artefacts/Release/` and the insert under `build/<preset>/plugin/ChoralimPlugin_artefacts/Release/`.
+
+### Calibrate a guitar
+
+1. Connect your guitar to a Hi-Z input. In the standalone app, select your interface and channel. In a DAW, route the dry guitar to the track.
+2. Open **Calibrate**. Choose six or seven strings, select a tuning or adjust individual notes, and match the pickup and scale length to your guitar.
+3. Start calibration and keep the strings quiet while the app measures the noise floor. Follow the prompts from the lowest string to the highest. Let each note ring, then mute it before the next pluck.
+4. If you enabled the optional 12th-fret pass, press the string down at fret 12 for those prompts. A natural harmonic leaves the speaking length unchanged and won't measure the fretted string.
+5. Save the profile under a name you can recognize when you switch guitars, tunings or pickups.
+
+### Check recorded guitar inputs
+
+The native suite skips the external recording test when `CHORALIM_DI_FIXTURE_DIR` is unset. To run it, point that environment variable at a folder of mono dry DI WAVs. Use lowercase filenames such as `prs_e-standard_s6.wav`, `strat_e-standard_s1.wav` or `seven_b-standard-7_s7.wav`. String 1 is the high string.
+
+Record at 44.1–192 kHz with A4 at 440 Hz. Leave the first 200 ms quiet, pluck once between 200 and 450 ms, and let the note ring for at least 750 ms. Each file must be at least 1.25 seconds long. The [fixture test](tests/test_plugin_di_fixtures.cpp) reports the filename and measurements on failure.
+
+```powershell
+$env:CHORALIM_DI_FIXTURE_DIR = 'D:\choralim-di'
+ctest --preset windows-x64-release -R 'plugin.External dry DI' --output-on-failure
+```
+
+### Test the WebView controls
+
+From the repository root, run the following with Node.js 20 or newer. These tests send simulated JUCE events to the real UI and require no audio device.
+
+```sh
+npm ci --prefix tests/ui --ignore-scripts
+npm test --prefix tests/ui
+```
+
+## Browser demos
 
 | Experience | File | What You Can Try Right Now |
 | :--- | :--- | :--- |
-| **Interactive App Prototype** | [`prototype/index.html`](prototype/index.html) | 6/7-string custom tuning & guided per-string calibration (real Web Audio guitar synth **or live mic/interface input**), Dual-Path Dry DI Split + interactive **Neural DSP · Archetype: John Mayer X** plugin slot, live take recording & playback, interactive tab editor with **1-click alternate-string re-voicing**, and live `.txt` / `.musicxml` export. |
-| **Commercial Launch Site** | [`docs/index.html`](docs/index.html) | Full product showcase inspired by *Constellation Space* and *Neural DSP*, including the interactive `01–05` workflow explorer and studio-noir visual system. |
+| **Interactive app prototype** | [`prototype/index.html`](prototype/index.html) | Try a six- or seven-string tuning, compare dry and processed chords with built-in Web Audio effects, and edit a four-bar take. Export ASCII tab, MusicXML, MIDI or JSON. |
+| **Product site** | [`docs/index.html`](docs/index.html) | Move an E4 between three strings in a one-bar phrase, then hear the open strings of six different tunings. |
 
 > **Local preview tip:** Open `prototype/index.html` or `docs/index.html` directly in Chrome, Safari, Arc, or Edge—or serve the repository root locally (`npx serve .` or `python -m http.server 8080`) if you want to enable browser microphone/audio-interface access (`getUserMedia`) inside the prototype.
 
 ---
 
-## System Architecture at a Glance
+## Planned System Architecture
 
 ```
   Electric / Acoustic Guitar
@@ -88,9 +116,15 @@ Deep-dive technical documentation:
 
 ```text
 choralim/
+├── core/libchoralim-core/                  # C++20 routing, tuning, calibration and profiles
+├── app/                                    # JUCE standalone application
+├── plugin/                                 # VST3 and Audio Unit insert
+├── host/                                   # Scanner and worker stubs
+├── ui/                                     # Shared embedded WebView
+├── tests/                                  # Catch2 DSP and plugin tests
 ├── docs/
 │   ├── index.html                           # Flagship product launch website (GitHub Pages)
-│   ├── styles.css / script.js               # Launch site design tokens & interactive 01–05 explorer
+│   ├── styles.css / script.js               # Site themes, tab example and tuning reference
 │   ├── assets/hero-rig.jpg                  # Bespoke studio-noir hero visual
 │   ├── PROPOSAL.md                          # Executive pre-sales product proposal
 │   ├── architecture/DSP_AND_ML_ARCHITECTURE.md
@@ -99,7 +133,7 @@ choralim/
 ├── prototype/
 │   ├── index.html                           # Interactive clickable desktop app prototype
 │   ├── styles.css                           # Constellation × Neural DSP studio tokens
-│   └── app.js                               # Web Audio synth/mic engine, calibration, plugin host, tab editor
+│   └── app.js                               # Web Audio synth, input, effects and tab editor
 ├── .github/
 │   ├── ISSUE_TEMPLATE/                      # Studio bug report & feature request templates
 │   ├── PULL_REQUEST_TEMPLATE.md             # RT-safety, accuracy & anti-slop PR checklist
@@ -135,4 +169,4 @@ Choralim is built in the open for guitarists, DSP engineers, ML researchers, and
 ## License
 
 Copyright © 2026 Sebi Torres (`@longseb`) and the Choralim Contributors.  
-Licensed under the **[Apache License, Version 2.0](LICENSE)**.
+The core and WebView UI use [Apache-2.0](LICENSE). The native app, plugin and host sources carry [GPL-3.0-or-later](LICENSE-GPL-3.0) headers. See the source headers and the [build configuration](CMakeLists.txt) for third-party dependency notes.

@@ -2,10 +2,15 @@
 //
 // MainComponent — hosts the ChoralimWebUI bundle in a JUCE 8 WebBrowserComponent, exposes the
 // typed native bridge (setTheme, setInputTrimDb, setDcFilterEnabled, setMonitorEnabled,
-// clearClip, getInitialState) and streams 60 Hz "telemetry" events to the page.
+// clearClip, getInitialState, getAudioDevices, setAudioConfig + the shared calibration functions
+// from choralim::shell::CalibrationBridge) and streams 60 Hz "telemetry" and 30 Hz "calibration"
+// events to the page. Owns the persisted settings (Choralim.settings) and is the
+// CalibrationHost for the engine's CalibrationSession.
 #pragma once
 
 #include "AudioEngine.h"
+
+#include <choralim/shell/CalibrationBridge.h>
 
 #include <juce_gui_extra/juce_gui_extra.h>
 
@@ -15,7 +20,8 @@ namespace choralim::app {
 
 class MainComponent final : public juce::Component,
                             private juce::Timer,
-                            private juce::ChangeListener {
+                            private juce::ChangeListener,
+                            private shell::CalibrationHost {
 public:
     MainComponent();
     ~MainComponent() override;
@@ -29,10 +35,19 @@ private:
     void timerCallback() override;
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
 
+    // shell::CalibrationHost
+    core::CalibrationSession& calibrationSession() override { return engine_.getCalibrationSession(); }
+    juce::String getActiveProfileId() const override { return activeProfileId_; }
+    void setActiveProfileId(const juce::String& profileId) override;
+    shell::CalibrationOptions getCalibrationOptions() const override { return calibrationOptions_; }
+    void setCalibrationOptions(const shell::CalibrationOptions& options) override;
+
     [[nodiscard]] juce::var createStatePayload() const;
     [[nodiscard]] juce::var createTelemetryPayload() const;
+    [[nodiscard]] juce::var applyAudioConfigFromVar(const juce::var& configObj);
 
     void refreshDeviceStatus();
+    void emitStateIfVisible();
     void revealWebView();
     void saveSettings();
 
@@ -41,7 +56,11 @@ private:
     DeviceStatus deviceStatus_;
     juce::String theme_;
     juce::String audioError_;
+    juce::String activeProfileId_;
+    shell::CalibrationOptions calibrationOptions_;
 
+    // Declared before webView_: the browser's native-function lambdas reference the bridge.
+    std::unique_ptr<shell::CalibrationBridge> calibrationBridge_;
     std::unique_ptr<StudioWebView> webView_;
     bool pageLoaded_ = false;
     bool webViewRevealed_ = false;

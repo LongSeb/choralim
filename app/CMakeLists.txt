@@ -7,6 +7,11 @@
 # background consumer thread, and hosts the ChoralimWebUI bundle inside a JUCE 8
 # WebBrowserComponent (WKWebView on macOS, statically linked Edge WebView2 on Windows).
 
+# ---- Shared JUCE shell code (also compiled into plugin/) ------------------------------------
+# Header-only GPLv3 code shared by the standalone app and the DAW plugin: the calibration native
+# bridge, *.choralim-profile.json store, Tap A calibration worker and WebUI resource provider.
+include(${CMAKE_CURRENT_LIST_DIR}/shared/ChoralimShellShared.cmake)
+
 # ---- WebView backend selection --------------------------------------------------------------
 # cmake/Dependencies.cmake sets CHORALIM_HAS_WEBVIEW2 only once the WebView2 NuGet package is
 # actually available; NEEDS_WEBVIEW2 runs find_package(WebView2 REQUIRED), so gate on that result.
@@ -44,9 +49,10 @@ target_sources(Choralim
         src/AudioEngine.h
         src/AudioEngine.cpp
         src/MainComponent.h
-        src/MainComponent.cpp)
+        src/MainComponent.cpp
+        ${CHORALIM_SHELL_SHARED_HEADERS})
 
-target_include_directories(Choralim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(Choralim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CHORALIM_SHELL_SHARED_DIR})
 
 target_compile_definitions(Choralim
     PRIVATE

@@ -4,17 +4,24 @@
 //
 //   ADC ──► audioDeviceIOCallbackWithContext (RT thread)
 //             └─► choralim::core::DualPathRouter::processBlock
-//                   ├─► Tap A: lock-free SPSC ring ──► TapAConsumer thread (analysis worker)
+//                   ├─► Tap A: lock-free SPSC ring ──► shell::TapAWorker (calibration worker)
 //                   └─► Tap B: direct monitor to output channels 0/1 (opt-in, default off)
 //
 // Threading contract
 //  * audioDeviceIOCallbackWithContext : RT audio thread. Zero allocations, locks, I/O, exceptions.
-//  * start / stop / getDeviceStatus / createDeviceStateXml : message thread.
-//  * parameter setters / getters / telemetry : any thread (atomics inside DualPathRouter).
+//  * start / stop / getDeviceStatus / createDeviceStateXml / setInputChannelIndex /
+//    applyAudioConfig / getAudioDevicesJson : message thread.
+//  * other parameter setters / getters / telemetry : any thread (atomics).
+//
+// Selected input: the user picks a 0-based *hardware* input channel. JUCE hands the RT callback
+// only the active channels, compacted, so the engine maps hardware index -> callback slot on the
+// message thread (and in audioDeviceAboutToStart) and publishes the slot through an atomic.
 #pragma once
 
 #include <choralim/core/audio_block_metadata.hpp>
+#include <choralim/core/calibration_session.hpp>
 #include <choralim/core/dual_path_router.hpp>
+#include <choralim/shell/TapAWorker.h>
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -28,6 +35,13 @@ namespace choralim::app {
 struct DeviceStatus {
     juce::String deviceName;
     juce::String deviceType;
+    juce::String inputDeviceName;
+    juce::String outputDeviceName;
+    int inputChannelIndex = 0;
+    juce::String inputChannelName;
+    int numInputChannels = 0;
+    /// False when the selected hardware channel is not streaming (Tap A then receives silence).
+    bool inputChannelActive = false;
     double sampleRate = 0.0;
     int bufferSize = 0;
     int inputLatencySamples = 0;
@@ -70,19 +84,41 @@ public:
 
     void clearClipFlag() noexcept;
 
+    /// 0-based hardware Hi-Z / DI input channel index. Message thread only.
+    void setInputChannelIndex(int channelIndex);
+    [[nodiscard]] int getInputChannelIndex() const noexcept;
+
+    // ---- Calibration --------------------------------------------------------------------------
+    [[nodiscard]] core::CalibrationSession& getCalibrationSession() noexcept { return *calibrationSession_; }
+    [[nodiscard]] const core::CalibrationSession& getCalibrationSession() const noexcept { return *calibrationSession_; }
+
     // ---- Telemetry ----------------------------------------------------------------------------
     [[nodiscard]] core::TelemetrySnapshot getTelemetrySnapshot() const noexcept;
     [[nodiscard]] std::uint64_t getTapAConsumedSamples() const noexcept;
     [[nodiscard]] std::uint64_t getTapAConsumedBlocks() const noexcept;
+    [[nodiscard]] shell::TapAWorker::Stats getWorkerStats() const noexcept;
 
     /// Message thread only.
     [[nodiscard]] DeviceStatus getDeviceStatus() const;
 
+    /// Message thread only. Enumerates available audio device types, devices, input channels,
+    /// sample rates and buffer sizes as a JSON-serializable juce::var object. When queryDeviceType
+    /// names an available driver other than the active one, its input/output device lists are
+    /// returned instead (without switching), so the UI can offer devices before applying a driver.
+    [[nodiscard]] juce::var getAudioDevicesJson(const juce::String& queryDeviceType = {});
+
+    /// Message thread only. Switches audio device type/devices/input channel/sample rate/buffer
+    /// size. Returns an empty string on success or a human-readable error message on failure.
+    juce::String applyAudioConfig(const juce::String& deviceType,
+                                  const juce::String& inputDevice,
+                                  const juce::String& outputDevice,
+                                  int inputChannelIndex,
+                                  double sampleRate,
+                                  int bufferSize);
+
     [[nodiscard]] juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager_; }
 
 private:
-    class TapAConsumer;
-
     // juce::AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext(const float* const* inputChannelData,
                                           int numInputChannels,
@@ -95,15 +131,24 @@ private:
     void audioDeviceError(const juce::String& errorMessage) override;
 
     void selectPreferredWindowsDeviceType();
+    void ensureMultiChannelInputsOpen();
+    /// Recomputes inputSlot_ from the device's active input channels.
+    void updateInputSlot(juce::AudioIODevice* device) noexcept;
 
     juce::AudioDeviceManager deviceManager_;
     // Heap-held: the router's cache-line-aligned rings would otherwise over-align (and pad)
     // every class that embeds the engine. Allocated once, before any audio callback.
     std::unique_ptr<core::DualPathRouter> router_;
-    std::unique_ptr<TapAConsumer> consumer_;
+    std::unique_ptr<core::CalibrationSession> calibrationSession_;
 
-    // Written in audioDeviceAboutToStart, read on the RT thread.
+    // Written on the message thread / audioDeviceAboutToStart, read on the RT & consumer threads.
     std::atomic<double> sampleRate_ { 48000.0 };
+    std::atomic<int> inputChannelIndex_ { 0 };  // hardware channel chosen by the user
+    std::atomic<int> inputSlot_ { 0 };          // its index in the RT callback's array, -1 = inactive
+
+    // Declared after router_, calibrationSession_ and sampleRate_ so destruction stops the
+    // worker thread before those references go out of scope.
+    std::unique_ptr<shell::TapAWorker> worker_;
     bool callbackRegistered_ = false;
 };
 

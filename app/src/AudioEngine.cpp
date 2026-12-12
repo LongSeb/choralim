@@ -6,16 +6,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <span>
 
 namespace choralim::app {
 
 namespace {
 
-constexpr int kNumInputChannelsNeeded = 1;  // mono Hi-Z / DI input
-constexpr int kNumOutputChannelsNeeded = 2; // stereo monitor bus (Tap B)
-constexpr int kConsumerStopTimeoutMs = 2000;
-constexpr int kConsumerIdleWaitMs = 5;      // 65,536-sample ring = 1.36 s of headroom at 48 kHz
+constexpr int kMaxInputChannelsNeeded = 32;  // expose all hardware inputs so user can pick any Hi-Z channel
+constexpr int kNumOutputChannelsNeeded = 2;  // stereo monitor bus (Tap B)
 constexpr double kFallbackSampleRate = 48000.0;
 constexpr int kFallbackBlockSize = 512;
 
@@ -28,63 +27,13 @@ void clearChannel(float* channel, int numSamples) noexcept
 } // namespace
 
 //==============================================================================================
-// TapAConsumer — the analysis-worker scaffold. Milestone 1.1 drains Tap A losslessly and keeps
-// counters; Milestone 1.2/1.3 hand these samples to calibration and the transcription engine.
-//==============================================================================================
-class AudioEngine::TapAConsumer final : public juce::Thread {
-public:
-    explicit TapAConsumer(core::DualPathRouter& router)
-        : juce::Thread("Choralim Tap A Consumer"), router_(router)
-    {
-    }
-
-    ~TapAConsumer() override { stopThread(kConsumerStopTimeoutMs); }
-
-    void run() override
-    {
-        while (!threadShouldExit()) {
-            bool consumedAnything = false;
-
-            core::AudioBlockMetadata metadata;
-            while (router_.popTapAMetadata(metadata)) {
-                consumedBlocks_.fetch_add(1, std::memory_order_relaxed);
-                consumedAnything = true;
-            }
-
-            for (;;) {
-                const std::size_t popped = router_.popTapASamples(std::span<float>(scratch_));
-                if (popped == 0)
-                    break;
-                consumedSamples_.fetch_add(popped, std::memory_order_relaxed);
-                consumedAnything = true;
-            }
-
-            if (!consumedAnything)
-                wait(kConsumerIdleWaitMs);
-        }
-    }
-
-    [[nodiscard]] std::uint64_t consumedSamples() const noexcept
-    {
-        return consumedSamples_.load(std::memory_order_relaxed);
-    }
-
-    [[nodiscard]] std::uint64_t consumedBlocks() const noexcept
-    {
-        return consumedBlocks_.load(std::memory_order_relaxed);
-    }
-
-private:
-    core::DualPathRouter& router_;
-    std::array<float, 4096> scratch_ {};
-    std::atomic<std::uint64_t> consumedSamples_ { 0 };
-    std::atomic<std::uint64_t> consumedBlocks_ { 0 };
-};
-
-//==============================================================================================
 AudioEngine::AudioEngine()
     : router_(std::make_unique<core::DualPathRouter>()),
-      consumer_(std::make_unique<TapAConsumer>(*router_))
+      calibrationSession_(std::make_unique<core::CalibrationSession>()),
+      worker_(std::make_unique<shell::TapAWorker>("Choralim Calibration Worker",
+                                                  *router_,
+                                                  *calibrationSession_,
+                                                  sampleRate_))
 {
     // Tap B direct monitoring is opt-in (see header).
     router_->setMonitorPassthroughEnabled(false);
@@ -99,13 +48,16 @@ juce::String AudioEngine::start(const juce::XmlElement* savedDeviceState)
 {
     stop();
 
-    auto error = deviceManager_.initialise(kNumInputChannelsNeeded,
+    auto error = deviceManager_.initialise(kMaxInputChannelsNeeded,
                                            kNumOutputChannelsNeeded,
                                            savedDeviceState,
                                            true /* selectDefaultDeviceOnFailure */);
 
     if (savedDeviceState == nullptr)
         selectPreferredWindowsDeviceType();
+
+    ensureMultiChannelInputsOpen();
+    updateInputSlot(deviceManager_.getCurrentAudioDevice());
 
     // Registering the callback triggers audioDeviceAboutToStart() for an already-open device,
     // which prepares the router and launches the Tap A consumer.
@@ -129,8 +81,8 @@ void AudioEngine::stop()
 
     deviceManager_.closeAudioDevice();
 
-    if (consumer_ != nullptr)
-        consumer_->stopThread(kConsumerStopTimeoutMs);
+    if (worker_ != nullptr)
+        worker_->stop();
 }
 
 std::unique_ptr<juce::XmlElement> AudioEngine::createDeviceStateXml() const
@@ -159,6 +111,58 @@ void AudioEngine::selectPreferredWindowsDeviceType()
 #endif
 }
 
+void AudioEngine::ensureMultiChannelInputsOpen()
+{
+    auto* device = deviceManager_.getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+
+    const int totalInputs = device->getInputChannelNames().size();
+    const int desiredInputs = std::min(totalInputs, kMaxInputChannelsNeeded);
+    if (desiredInputs <= 1)
+        return;
+
+    const auto active = device->getActiveInputChannels();
+    bool allContiguousActive = true;
+    for (int ch = 0; ch < desiredInputs; ++ch) {
+        if (!active[ch]) {
+            allContiguousActive = false;
+            break;
+        }
+    }
+
+    if (!allContiguousActive) {
+        auto setup = deviceManager_.getAudioDeviceSetup();
+        setup.useDefaultInputChannels = false;
+        setup.inputChannels.clear();
+        setup.inputChannels.setRange(0, desiredInputs, true);
+        (void) deviceManager_.setAudioDeviceSetup(setup, true);
+    }
+}
+
+void AudioEngine::updateInputSlot(juce::AudioIODevice* device) noexcept
+{
+    if (device == nullptr) {
+        inputSlot_.store(-1, std::memory_order_relaxed);
+        return;
+    }
+
+    // The RT callback receives only the active input channels, in ascending hardware order.
+    const auto active = device->getActiveInputChannels();
+    const int selected = inputChannelIndex_.load(std::memory_order_relaxed);
+    if (!active[selected]) {
+        inputSlot_.store(-1, std::memory_order_relaxed);
+        return;
+    }
+
+    int slot = 0;
+    for (int ch = 0; ch < selected; ++ch) {
+        if (active[ch])
+            ++slot;
+    }
+    inputSlot_.store(slot, std::memory_order_relaxed);
+}
+
 //==============================================================================================
 // Parameters & telemetry
 //==============================================================================================
@@ -173,24 +177,43 @@ bool AudioEngine::isMonitorEnabled() const noexcept { return router_->isMonitorP
 
 void AudioEngine::clearClipFlag() noexcept { router_->clearClipFlag(); }
 
+void AudioEngine::setInputChannelIndex(int channelIndex)
+{
+    inputChannelIndex_.store(std::max(0, channelIndex), std::memory_order_relaxed);
+    updateInputSlot(deviceManager_.getCurrentAudioDevice());
+}
+
+int AudioEngine::getInputChannelIndex() const noexcept
+{
+    return inputChannelIndex_.load(std::memory_order_relaxed);
+}
+
 core::TelemetrySnapshot AudioEngine::getTelemetrySnapshot() const noexcept
 {
     return router_->getTelemetrySnapshot();
 }
 
+shell::TapAWorker::Stats AudioEngine::getWorkerStats() const noexcept
+{
+    return worker_ != nullptr ? worker_->getStats() : shell::TapAWorker::Stats {};
+}
+
 std::uint64_t AudioEngine::getTapAConsumedSamples() const noexcept
 {
-    return consumer_ != nullptr ? consumer_->consumedSamples() : 0;
+    return getWorkerStats().consumedSamples;
 }
 
 std::uint64_t AudioEngine::getTapAConsumedBlocks() const noexcept
 {
-    return consumer_ != nullptr ? consumer_->consumedBlocks() : 0;
+    return getWorkerStats().consumedBlocks;
 }
 
 DeviceStatus AudioEngine::getDeviceStatus() const
 {
     DeviceStatus status;
+    const auto setup = deviceManager_.getAudioDeviceSetup();
+    status.inputDeviceName = setup.inputDeviceName;
+    status.outputDeviceName = setup.outputDeviceName;
 
     if (auto* device = deviceManager_.getCurrentAudioDevice()) {
         status.isOpen = device->isOpen();
@@ -201,6 +224,18 @@ DeviceStatus AudioEngine::getDeviceStatus() const
         status.inputLatencySamples = device->getInputLatencyInSamples();
         status.outputLatencySamples = device->getOutputLatencyInSamples();
 
+        const auto inputChannelNames = device->getInputChannelNames();
+        status.numInputChannels = inputChannelNames.size();
+        status.inputChannelIndex = inputChannelIndex_.load(std::memory_order_relaxed);
+        if (juce::isPositiveAndBelow(status.inputChannelIndex, inputChannelNames.size()))
+            status.inputChannelName = inputChannelNames[status.inputChannelIndex];
+        status.inputChannelActive = status.isOpen && inputSlot_.load(std::memory_order_relaxed) >= 0;
+
+        if (status.inputDeviceName.isEmpty() && !inputChannelNames.isEmpty())
+            status.inputDeviceName = device->getName();
+        if (status.outputDeviceName.isEmpty() && !device->getOutputChannelNames().isEmpty())
+            status.outputDeviceName = device->getName();
+
         if (status.sampleRate > 0.0) {
             const int roundTripSamples = std::max(status.inputLatencySamples + status.outputLatencySamples,
                                                   2 * status.bufferSize);
@@ -209,6 +244,196 @@ DeviceStatus AudioEngine::getDeviceStatus() const
     }
 
     return status;
+}
+
+juce::var AudioEngine::getAudioDevicesJson(const juce::String& queryDeviceType)
+{
+    juce::DynamicObject::Ptr obj { new juce::DynamicObject() };
+
+    juce::Array<juce::var> deviceTypes;
+    for (const auto* type : deviceManager_.getAvailableDeviceTypes()) {
+        if (type != nullptr)
+            deviceTypes.add(type->getTypeName());
+    }
+
+    juce::AudioIODeviceType* listedType = deviceManager_.getCurrentDeviceTypeObject();
+    if (queryDeviceType.isNotEmpty()) {
+        for (auto* type : deviceManager_.getAvailableDeviceTypes()) {
+            if (type != nullptr && type->getTypeName() == queryDeviceType) {
+                listedType = type;
+                break;
+            }
+        }
+    }
+
+    juce::Array<juce::var> inputDevices;
+    juce::Array<juce::var> outputDevices;
+    if (listedType != nullptr) {
+        listedType->scanForDevices();
+        for (const auto& name : listedType->getDeviceNames(true))
+            inputDevices.add(name);
+        for (const auto& name : listedType->getDeviceNames(false))
+            outputDevices.add(name);
+    }
+
+    const auto setup = deviceManager_.getAudioDeviceSetup();
+    auto* device = deviceManager_.getCurrentAudioDevice();
+
+    juce::String currentDeviceType = deviceManager_.getCurrentAudioDeviceType();
+    if (currentDeviceType.isEmpty() && device != nullptr)
+        currentDeviceType = device->getTypeName();
+
+    juce::String currentInputDevice = setup.inputDeviceName;
+    juce::String currentOutputDevice = setup.outputDeviceName;
+    if (device != nullptr) {
+        if (currentInputDevice.isEmpty() && !device->getInputChannelNames().isEmpty())
+            currentInputDevice = device->getName();
+        if (currentOutputDevice.isEmpty() && !device->getOutputChannelNames().isEmpty())
+            currentOutputDevice = device->getName();
+    }
+
+    juce::Array<juce::var> inputChannels;
+    juce::Array<juce::var> sampleRates;
+    juce::Array<juce::var> bufferSizes;
+    double currentSampleRate = setup.sampleRate;
+    int currentBufferSize = setup.bufferSize;
+
+    if (device != nullptr) {
+        for (const auto& chName : device->getInputChannelNames())
+            inputChannels.add(chName);
+        for (const double sr : device->getAvailableSampleRates())
+            sampleRates.add(sr);
+        for (const int bs : device->getAvailableBufferSizes())
+            bufferSizes.add(bs);
+
+        currentSampleRate = device->getCurrentSampleRate();
+        currentBufferSize = device->getCurrentBufferSizeSamples();
+    }
+
+    const int selectedChannel = inputChannelIndex_.load(std::memory_order_relaxed);
+
+    obj->setProperty("deviceTypes", deviceTypes);
+    obj->setProperty("currentDeviceType", currentDeviceType);
+    obj->setProperty("inputDevices", inputDevices);
+    obj->setProperty("outputDevices", outputDevices);
+    obj->setProperty("currentInputDevice", currentInputDevice);
+    obj->setProperty("currentOutputDevice", currentOutputDevice);
+    obj->setProperty("inputChannels", inputChannels);
+    obj->setProperty("currentInputChannel", selectedChannel);
+    obj->setProperty("inputChannelActive", device != nullptr && inputSlot_.load(std::memory_order_relaxed) >= 0);
+    obj->setProperty("sampleRates", sampleRates);
+    obj->setProperty("currentSampleRate", currentSampleRate);
+    obj->setProperty("bufferSizes", bufferSizes);
+    obj->setProperty("currentBufferSize", currentBufferSize);
+    obj->setProperty("queriedDeviceType", listedType != nullptr ? listedType->getTypeName() : juce::String {});
+    obj->setProperty("mode", "standalone");
+
+    return juce::var { obj.get() };
+}
+
+juce::String AudioEngine::applyAudioConfig(const juce::String& deviceType,
+                                           const juce::String& inputDevice,
+                                           const juce::String& outputDevice,
+                                           int inputChannelIndex,
+                                           double sampleRate,
+                                           int bufferSize)
+{
+    const int sanitizedChannel = std::max(0, inputChannelIndex);
+    bool typeChanged = false;
+
+    if (deviceType.isNotEmpty() && deviceType != deviceManager_.getCurrentAudioDeviceType()) {
+        bool foundType = false;
+        for (const auto* type : deviceManager_.getAvailableDeviceTypes()) {
+            if (type != nullptr && type->getTypeName() == deviceType) {
+                foundType = true;
+                break;
+            }
+        }
+        if (!foundType)
+            return "Audio device type not available: " + deviceType;
+
+        deviceManager_.setCurrentAudioDeviceType(deviceType, true);
+        typeChanged = true;
+    }
+
+    auto* currentType = deviceManager_.getCurrentDeviceTypeObject();
+    juce::StringArray availableInputs;
+    juce::StringArray availableOutputs;
+    if (currentType != nullptr) {
+        currentType->scanForDevices();
+        availableInputs = currentType->getDeviceNames(true);
+        availableOutputs = currentType->getDeviceNames(false);
+    }
+
+    const auto currentSetup = deviceManager_.getAudioDeviceSetup();
+    auto nextSetup = currentSetup;
+
+    if (inputDevice.isNotEmpty()) {
+        if (availableInputs.isEmpty() || availableInputs.contains(inputDevice))
+            nextSetup.inputDeviceName = inputDevice;
+        else if (!typeChanged)
+            return "Input device not available: " + inputDevice;
+    }
+
+    if (outputDevice.isNotEmpty()) {
+        if (availableOutputs.isEmpty() || availableOutputs.contains(outputDevice))
+            nextSetup.outputDeviceName = outputDevice;
+        else if (!typeChanged)
+            return "Output device not available: " + outputDevice;
+    }
+
+    if (std::isfinite(sampleRate) && sampleRate > 0.0)
+        nextSetup.sampleRate = sampleRate;
+
+    if (bufferSize > 0)
+        nextSetup.bufferSize = bufferSize;
+
+    // Fast path: if only the mono Hi-Z input channel index changed and the active hardware
+    // device already streams that channel contiguously, switch lock-free without restarting I/O.
+    auto* currentDevice = deviceManager_.getCurrentAudioDevice();
+    const bool deviceOrClockChanged =
+        typeChanged
+        || nextSetup.inputDeviceName != currentSetup.inputDeviceName
+        || nextSetup.outputDeviceName != currentSetup.outputDeviceName
+        || (nextSetup.sampleRate > 0.0 && currentDevice != nullptr
+            && std::abs(nextSetup.sampleRate - currentDevice->getCurrentSampleRate()) > 0.5)
+        || (nextSetup.bufferSize > 0 && currentDevice != nullptr
+            && nextSetup.bufferSize != currentDevice->getCurrentBufferSizeSamples());
+
+    if (!deviceOrClockChanged && currentDevice != nullptr && currentDevice->isOpen()) {
+        const int totalInputs = currentDevice->getInputChannelNames().size();
+        if (totalInputs > 0 && sanitizedChannel >= totalInputs)
+            return "Input channel " + juce::String(sanitizedChannel + 1) + " is not available on "
+                   + currentDevice->getName() + ".";
+
+        // Lock-free switch: the RT callback picks up the new slot on its next block.
+        if (currentDevice->getActiveInputChannels()[sanitizedChannel]) {
+            setInputChannelIndex(sanitizedChannel);
+            return {};
+        }
+    }
+
+    // Open every hardware input (up to kMaxInputChannelsNeeded) plus the selected one, so channel
+    // switches stay lock-free afterwards.
+    nextSetup.useDefaultInputChannels = false;
+    nextSetup.inputChannels.clear();
+    nextSetup.inputChannels.setRange(0, kMaxInputChannelsNeeded, true);
+    nextSetup.inputChannels.setBit(sanitizedChannel);
+    nextSetup.useDefaultOutputChannels = true;
+
+    // Publish the selection before reopening so audioDeviceAboutToStart maps the right slot.
+    inputChannelIndex_.store(sanitizedChannel, std::memory_order_relaxed);
+    auto error = deviceManager_.setAudioDeviceSetup(nextSetup, true);
+
+    auto* opened = deviceManager_.getCurrentAudioDevice();
+    if (error.isEmpty() && opened != nullptr) {
+        const int totalInputs = opened->getInputChannelNames().size();
+        if (totalInputs > 0 && sanitizedChannel >= totalInputs)
+            inputChannelIndex_.store(0, std::memory_order_relaxed);
+    }
+    updateInputSlot(opened);
+
+    return error;
 }
 
 //==============================================================================================
@@ -230,8 +455,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     if (numSamples <= 0)
         return;
 
-    const float* dryInput =
-        (inputChannelData != nullptr && numInputChannels > 0) ? inputChannelData[0] : nullptr;
+    // inputSlot_ is the selected hardware channel's position among the active inputs; -1 (or a
+    // slot the device is not delivering) means "not streaming" and feeds Tap A silence rather
+    // than silently analysing a different string/instrument on another channel.
+    const float* dryInput = nullptr;
+    const int slot = inputSlot_.load(std::memory_order_relaxed);
+    if (inputChannelData != nullptr && slot >= 0 && slot < numInputChannels)
+        dryInput = inputChannelData[slot];
+
     float* monitorLeft =
         (outputChannelData != nullptr && numOutputChannels > 0) ? outputChannelData[0] : nullptr;
     float* monitorRight =
@@ -253,9 +484,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
 
 void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
 {
-    // DualPathRouter::prepare() requires both the audio callback and the consumer to be stopped.
-    // The device is not yet running here; park the consumer, prepare, then resume.
-    consumer_->stopThread(kConsumerStopTimeoutMs);
+    // DualPathRouter::prepare() requires both the audio callback and the worker to be stopped.
+    // The device is not yet running here; park the worker, prepare, then resume.
+    worker_->stop();
 
     double sampleRate = device != nullptr ? device->getCurrentSampleRate() : kFallbackSampleRate;
     if (!(sampleRate > 0.0))
@@ -265,15 +496,22 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     if (blockSize <= 0)
         blockSize = kFallbackBlockSize;
 
-    sampleRate_.store(sampleRate, std::memory_order_relaxed);
+    const double previousSampleRate = sampleRate_.exchange(sampleRate, std::memory_order_relaxed);
     router_->prepare(sampleRate, static_cast<std::uint32_t>(blockSize));
 
-    consumer_->startThread(juce::Thread::Priority::high);
+    // A clock change mid-pluck would mix two sample rates inside one capture; abandon the guided
+    // session (the user re-starts it) rather than commit a corrupted measurement.
+    if (std::abs(previousSampleRate - sampleRate) > 0.5 && calibrationSession_->getSnapshot().active)
+        calibrationSession_->cancelSession();
+    calibrationSession_->setSampleRate(sampleRate);
+
+    updateInputSlot(device);
+    worker_->start(juce::Thread::Priority::high);
 }
 
 void AudioEngine::audioDeviceStopped()
 {
-    // The consumer keeps idling so already-queued Tap A samples are still drained; it is parked
+    // The worker keeps idling so already-queued Tap A samples are still drained; it is parked
     // again in audioDeviceAboutToStart() before the router is re-prepared.
 }
 

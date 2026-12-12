@@ -8,11 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Planned (Phase 1 — Native Engine Foundation)
-- C++20 real-time DSP engine with lock-free pre-FX dry DI tap and polyphonic pitch/onset estimator.
-- Guided per-guitar / per-pickup calibration wizard modeling string inharmonicity ($B_s$) and pickup spectral profile.
+### Added
+- The native app and DAW insert can calibrate six- and seven-string guitars from dry input. The guided session measures the noise floor, checks open-string plucks and offers a fretted verification pass at the 12th fret.
+- Local `*.choralim-profile.json` files store per-string pitch, inharmonicity, pickup and envelope measurements. The DAW insert can recall a calibrated profile from project state.
+- The standalone app has input channel, audio device, sample rate and buffer controls.
+- Catch2 coverage includes synthetic guitar signals, profile round trips, dry passthrough and allocation checks on the audio thread.
+
+### Fixed
+- Removed two invalid job conditions that prevented GitHub Actions from starting CI. The macOS Universal build now runs on macOS 15.
+
+### Planned
+- Polyphonic transcription and tablature editing.
 - Out-of-process VST3/AU plugin host worker with automatic crash bypass and Plugin Delay Compensation (PDC).
-- Automated Catch2 unit tests, RTSan real-time verification, and `Choralim-Bench-Mini` offline golden-WAV CI gate.
+- RTSan verification and the `Choralim-Bench-Mini` golden-WAV CI gate.
 
 ---
 

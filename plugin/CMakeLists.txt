@@ -7,6 +7,11 @@
 # track through bit-identically, and taps channel 0 as the pristine Dry DI into
 # choralim::core::DualPathRouter (Tap A).
 
+# Shared JUCE shell code (calibration bridge, profile store, Tap A worker, WebUI resources) lives
+# with the standalone app so both targets compile the same header-only implementation, even when
+# CHORALIM_BUILD_APP=OFF.
+include(${CMAKE_CURRENT_LIST_DIR}/../app/shared/ChoralimShellShared.cmake)
+
 # cmake/Dependencies.cmake sets CHORALIM_HAS_WEBVIEW2 only once the WebView2 NuGet package is
 # actually available; NEEDS_WEBVIEW2 runs find_package(WebView2 REQUIRED), so gate on that result.
 set(_choralim_plugin_use_webview2 OFF)
@@ -55,10 +60,11 @@ target_sources(ChoralimPlugin
         src/PluginProcessor.h
         src/PluginProcessor.cpp
         src/PluginEditor.h
-        src/PluginEditor.cpp)
+        src/PluginEditor.cpp
+        ${CHORALIM_SHELL_SHARED_HEADERS})
 
 # tests/test_plugin_processor.cpp includes "PluginProcessor.h" and links ChoralimPlugin directly.
-target_include_directories(ChoralimPlugin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(ChoralimPlugin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CHORALIM_SHELL_SHARED_DIR})
 
 # JUCE links its modules into the shared-code target privately (their INTERFACE_SOURCES must be
 # compiled exactly once) and already re-exports the module compile definitions. Consumers other

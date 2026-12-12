@@ -207,21 +207,24 @@ jobs:
           process.exit(failures);
           JS
 
+      - name: Check WebView controls against JUCE messages
+        working-directory: tests/ui
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
   # ============================================================================
-  # Phase 1 (Auto-Activates Once CMakeLists.txt Exists):
   # Native C++20 DSP Build, Catch2 Unit Tests & Offline Golden-WAV Gate
   # ============================================================================
   native-build-and-test:
     name: Native DSP & Plugin Matrix (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    # Automatically activates in Phase 1 when native CMakeLists.txt is added
-    if: ${{ hashFiles('CMakeLists.txt') != '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macOS Universal (arm64 + x86_64)
-            os: macos-14
+            os: macos-15
             cmake_args: >-
               -G Ninja
               -DCMAKE_BUILD_TYPE=Release
@@ -288,7 +291,6 @@ jobs:
   core-isolation-check:
     name: Pure Core C++20 Isolation (Zero JUCE, -Werror)
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('CMakeLists.txt') != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

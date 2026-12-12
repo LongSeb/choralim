@@ -6,22 +6,29 @@
 
 #include <choralim/core/rt_safety.hpp>
 #include <choralim/core/version.hpp>
+#include <choralim/shell/CalibrationBridge.h>
+#include <choralim/shell/ProfileStore.h>
+#include <choralim/shell/TapAWorker.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <span>
+#include <optional>
 
 namespace {
 
-constexpr int kConsumerStopTimeoutMs = 2000;
-constexpr int kConsumerIdleWaitMs = 5;
+constexpr double kFallbackSampleRate = 48000.0;
 
 const juce::Identifier kStateType { "ChoralimPluginState" };
 const juce::Identifier kStateVersion { "version" };
 const juce::Identifier kStateInputTrimDb { "inputTrimDb" };
 const juce::Identifier kStateDcFilterEnabled { "dcFilterEnabled" };
 const juce::Identifier kStateTheme { "theme" };
+const juce::Identifier kStateActiveProfileId { "activeProfileId" };
+const juce::Identifier kStateProfileJson { "profileJson" };
+const juce::Identifier kStateTapAInputChannel { "tapAInputChannel" };
+const juce::Identifier kStateEnableFret12Pass { "calibrationEnableFret12Pass" };
+const juce::Identifier kStatePlucksPerString { "calibrationPlucksPerString" };
 
 /// Copies the host transport into the Tap A metadata record. juce::AudioPlayHead::PositionInfo
 /// and juce::Optional are plain value types, so this never allocates.
@@ -54,57 +61,16 @@ void readPlayHead(juce::AudioPlayHead* playHead, choralim::core::AudioBlockMetad
 } // namespace
 
 //==============================================================================================
-// TapAConsumer — analysis-worker scaffold owned by hosted instances (see header).
-//==============================================================================================
-class ChoralimPluginProcessor::TapAConsumer final : public juce::Thread {
-public:
-    explicit TapAConsumer(choralim::core::DualPathRouter& router)
-        : juce::Thread("Choralim Plugin Tap A Consumer"), router_(router)
-    {
-    }
-
-    ~TapAConsumer() override { stopThread(kConsumerStopTimeoutMs); }
-
-    void run() override
-    {
-        while (!threadShouldExit()) {
-            bool consumedAnything = false;
-
-            choralim::core::AudioBlockMetadata metadata;
-            while (router_.popTapAMetadata(metadata))
-                consumedAnything = true;
-
-            for (;;) {
-                const std::size_t popped = router_.popTapASamples(std::span<float>(scratch_));
-                if (popped == 0)
-                    break;
-                consumedSamples_.fetch_add(popped, std::memory_order_relaxed);
-                consumedAnything = true;
-            }
-
-            if (!consumedAnything)
-                wait(kConsumerIdleWaitMs);
-        }
-    }
-
-    [[nodiscard]] std::uint64_t consumedSamples() const noexcept
-    {
-        return consumedSamples_.load(std::memory_order_relaxed);
-    }
-
-private:
-    choralim::core::DualPathRouter& router_;
-    std::array<float, 4096> scratch_ {};
-    std::atomic<std::uint64_t> consumedSamples_ { 0 };
-};
-
-//==============================================================================================
 ChoralimPluginProcessor::ChoralimPluginProcessor()
     : juce::AudioProcessor(BusesProperties()
                                .withInput("Input", juce::AudioChannelSet::stereo(), true)
                                .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       router_(std::make_unique<choralim::core::DualPathRouter>()),
-      consumer_(std::make_unique<TapAConsumer>(*router_))
+      calibrationSession_(std::make_unique<choralim::core::CalibrationSession>()),
+      worker_(std::make_unique<choralim::shell::TapAWorker>("Choralim Plugin Calibration Worker",
+                                                            *router_,
+                                                            *calibrationSession_,
+                                                            sampleRate_))
 {
     setLatencySamples(0);
 
@@ -117,7 +83,7 @@ ChoralimPluginProcessor::ChoralimPluginProcessor()
 
 ChoralimPluginProcessor::~ChoralimPluginProcessor()
 {
-    stopConsumer();
+    stopWorker();
 }
 
 const juce::String ChoralimPluginProcessor::getName() const
@@ -128,19 +94,30 @@ const juce::String ChoralimPluginProcessor::getName() const
 //==============================================================================================
 void ChoralimPluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    // DualPathRouter::prepare() must not race the consumer; the host guarantees processBlock is
+    // DualPathRouter::prepare() must not race the worker; the host guarantees processBlock is
     // not running here.
-    stopConsumer();
+    stopWorker();
 
-    router_->prepare(sampleRate, static_cast<std::uint32_t>(std::max(samplesPerBlock, 1)));
+    const double effectiveSampleRate = (std::isfinite(sampleRate) && sampleRate > 0.0)
+                                           ? sampleRate
+                                           : kFallbackSampleRate;
+    const double previousSampleRate = sampleRate_.exchange(effectiveSampleRate, std::memory_order_relaxed);
+
+    router_->prepare(effectiveSampleRate, static_cast<std::uint32_t>(std::max(samplesPerBlock, 1)));
+
+    // A host clock change mid-pluck would mix sample rates inside one capture; abandon the guided
+    // session instead of committing a corrupted measurement.
+    if (std::abs(previousSampleRate - effectiveSampleRate) > 0.5 && calibrationSession_->getSnapshot().active)
+        calibrationSession_->cancelSession();
+    calibrationSession_->setSampleRate(effectiveSampleRate);
     setLatencySamples(0);
 
-    startConsumerIfHosted();
+    startWorkerIfHosted();
 }
 
 void ChoralimPluginProcessor::releaseResources()
 {
-    stopConsumer();
+    stopWorker();
 }
 
 bool ChoralimPluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -186,8 +163,12 @@ void ChoralimPluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     metadata.pdcSamples = 0;
     readPlayHead(getPlayHead(), metadata);
 
+    const int tapChannel = std::clamp(tapAInputChannel_.load(std::memory_order_relaxed),
+                                      0,
+                                      std::min(numInputChannels, numBufferChannels) - 1);
+
     // Tap A only: the monitor outputs are nullptr, so the router never writes to the DAW buffer.
-    router_->processBlock(buffer.getReadPointer(0),
+    router_->processBlock(buffer.getReadPointer(tapChannel),
                          nullptr,
                          nullptr,
                          static_cast<std::uint32_t>(numSamples),
@@ -207,6 +188,24 @@ void ChoralimPluginProcessor::getStateInformation(juce::MemoryBlock& destData)
     state.setProperty(kStateInputTrimDb, static_cast<double>(getInputTrimDb()), nullptr);
     state.setProperty(kStateDcFilterEnabled, isDcFilterEnabled(), nullptr);
     state.setProperty(kStateTheme, getTheme(), nullptr);
+    state.setProperty(kStateTapAInputChannel, getTapAInputChannel(), nullptr);
+
+    const auto options = getCalibrationOptions();
+    state.setProperty(kStateEnableFret12Pass, options.enableFret12Pass, nullptr);
+    state.setProperty(kStatePlucksPerString, options.plucksPerString, nullptr);
+
+    const auto profileId = getActiveProfileId();
+    if (profileId.isNotEmpty())
+        state.setProperty(kStateActiveProfileId, profileId, nullptr);
+
+    // Embed the profile whenever it is a saved profile or fully calibrated, so the project recalls
+    // the exact calibration it was tracked with.
+    const auto snapshot = calibrationSession_->getSnapshot();
+    if (profileId.isNotEmpty() || snapshot.profile.isFullyCalibrated()) {
+        const auto json = choralim::core::guitarProfileToJson(snapshot.profile);
+        if (!json.empty())
+            state.setProperty(kStateProfileJson, choralim::shell::toJuceString(json), nullptr);
+    }
 
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destData);
@@ -233,6 +232,34 @@ void ChoralimPluginProcessor::setStateInformation(const void* data, int sizeInBy
 
     if (state.hasProperty(kStateTheme))
         setTheme(state.getProperty(kStateTheme).toString());
+
+    setTapAInputChannel(state.hasProperty(kStateTapAInputChannel)
+                            ? static_cast<int>(state.getProperty(kStateTapAInputChannel))
+                            : 0);
+
+    choralim::shell::CalibrationOptions options;
+    if (state.hasProperty(kStateEnableFret12Pass))
+        options.enableFret12Pass = static_cast<bool>(state.getProperty(kStateEnableFret12Pass));
+    if (state.hasProperty(kStatePlucksPerString))
+        options.plucksPerString = static_cast<int>(state.getProperty(kStatePlucksPerString));
+    setCalibrationOptions(options);
+
+    // Calibration recall order: (1) the profile embedded in the project, (2) the saved profile id
+    // on disk, (3) a fresh uncalibrated session with no id. Restoring always replaces whatever
+    // profile this instance held before, so switching to an empty project clears it.
+    const auto savedId = state.getProperty(kStateActiveProfileId).toString().trim();
+
+    std::optional<choralim::core::GuitarProfile> profile;
+    if (const auto json = state.getProperty(kStateProfileJson).toString(); json.isNotEmpty())
+        profile = choralim::core::guitarProfileFromJson(json.toStdString());
+
+    if (!profile.has_value() && savedId.isNotEmpty())
+        profile = choralim::shell::profiles::loadProfile(savedId);
+
+    choralim::shell::restoreSession(*calibrationSession_,
+                                    getCalibrationOptions(),
+                                    profile.has_value() ? &*profile : nullptr);
+    setActiveProfileId(profile.has_value() ? savedId : juce::String {});
 
     stateRevision_.fetch_add(1, std::memory_order_release);
 }
@@ -264,25 +291,77 @@ juce::String ChoralimPluginProcessor::getTheme() const
     return themeIndex_.load(std::memory_order_relaxed) == 1 ? kThemeRoyalPurple : kThemeObsidianAmber;
 }
 
+void ChoralimPluginProcessor::setTapAInputChannel(int channelIndex) noexcept
+{
+    tapAInputChannel_.store(std::clamp(channelIndex, 0, 1), std::memory_order_relaxed);
+}
+
+int ChoralimPluginProcessor::getTapAInputChannel() const noexcept
+{
+    return tapAInputChannel_.load(std::memory_order_relaxed);
+}
+
+void ChoralimPluginProcessor::setActiveProfileId(const juce::String& profileId)
+{
+    const juce::ScopedLock lock(profileStateLock_);
+    activeProfileId_ = profileId.trim();
+}
+
+choralim::shell::CalibrationOptions ChoralimPluginProcessor::getCalibrationOptions() const
+{
+    const juce::ScopedLock lock(profileStateLock_);
+    return calibrationOptions_;
+}
+
+void ChoralimPluginProcessor::setCalibrationOptions(const choralim::shell::CalibrationOptions& options)
+{
+    const juce::ScopedLock lock(profileStateLock_);
+    calibrationOptions_ = options;
+    calibrationOptions_.plucksPerString = std::clamp(calibrationOptions_.plucksPerString, 1, 3);
+}
+
+juce::String ChoralimPluginProcessor::getActiveProfileId() const
+{
+    const juce::ScopedLock lock(profileStateLock_);
+    return activeProfileId_;
+}
+
 std::uint64_t ChoralimPluginProcessor::getTapAConsumedSamples() const noexcept
 {
-    return consumer_ != nullptr ? consumer_->consumedSamples() : 0;
+    return worker_ != nullptr ? worker_->getStats().consumedSamples : 0;
+}
+
+bool ChoralimPluginProcessor::isAnalysisWorkerRunning() const noexcept
+{
+    return worker_ != nullptr && worker_->isThreadRunning();
+}
+
+ChoralimPluginProcessor::HostTransport ChoralimPluginProcessor::getLastHostTransport() const noexcept
+{
+    HostTransport transport;
+    if (worker_ != nullptr) {
+        const auto stats = worker_->getStats();
+        transport.bpm = stats.consumedBlocks > 0 ? stats.hostBpm : 0.0;
+        transport.isPlaying = stats.hostIsPlaying;
+        transport.isRecording = stats.hostIsRecording;
+    }
+    return transport;
 }
 
 //==============================================================================================
-void ChoralimPluginProcessor::startConsumerIfHosted()
+void ChoralimPluginProcessor::startWorkerIfHosted()
 {
     // Directly constructed processors (unit tests) drain Tap A themselves via getRouter().
     if (wrapperType == juce::AudioProcessor::wrapperType_Undefined)
         return;
 
-    consumer_->startThread(juce::Thread::Priority::normal);
+    worker_->start(juce::Thread::Priority::normal);
 }
 
-void ChoralimPluginProcessor::stopConsumer()
+void ChoralimPluginProcessor::stopWorker()
 {
-    if (consumer_ != nullptr)
-        consumer_->stopThread(kConsumerStopTimeoutMs);
+    if (worker_ != nullptr)
+        worker_->stop();
 }
 
 //==============================================================================================

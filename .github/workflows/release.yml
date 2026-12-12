@@ -89,7 +89,7 @@ jobs:
     name: Package & Notarize macOS Universal
     needs: prepare-release
     if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

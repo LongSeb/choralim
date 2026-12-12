@@ -4,7 +4,8 @@
 # Choralim — Catch2 v3 unit & real-time safety test suite (Milestone 1.1).
 #
 #   choralim-core-tests    Pure C++20 tests for libchoralim-core. ZERO JUCE dependency.
-#   choralim-plugin-tests  JUCE 8 plugin smoke tests (only when CHORALIM_BUILD_PLUGIN=ON).
+#   choralim-plugin-tests  JUCE 8 plugin smoke + DAW state recall tests (only when CHORALIM_BUILD_PLUGIN=ON),
+#                          plus opt-in external dry-DI WAV fixtures (CHORALIM_DI_FIXTURE_DIR).
 #
 # Both executables link rt_alloc_hook.cpp, which replaces the global operator new
 # family and reports every heap allocation to choralim::core so RTAllocGuard
@@ -50,6 +51,7 @@ add_executable(choralim-core-tests
     test_spsc_ring_buffer.cpp
     test_dual_path_router.cpp
     test_tuning.cpp
+    test_calibration_engine.cpp
 )
 
 target_link_libraries(choralim-core-tests
@@ -81,7 +83,11 @@ if(CHORALIM_BUILD_PLUGIN)
     add_executable(choralim-plugin-tests
         rt_alloc_hook.cpp
         test_plugin_processor.cpp
+        test_plugin_di_fixtures.cpp   # opt-in: CHORALIM_DI_FIXTURE_DIR, skipped when unset
     )
+
+    # choralim/shell/ProfileStore.h (shared app/plugin profile store used by the state tests).
+    target_include_directories(choralim-plugin-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../app/shared)
 
     # ChoralimPlugin is the juce_add_plugin() shared-code static library. JUCE
     # module targets are normally linked PRIVATE to it (linking them again would

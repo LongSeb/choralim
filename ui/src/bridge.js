@@ -1,19 +1,20 @@
 /* ==========================================================================
-   CHORALIM STUDIO — JUCE 8 NATIVE BRIDGE & STUDIO UI CONTROLLER
+   CHORALIM STUDIO — JUCE 8 NATIVE BRIDGE & STUDIO UI CONTROLLER (M1.2)
    SPDX-License-Identifier: Apache-2.0
 
    Vanilla ES2020 · Zero external dependencies · Runs identically inside:
      1. JUCE 8 WebBrowserComponent (WKWebView macOS / WebView2 Windows)
-     2. Standalone desktop browser (honest idle preview mode)
+     2. Standalone desktop browser (preview mode with explicit preview triggers)
    ========================================================================== */
 
 (function () {
   "use strict";
 
   /* ------------------------------------------------------------------------
-     CONSTANTS & TUNING PRESET LIBRARY
+     CONSTANTS & UNIFIED TUNING PRESET LIBRARY (Matches core/tuning.cpp)
      ------------------------------------------------------------------------ */
   const THEME_STORAGE_KEY = "choralim.theme";
+  const PREVIEW_PROFILES_KEY = "choralim.preview.profiles";
   const VALID_THEMES = new Set(["obsidian-amber", "royal-purple"]);
 
   const WORKSPACE_ORDER = ["calibrate", "signal", "record", "tablature"];
@@ -31,35 +32,100 @@
   const METER_MAX_DB = 0.0;
   const SILENCE_FLOOR_DB = -90.0;
 
-  const NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
-  const GAUGES_6 = [".046w", ".036w", ".026w", ".017", ".013", ".010"];
-  const GAUGES_7 = [".059w", ".046w", ".036w", ".026w", ".017", ".013", ".010"];
+  const A4_MIN_HZ = 415.0;
+  const A4_MAX_HZ = 466.0;
+  const A4_DEFAULT_HZ = 440.0;
 
-  // Midis ordered lowest-pitched string (Str 6 or 7) -> highest-pitched string (Str 1)
+  // Hold local optimistic state after user drag/toggle so in-flight 60 Hz telemetry never flickers back
+  const OPTIMISTIC_HOLD_MS = 280;
+
+  const NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+  const MIN_STRING_HZ = 20;
+  const MAX_STRING_HZ = 1400;
+
+  // Unified kebab-case IDs & String 1 (highest) -> String N (lowest) ordering matching core/tuning.cpp
   const TUNING_PRESETS = [
-    { id: "e-standard",   name: "E Standard",         strings: 6, midis: [40, 45, 50, 55, 59, 64] },
-    { id: "drop-d",       name: "Drop D",             strings: 6, midis: [38, 45, 50, 55, 59, 64] },
-    { id: "eb-standard",  name: "Eb Standard",        strings: 6, midis: [39, 44, 49, 54, 58, 63] },
-    { id: "dadgad",       name: "DADGAD",             strings: 6, midis: [38, 45, 50, 55, 57, 62] },
-    { id: "drop-c",       name: "Drop C",             strings: 6, midis: [36, 43, 48, 53, 57, 62] },
-    { id: "open-g",       name: "Open G",             strings: 6, midis: [38, 43, 50, 55, 59, 62] },
-    { id: "b-standard-7", name: "B Standard (7-Str)", strings: 7, midis: [35, 40, 45, 50, 55, 59, 64] },
-    { id: "drop-a-7",     name: "Drop A (7-Str)",     strings: 7, midis: [33, 40, 45, 50, 55, 59, 64] }
+    { id: "e-standard",   name: "E Standard",         strings: 6, midis: [64, 59, 55, 50, 45, 40] },
+    { id: "drop-d",       name: "Drop D",             strings: 6, midis: [64, 59, 55, 50, 45, 38] },
+    { id: "eb-standard",  name: "Eb Standard",        strings: 6, midis: [63, 58, 54, 49, 44, 39] },
+    { id: "dadgad",       name: "DADGAD",             strings: 6, midis: [62, 57, 55, 50, 45, 38] },
+    { id: "drop-c",       name: "Drop C",             strings: 6, midis: [62, 57, 53, 48, 43, 36] },
+    { id: "open-g",       name: "Open G",             strings: 6, midis: [62, 59, 55, 50, 43, 38] },
+    { id: "b-standard-7", name: "B Standard (7-Str)", strings: 7, midis: [64, 59, 55, 50, 45, 40, 35] },
+    { id: "drop-a-7",     name: "Drop A (7-Str)",     strings: 7, midis: [64, 59, 55, 50, 45, 40, 33] }
   ];
+
+  const PICKUP_XP_RATIOS = {
+    "Neck": 0.242,
+    "Pos 4": 0.208,
+    "Middle": 0.162,
+    "Pos 2": 0.118,
+    "Bridge": 0.076,
+    "Split Coil": 0.192
+  };
+
+  // Authentic physical open-string Fletcher B baseline by string index 1..7 (plain G3 exhibits higher B than wound D3)
+  const PREVIEW_STRING_BASE_B = {
+    1: 3.82e-5,
+    2: 9.85e-5,
+    3: 2.58e-4,
+    4: 1.06e-4,
+    5: 9.15e-5,
+    6: 7.85e-5,
+    7: 1.04e-4
+  };
+
+  const PREVIEW_STRING_TILT = {
+    1: -7.9,
+    2: -7.2,
+    3: -6.8,
+    4: -6.3,
+    5: -6.0,
+    6: -5.8,
+    7: -5.4
+  };
 
   /* ------------------------------------------------------------------------
      APPLICATION STATE
      ------------------------------------------------------------------------ */
+  function createEmptyStringData(stringNumber, midiNote, referenceA4Hz) {
+    return {
+      stringNumber: stringNumber,
+      midiNote: midiNote,
+      targetHz: midiToHz(midiNote, referenceA4Hz),
+      calibrated: false,
+      f0Hz: null,
+      fletcherB: null,
+      fretScalingGamma: 2.0,
+      spectralTiltDbPerOct: null,
+      pickupRatio: null,
+      partials: [],
+      fret12Locked: false
+    };
+  }
+
+  function buildInitialStringMap(preset, referenceA4Hz) {
+    const map = {};
+    for (let i = 0; i < preset.strings; i++) {
+      const strNum = i + 1;
+      map[strNum] = createEmptyStringData(strNum, preset.midis[i], referenceA4Hz);
+    }
+    return map;
+  }
+
+  const defaultPreset = TUNING_PRESETS[0];
+
   const state = {
     nativeConnected: false,
     hostMode: "preview", // "preview" | "standalone" | "daw"
-    activeWorkspace: "signal",
+    activeWorkspace: "calibrate",
     theme: "obsidian-amber",
 
+    // Workspace 02: Signal & Hardware Input
     inputTrimDb: TRIM_DEFAULT_DB,
     dcFilterEnabled: true,
     monitorEnabled: false,
-    channelLabel: "CH 1 \u00B7 HI-Z",
+    channelLabel: "",
     deviceName: "",
     deviceType: "",
     deviceOpen: false,
@@ -67,21 +133,120 @@
 
     sampleRate: 48000,
     bufferSize: 128,
-    latencyMs: 5.3,
+    latencyMs: null,
+    inputChannelActive: true,
+    analysisWorkerRunning: true,
 
     peakDb: -Infinity,
     rmsDb: -Infinity,
     peakHoldDb: -Infinity,
     peakHoldUpdatedAt: 0,
     clipped: false,
-    droppedSamples: 0,
+    droppedSamples: null,
 
+    // Audio Interface I/O Popover State
+    audioIo: {
+      open: false,
+      loading: false,
+      applying: false,
+      error: "",
+      request: 0,
+      deviceTypes: [],
+      inputDevices: [],
+      outputDevices: [],
+      inputChannels: [],
+      availableSampleRates: [],
+      availableBufferSizes: [],
+      selectedDriver: "",
+      selectedInputDevice: "",
+      selectedOutputDevice: "",
+      selectedInputChannel: 0,
+      selectedSampleRate: 0,
+      selectedBufferSize: 0,
+      currentDriver: "",
+      currentInput: "",
+      currentOutput: ""
+    },
+
+    // Workspace 01: Live Calibration Studio State
     calibrated: false,
-    activePresetId: "e-standard"
+    calibration: {
+      phase: "idle", // "idle" | "noise_floor" | "open_string" | "fret12" | "complete"
+      isRunning: false,
+      stringCount: defaultPreset.strings,
+      presetId: defaultPreset.id,
+      isCustom: false,
+      midis: defaultPreset.midis.slice(), // indexed [0] = String 1 (highest) .. [N-1] = lowest
+      referenceA4Hz: A4_DEFAULT_HZ,
+      scaleLengthMm: 635.0,
+      pickupLabel: "Neck",
+      enableFret12Pass: false,
+      instrumentName: "Electric Guitar",
+      manualHz: {},
+      draft: false,
+      nameEdited: false,
+      busy: false,
+      traceString: null,
+      activeProfileId: "",
+
+      activeString: defaultPreset.strings, // Lowest string (Str 6) selected initially
+      inspectedString: defaultPreset.strings,
+      takesCaptured: 0,
+      takesRequired: 2,
+      captureProgress: 0, // 0..1
+      commandError: "",
+      rejectionReason: "",
+      rejectionIsClip: false,
+
+      noiseFloorDb: null,
+      mainsHumHz: null,
+
+      // Real-time tuner state
+      pitchValid: false,
+      detectedHz: null,
+      centsOffset: 0.0,
+      lastPitchAt: 0,
+
+      strings: buildInitialStringMap(defaultPreset, A4_DEFAULT_HZ),
+      savedProfiles: []
+    }
+  };
+
+  // Async-setter optimistic hold timestamps (prevents 60 Hz telemetry snap-back)
+  const optimisticUntil = {
+    inputTrimDb: 0,
+    dcFilterEnabled: 0,
+    monitorEnabled: 0,
+    clipped: 0
   };
 
   let isDraggingTrim = false;
   let pendingTrimSendRaf = 0;
+  let isDraggingA4 = false;
+  let isEditingA4 = false;
+
+  // Critically damped optical tuner animation state
+  const tunerAnim = {
+    rafId: 0,
+    lastFrameMs: 0,
+    needleCents: 0,
+    needleVel: 0,
+    strobePhase: 0,
+    reducedMotion: false
+  };
+
+  // Preview-only simulation state (never used when native JUCE backend exists)
+  const previewSim = {
+    pluckActive: false,
+    pluckStartMs: 0,
+    pluckDurationMs: 1350,
+    pluckStringNum: 6,
+    pluckIsFret12: false,
+    pluckInitialCents: 0,
+    pluckTargetCents: 0,
+  };
+
+  let canvasTokens = {};
 
   /* ------------------------------------------------------------------------
      JUCE 8 NATIVE INTEGRATION BRIDGE (window.__JUCE__.backend)
@@ -128,6 +293,7 @@
         return Promise.resolve(null);
       }
 
+      const timeoutMs = name === "setAudioConfig" || name === "getAudioDevices" ? 7000 : 4500;
       const resultId = this.nextPromiseId++;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -135,7 +301,7 @@
             this.pendingPromises.delete(resultId);
             reject(new Error("Native function timed out: " + name));
           }
-        }, 4000);
+        }, timeoutMs);
 
         this.pendingPromises.set(resultId, { resolve, reject, timer });
 
@@ -160,6 +326,7 @@
       return token;
     }
 
+    // M1.1 Native API (Preserved verbatim)
     getInitialState() {
       return this.invoke("getInitialState");
     }
@@ -183,6 +350,56 @@
     clearClip() {
       return this.invoke("clearClip");
     }
+
+    // M1.2 Audio Interface I/O Native API
+    getAudioDevices(driver) {
+      return driver ? this.invoke("getAudioDevices", driver) : this.invoke("getAudioDevices");
+    }
+
+    setAudioConfig(cfg) {
+      return this.invoke("setAudioConfig", cfg);
+    }
+
+    // M1.2 Per-String Calibration Native API
+    getCalibrationState() {
+      return this.invoke("getCalibrationState");
+    }
+
+    configureCalibration(cfg) {
+      return this.invoke("configureCalibration", cfg);
+    }
+
+    startCalibration() {
+      return this.invoke("startCalibration");
+    }
+
+    cancelCalibration() {
+      return this.invoke("cancelCalibration");
+    }
+
+    skipNoiseFloor() {
+      return this.invoke("skipNoiseFloor");
+    }
+
+    selectCalibrationString(strNum) {
+      return this.invoke("selectCalibrationString", Number(strNum));
+    }
+
+    retryCalibrationString() {
+      return this.invoke("retryCalibrationString");
+    }
+
+    saveCalibrationProfile(name) {
+      return this.invoke("saveCalibrationProfile", String(name));
+    }
+
+    loadCalibrationProfile(profileId) {
+      return this.invoke("loadCalibrationProfile", String(profileId));
+    }
+
+    listCalibrationProfiles() {
+      return this.invoke("listCalibrationProfiles");
+    }
   }
 
   const bridge = new JuceNativeBridge();
@@ -200,6 +417,7 @@
       record: document.getElementById("workspace-record"),
       tablature: document.getElementById("workspace-tablature")
     };
+    dom.tabCalibrate = document.getElementById("tab-calibrate");
     dom.calStatusDot = document.getElementById("calStatusDot");
 
     // Topbar telemetry & controls
@@ -208,9 +426,88 @@
     dom.meterRmsFill = document.getElementById("meterRmsFill");
     dom.meterPeakText = document.getElementById("meterPeakText");
     dom.clipLatchBtn = document.getElementById("clipLatchBtn");
+    dom.themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
+
+    // Audio I/O Trigger & Popover
+    dom.ioPopoverTrigger = document.getElementById("ioPopoverTrigger");
+    dom.ioDeviceChip = document.getElementById("ioDeviceChip");
     dom.ioTelemetryText = document.getElementById("ioTelemetryText");
     dom.ioModeBadge = document.getElementById("ioModeBadge");
-    dom.themeButtons = Array.from(document.querySelectorAll("[data-theme-choice]"));
+    dom.audioIoPopover = document.getElementById("audioIoPopover");
+    dom.ioPopoverRtl = document.getElementById("ioPopoverRtl");
+    dom.ioPopoverCloseBtn = document.getElementById("ioPopoverCloseBtn");
+    dom.ioErrorBanner = document.getElementById("ioErrorBanner");
+    dom.ioHint = document.getElementById("ioHint");
+    dom.ioErrorText = document.getElementById("ioErrorText");
+    dom.ioStandaloneForm = document.getElementById("ioStandaloneForm");
+    dom.ioDriverSelect = document.getElementById("ioDriverSelect");
+    dom.ioInputDeviceSelect = document.getElementById("ioInputDeviceSelect");
+    dom.ioOutputDeviceSelect = document.getElementById("ioOutputDeviceSelect");
+    dom.ioInputChannelSelect = document.getElementById("ioInputChannelSelect");
+    dom.ioSampleRateGroup = document.getElementById("ioSampleRateGroup");
+    dom.ioBufferSizeGroup = document.getElementById("ioBufferSizeGroup");
+    dom.ioBufferLatencyMeta = document.getElementById("ioBufferLatencyMeta");
+    dom.ioRefreshBtn = document.getElementById("ioRefreshBtn");
+    dom.ioApplyBtn = document.getElementById("ioApplyBtn");
+    dom.ioDawChannelSelect = document.getElementById("ioDawChannelSelect");
+    dom.ioDawApplyBtn = document.getElementById("ioDawApplyBtn");
+    dom.ioDawChannelField = document.getElementById("ioDawChannelField");
+    dom.ioDawReadonlyPanel = document.getElementById("ioDawReadonlyPanel");
+    dom.ioDawHostVal = document.getElementById("ioDawHostVal");
+    dom.ioDawRateVal = document.getElementById("ioDawRateVal");
+    dom.ioDawBlockVal = document.getElementById("ioDawBlockVal");
+
+    // Workspace 01: Live Calibration Studio
+    dom.calStringCountBtns = Array.from(document.querySelectorAll("[data-string-count]"));
+    dom.calPresetSelect = document.getElementById("calPresetSelect");
+    dom.calA4Control = document.getElementById("calA4Control");
+    dom.calA4Readout = document.getElementById("calA4Readout");
+    dom.calA4Input = document.getElementById("calA4Input");
+    dom.calScaleSelect = document.getElementById("calScaleSelect");
+    dom.calPickupSelect = document.getElementById("calPickupSelect");
+    dom.calFret12Toggle = document.getElementById("calFret12Toggle");
+    dom.calStringNoteChips = document.getElementById("calStringNoteChips");
+    dom.calCustomBadge = document.getElementById("calCustomBadge");
+    dom.calResetTuningBtn = document.getElementById("calResetTuningBtn");
+
+    dom.calStageEyebrow = document.getElementById("calStageEyebrow");
+    dom.calTargetTitle = document.getElementById("calTargetTitle");
+    dom.calTargetHz = document.getElementById("calTargetHz");
+    dom.calMeasuredHz = document.getElementById("calMeasuredHz");
+    dom.calDirFlat = document.getElementById("calDirFlat");
+    dom.calDirLock = document.getElementById("calDirLock");
+    dom.calDirSharp = document.getElementById("calDirSharp");
+    dom.calCentsHero = document.getElementById("calCentsHero");
+    dom.calNeedleTicks = document.getElementById("calNeedleTicks");
+    dom.calNeedleCarriage = document.getElementById("calNeedleCarriage");
+    dom.calStrobeCanvas = document.getElementById("calStrobeCanvas");
+    dom.calCaptureProgress = document.getElementById("calCaptureProgress");
+    dom.calPromptText = document.getElementById("calPromptText");
+    dom.calRejectionLine = document.getElementById("calRejectionLine");
+    dom.calRejectionText = document.getElementById("calRejectionText");
+    dom.calPreviewPluckBtn = document.getElementById("calPreviewPluckBtn");
+    dom.calDiscardBtn = document.getElementById("calDiscardBtn");
+    dom.calSkipNoiseBtn = document.getElementById("calSkipNoiseBtn");
+    dom.calRetryStringBtn = document.getElementById("calRetryStringBtn");
+    dom.calCancelBtn = document.getElementById("calCancelBtn");
+    dom.calStartBtn = document.getElementById("calStartBtn");
+
+    dom.calTraceStringTag = document.getElementById("calTraceStringTag");
+    dom.calReadoutB = document.getElementById("calReadoutB");
+    dom.calReadoutF0 = document.getElementById("calReadoutF0");
+    dom.calReadoutTilt = document.getElementById("calReadoutTilt");
+    dom.calReadoutXp = document.getElementById("calReadoutXp");
+    dom.calHarmonicCanvas = document.getElementById("calHarmonicCanvas");
+
+    dom.calLockCountBadge = document.getElementById("calLockCountBadge");
+    dom.calRailRow = document.getElementById("calRailRow");
+    dom.calStringRailList = document.getElementById("calStringRailList");
+    dom.calSavedProfileSelect = document.getElementById("calSavedProfileSelect");
+    dom.calInstrumentNameInput = document.getElementById("calInstrumentNameInput");
+    dom.calNoiseFloorVal = document.getElementById("calNoiseFloorVal");
+    dom.calMainsHumVal = document.getElementById("calMainsHumVal");
+    dom.calSaveProfileBtn = document.getElementById("calSaveProfileBtn");
+    dom.calSaveFeedback = document.getElementById("calSaveFeedback");
 
     // Workspace 02: Signal Routing
     dom.runtimeBridgeBadge = document.getElementById("runtimeBridgeBadge");
@@ -237,7 +534,6 @@
     dom.tapAPeakVal = document.getElementById("tapAPeakVal");
     dom.tapARmsVal = document.getElementById("tapARmsVal");
     dom.tapADropsVal = document.getElementById("tapADropsVal");
-    dom.tapAIntegrityVal = document.getElementById("tapAIntegrityVal");
     dom.tapAMeterSegments = document.getElementById("tapAMeterSegments");
     dom.tapABallisticRms = document.getElementById("tapABallisticRms");
 
@@ -255,26 +551,21 @@
     // Console Status Rail
     dom.railProfileBtn = document.getElementById("railProfileBtn");
     dom.diagClockSub = document.getElementById("diagClockSub");
-    dom.diagRingStatus = document.getElementById("diagRingStatus");
+    dom.ioPluginDelay = document.getElementById("ioPluginDelay");
+    dom.ioAccessibleLabel = document.getElementById("ioAccessibleLabel");
+    dom.calTraceSelect = document.getElementById("calTraceSelect");
     dom.diagActiveProfile = document.getElementById("diagActiveProfile");
     dom.diagProfileNotes = document.getElementById("diagProfileNotes");
 
-    // Workspace 01: Calibrate
-    dom.calActiveStringsBadge = document.getElementById("calActiveStringsBadge");
-    dom.tuningPresetMatrix = document.getElementById("tuningPresetMatrix");
-    dom.calPresetHeading = document.getElementById("calPresetHeading");
-    dom.calPresetNotesBadge = document.getElementById("calPresetNotesBadge");
-    dom.calStringTableBody = document.getElementById("calStringTableBody");
-
     // Workspace 03 & 04
-    dom.recordTapMirror = document.getElementById("recordTapMirror");
+    dom.checkInputBtn = document.getElementById("checkInputBtn");
     dom.tabTuningChip = document.getElementById("tabTuningChip");
     dom.tabStaffGrid = document.getElementById("tabStaffGrid");
     dom.studioAnnouncer = document.getElementById("studioAnnouncer");
   }
 
   /* ------------------------------------------------------------------------
-     PURE MATH & FORMATTING HELPERS
+     PURE MATH, PHYSICS & FORMATTING HELPERS
      ------------------------------------------------------------------------ */
   function clamp(val, min, max) {
     return Math.min(max, Math.max(min, val));
@@ -297,8 +588,20 @@
     return note;
   }
 
-  function midiToHz(midi) {
-    return 440.0 * Math.pow(2.0, (midi - 69) / 12.0);
+  function midiToHz(midi, refA4) {
+    const a4 = typeof refA4 === "number" && Number.isFinite(refA4) && refA4 > 0 ? refA4 : A4_DEFAULT_HZ;
+    return a4 * Math.pow(2.0, (midi - 69) / 12.0);
+  }
+
+  function noteRange(a4) {
+    return {
+      low: Math.ceil(69 + 12 * Math.log2(MIN_STRING_HZ / a4)),
+      high: Math.floor(69 + 12 * Math.log2(MAX_STRING_HZ / a4))
+    };
+  }
+
+  function getPresetById(id) {
+    return TUNING_PRESETS.find((p) => p.id === id) || TUNING_PRESETS[0];
   }
 
   function formatTrimDb(db) {
@@ -314,6 +617,22 @@
     const clamped = clamp(db, SILENCE_FLOOR_DB, 12.0);
     const sign = clamped > 0 ? "+" : "";
     return compact ? sign + clamped.toFixed(1) : sign + clamped.toFixed(1) + " dBFS";
+  }
+
+  function formatCents(cents) {
+    if (typeof cents !== "number" || !Number.isFinite(cents)) return "\u2014";
+    const norm = Math.abs(cents) < 0.05 ? 0.0 : cents;
+    const sign = norm > 0 ? "+" : "";
+    return sign + norm.toFixed(1) + "\u00A2";
+  }
+
+  function formatScientificB(bVal) {
+    if (typeof bVal !== "number" || !Number.isFinite(bVal) || bVal <= 0) {
+      return "\u2014";
+    }
+    const exp = Math.floor(Math.log10(bVal));
+    const mantissa = bVal / Math.pow(10, exp);
+    return mantissa.toFixed(2) + "e" + String(exp);
   }
 
   function dbToPercent(db) {
@@ -332,8 +651,13 @@
     return khz.toFixed(1) + " kHz";
   }
 
+  function bufferDurationMs(sampleRate, bufferSize) {
+    if (!sampleRate || !bufferSize || sampleRate <= 0) return 0.0;
+    return bufferSize * 1000 / sampleRate;
+  }
+
   function announce(message) {
-    if (!dom.studioAnnouncer) return;
+    if (!dom.studioAnnouncer || !message) return;
     dom.studioAnnouncer.textContent = "";
     window.requestAnimationFrame(() => {
       dom.studioAnnouncer.textContent = message;
@@ -359,8 +683,36 @@
     }
   }
 
+  function refreshCanvasTokens() {
+    const cs = window.getComputedStyle(document.documentElement);
+    const read = (name) => cs.getPropertyValue(name).trim();
+    canvasTokens = {
+      bgRecessed: read("--surface-recessed"),
+      surface1: read("--surface-1"),
+      borderHairline: read("--border-hairline"),
+      gridMinor: read("--cal-grid-minor"),
+      gridMajor: read("--cal-grid-major"),
+      idealTick: read("--cal-ideal-tick"),
+      strobeIdle: read("--cal-strobe-idle"),
+      inkPrimary: read("--ink-primary"),
+      inkSecondary: read("--ink-secondary"),
+      inkMuted: read("--ink-muted"),
+      accentPrimary: read("--accent-primary"),
+      accentSoft: read("--accent-primary-soft"),
+      accentWash: read("--accent-primary-wash"),
+      good: read("--telemetry-good"),
+      goodWash: read("--telemetry-good-wash"),
+      warn: read("--telemetry-warn"),
+      clip: read("--telemetry-clip"),
+      di: read("--telemetry-di"),
+      diSoft: read("--telemetry-di-soft"),
+      diWash: read("--telemetry-di-wash"),
+      fontMono: read("--font-mono") || "monospace"
+    };
+  }
+
   /* ------------------------------------------------------------------------
-     INITIAL HARDWARE DOM CONSTRUCTION (METERS & CALIBRATED ROTARY DIAL)
+     INITIAL HARDWARE DOM CONSTRUCTION (METERS, ROTARY DIAL, NEEDLE RULER)
      ------------------------------------------------------------------------ */
   function buildTopbarMeterSegments() {
     if (!dom.meterSegments) return;
@@ -415,7 +767,7 @@
       24: "+24"
     };
 
-    const totalTicks = 25; // -135 deg to +135 deg in 11.25 deg increments (2 dB per tick)
+    const totalTicks = 25;
     for (let i = 0; i < totalTicks; i++) {
       const ratio = i / (totalTicks - 1);
       const degFromTop = -KNOB_SWEEP_HALF_DEG + ratio * (KNOB_SWEEP_HALF_DEG * 2);
@@ -458,16 +810,39 @@
     }
   }
 
+  function buildCalNeedleTicks() {
+    if (!dom.calNeedleTicks) return;
+    dom.calNeedleTicks.innerHTML = "";
+    // Ticks from -50c to +50c in 2.5c increments (major ticks at -50, -25, -10, 0, +10, +25, +50)
+    const majorSet = new Set([-50, -25, -10, 0, 10, 25, 50]);
+    for (let c = -50; c <= 50; c += 2.5) {
+      const tick = document.createElement("span");
+      const pct = ((c + 50) / 100) * 100;
+      let cls = "cal-scale-tick";
+      if (c === 0) {
+        cls += " is-zero";
+      } else if (majorSet.has(c)) {
+        cls += " is-major";
+      }
+      tick.className = cls;
+      tick.style.left = pct.toFixed(2) + "%";
+      dom.calNeedleTicks.appendChild(tick);
+    }
+  }
+
   /* ------------------------------------------------------------------------
-     RENDER FUNCTIONS
+     RENDER: GLOBAL SHELL, THEME, WORKSPACE TABS & SIGNAL WORKSPACE (02)
      ------------------------------------------------------------------------ */
   function renderTheme() {
     document.documentElement.setAttribute("data-theme", state.theme);
     dom.themeButtons.forEach((btn) => {
       const selected = btn.getAttribute("data-theme-choice") === state.theme;
       btn.classList.toggle("is-active", selected);
-      btn.setAttribute("aria-checked", selected ? "true" : "false");
+      btn.setAttribute("aria-pressed", String(selected));
     });
+    refreshCanvasTokens();
+    renderHarmonicCanvas();
+    drawStrobeCanvas(0);
   }
 
   function renderWorkspaceTabs() {
@@ -476,6 +851,7 @@
       const active = key === state.activeWorkspace;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.tabIndex = active ? 0 : -1;
     });
 
     WORKSPACE_ORDER.forEach((key) => {
@@ -486,8 +862,37 @@
       section.hidden = !active;
     });
 
+    renderCalibrationStatusDot();
+
+    if (state.activeWorkspace === "calibrate") {
+      ensureTunerAnimationLoop();
+      window.requestAnimationFrame(() => {
+        renderHarmonicCanvas();
+      });
+    } else {
+      stopTunerAnimationLoop();
+    }
+  }
+
+  function renderCalibrationStatusDot() {
+    const cal = state.calibration;
+    let lockedCount = 0;
+    for (let s = 1; s <= cal.stringCount; s++) {
+      if (cal.strings[s] && cal.strings[s].calibrated) {
+        lockedCount++;
+      }
+    }
+    const allLocked = lockedCount === cal.stringCount && !cal.isRunning;
+    state.calibrated = allLocked;
+
     if (dom.calStatusDot) {
       dom.calStatusDot.classList.toggle("is-calibrated", state.calibrated);
+    }
+    if (dom.tabCalibrate) {
+      const count = lockedCount + " of " + cal.stringCount + " strings";
+      dom.tabCalibrate.title = state.nativeConnected
+        ? "Calibration Studio (Ctrl+1 / Cmd+1) · " + count + " locked"
+        : "Calibration preview · " + count;
     }
   }
 
@@ -548,22 +953,42 @@
     }
   }
 
+  function hasInput() {
+    return state.nativeConnected && state.deviceOpen && state.inputChannelActive && state.analysisWorkerRunning;
+  }
+
   function renderHostAndRuntimeMode() {
+    if (state.nativeConnected && !hasInput()) {
+      state.calibration.pitchValid = false;
+      state.calibration.detectedHz = null;
+    }
     const isDaw = state.hostMode === "daw";
     const isNative = state.nativeConnected;
-    const hasLiveAudio = isNative && (isDaw || state.deviceOpen);
-    const monitorLit = isDaw ? isNative : state.monitorEnabled;
+    const channel = state.channelLabel || (isDaw ? "Track input" : "Input");
+    const hasLiveAudio = isNative && state.deviceOpen;
+    const monitorLit = hasLiveAudio && (isDaw || state.monitorEnabled);
+    const delay = hasLiveAudio && isDaw && state.latencyMs !== null ?
+      Math.round(state.latencyMs * state.sampleRate / 1000) + " samples" : "";
+    const ioStr = formatSampleRateKhz(state.sampleRate) + " · " + Math.round(state.bufferSize) + " samples";
+    dom.ioTelemetryText.textContent = hasLiveAudio ? ioStr : "Audio I/O";
+    dom.ioAccessibleLabel.textContent = "Audio interface settings. " + (hasInput() ? channel : "No input");
+    dom.ioPluginDelay.textContent = delay || "—";
 
-    const ioStr =
-      formatSampleRateKhz(state.sampleRate) +
-      " \u00B7 " +
-      String(Math.round(state.bufferSize)) +
-      " smp \u00B7 " +
-      Number(state.latencyMs).toFixed(1) +
-      " ms";
+    if (dom.ioDeviceChip) {
+      const displayDevice = state.deviceName;
+      if (displayDevice) {
+        dom.ioDeviceChip.textContent = displayDevice;
+        dom.ioDeviceChip.hidden = false;
+      } else {
+        dom.ioDeviceChip.textContent = "";
+        dom.ioDeviceChip.hidden = true;
+      }
+    }
 
-    if (dom.ioTelemetryText) {
-      dom.ioTelemetryText.textContent = ioStr;
+    if (dom.ioPopoverRtl) {
+      dom.ioPopoverRtl.textContent = !hasLiveAudio ? "Offline" :
+        !isDaw && state.latencyMs > 0 ? state.latencyMs.toFixed(1) + " ms est. round trip" :
+        bufferDurationMs(state.sampleRate, state.bufferSize).toFixed(2) + " ms per buffer";
     }
 
     if (dom.ioModeBadge) {
@@ -589,9 +1014,9 @@
         dom.runtimeBridgeBadge.classList.add("is-accent");
         dom.runtimeBridgeDot.classList.add("is-accent");
         dom.runtimeBridgeText.textContent = state.deviceType
-          ? state.deviceType.toUpperCase() + " INSERT \u00B7 0 SMP PDC"
-          : "DAW INSERT \u00B7 0 SMP PDC";
-      } else if (!state.deviceOpen) {
+          ? state.deviceType.toUpperCase() + " INSERT"
+          : "DAW INSERT";
+      } else if (!hasInput()) {
         dom.runtimeBridgeBadge.classList.add("is-warn");
         dom.runtimeBridgeDot.classList.add("is-warn");
         dom.runtimeBridgeText.textContent = state.audioError
@@ -607,19 +1032,18 @@
     }
 
     if (dom.inputChannelTag) {
-      dom.inputChannelTag.textContent = state.deviceName
-        ? state.deviceName.toUpperCase().slice(0, 22)
-        : state.channelLabel;
+      dom.inputChannelTag.textContent = hasInput() ? channel : "NO INPUT";
+      dom.inputChannelTag.title = hasInput() ? [state.deviceName, channel].filter(Boolean).join(" · ") : "";
     }
 
-    // Tap B Monitor Path Mode, Schematic Luminance & Faceted Pilot Jewel Lamp
     if (dom.tapBRouteTitle && dom.tapBRouteDest && dom.tapBModeVal && dom.tapBModeSub && dom.tapBPdcVal) {
       if (isDaw) {
         dom.tapBRouteTitle.textContent = "DAW Insert";
         dom.tapBRouteDest.textContent = "\u2192 Track Slot 1";
-        dom.tapBModeVal.textContent = "0-Sample Passthrough";
+        dom.tapBModeVal.textContent = hasLiveAudio ? "Passthrough" : "Idle";
         dom.tapBModeSub.textContent = "Pre-Amp Track Output";
-        dom.tapBPdcVal.textContent = "0 smp";
+        dom.tapBPdcVal.hidden = !delay;
+        dom.tapBPdcVal.textContent = delay;
         if (dom.tapBIsolationNote) {
           dom.tapBIsolationNote.textContent = "PRE-FX INSERT \u00B7 ISOLATED FROM TAP A";
         }
@@ -628,7 +1052,7 @@
         dom.tapBRouteDest.textContent = "\u2192 Hardware Out";
         dom.tapBModeVal.textContent = state.monitorEnabled ? "Direct Passthrough" : "Monitor Muted";
         dom.tapBModeSub.textContent = hasLiveAudio ? "Hardware Output" : "Output Bus (Idle)";
-        dom.tapBPdcVal.textContent = "0 smp";
+        dom.tapBPdcVal.hidden = true;
         if (dom.tapBIsolationNote) {
           dom.tapBIsolationNote.textContent = "ISOLATED FROM TAP A";
         }
@@ -636,33 +1060,25 @@
     }
 
     if (dom.tapBMonitorBtn && dom.tapBJewel && dom.tapBStatusLabel) {
-      dom.tapBMonitorBtn.disabled = isDaw;
+      dom.tapBMonitorBtn.disabled = isDaw || !hasLiveAudio;
       dom.tapBMonitorBtn.setAttribute("aria-pressed", monitorLit ? "true" : "false");
       dom.tapBJewel.classList.toggle("is-accent-lit", monitorLit);
       if (isDaw) {
-        dom.tapBStatusLabel.textContent = isNative ? "PASSTHROUGH" : "STANDBY";
+        dom.tapBStatusLabel.textContent = hasLiveAudio ? "PASSTHROUGH" : "STANDBY";
       } else {
-        dom.tapBStatusLabel.textContent = state.monitorEnabled ? "MONITOR ON" : "MUTED";
+        dom.tapBStatusLabel.textContent = !isNative ? "PREVIEW ONLY" : monitorLit ? "MONITOR ON" : "MUTED";
       }
     }
 
-    // Reflect Tap B active/muted state directly on the orthographic split schematic
     const monitorMuted = !monitorLit;
-    if (dom.tapBLane) {
-      dom.tapBLane.classList.toggle("is-muted", monitorMuted);
-    }
-    if (dom.busPipeMonitor) {
-      dom.busPipeMonitor.classList.toggle("is-muted", monitorMuted);
-    }
-    if (dom.busArrowMonitor) {
-      dom.busArrowMonitor.classList.toggle("is-muted", monitorMuted);
-    }
+    if (dom.tapBLane) dom.tapBLane.classList.toggle("is-muted", monitorMuted);
+    if (dom.busPipeMonitor) dom.busPipeMonitor.classList.toggle("is-muted", monitorMuted);
+    if (dom.busArrowMonitor) dom.busArrowMonitor.classList.toggle("is-muted", monitorMuted);
     if (dom.forkMonitorLabel) {
       dom.forkMonitorLabel.classList.toggle("is-muted", monitorMuted);
       dom.forkMonitorLabel.textContent = isDaw ? "INSERT" : "MONITOR";
     }
 
-    // Console Status Rail Device Context
     if (dom.diagClockSub) {
       if (!isNative) {
         dom.diagClockSub.textContent = "PREVIEW \u00B7 NO AUDIO DEVICE";
@@ -672,9 +1088,25 @@
         dom.diagClockSub.textContent = isDaw ? "DAW HOST CLOCK" : "NATIVE AUDIO CLOCK";
       }
     }
+
+    // Preview pluck button strictly hidden in native JUCE mode
+    if (dom.calPreviewPluckBtn) {
+      dom.calPreviewPluckBtn.hidden = isNative;
+    }
+
+    renderCalibrationTunerReadouts();
+    renderCalibrationRailAndFooter();
+    if (state.audioIo.open) {
+      renderAudioIoPopover();
+    }
   }
 
   function renderTelemetry() {
+    if (!hasInput()) {
+      state.droppedSamples = null;
+      state.peakDb = state.peakHoldDb = state.rmsDb = -Infinity;
+      state.clipped = false;
+    }
     const now = performance.now();
     if (state.peakDb >= state.peakHoldDb || now - state.peakHoldUpdatedAt > 650) {
       state.peakHoldDb = state.peakDb;
@@ -685,7 +1117,6 @@
     const holdPct = dbToPercent(state.peakHoldDb);
     const rmsPct = dbToPercent(state.rmsDb);
 
-    // Topbar 20-Segment Gain-Staging Meter
     if (dom.meterSegNodes) {
       const litCount = Math.round((peakPct / 100) * METER_SEGMENT_COUNT);
       const holdIndex =
@@ -698,20 +1129,14 @@
       }
     }
 
-    if (dom.meterRmsFill) {
-      dom.meterRmsFill.style.width = rmsPct.toFixed(1) + "%";
-    }
-
-    if (dom.meterPeakText) {
-      dom.meterPeakText.textContent = formatDbfs(state.peakDb, true);
-    }
+    if (dom.meterRmsFill) dom.meterRmsFill.style.width = rmsPct.toFixed(1) + "%";
+    if (dom.meterPeakText) dom.meterPeakText.textContent = formatDbfs(state.peakDb, true);
 
     if (dom.topbarMeterBay) {
       dom.topbarMeterBay.title =
         "Peak: " + formatDbfs(state.peakDb, false) + " \u00B7 RMS: " + formatDbfs(state.rmsDb, false);
     }
 
-    // Colorblind-Safe Geometric Clip Latch (Zero Exclamation Marks)
     if (dom.clipLatchBtn) {
       dom.clipLatchBtn.classList.toggle("is-clipped", state.clipped);
       dom.clipLatchBtn.setAttribute(
@@ -722,7 +1147,6 @@
       );
     }
 
-    // Tap A Live Readouts & 32-Segment Ballistic Bus Bargraph
     const peakStr = formatDbfs(state.peakDb, false);
     const rmsStr = formatDbfs(state.rmsDb, false);
 
@@ -731,14 +1155,7 @@
       dom.tapAPeakVal.classList.toggle("is-clip", state.clipped);
       dom.tapAPeakVal.classList.toggle("is-di", !state.clipped);
     }
-
-    if (dom.tapARmsVal) {
-      dom.tapARmsVal.textContent = rmsStr;
-    }
-
-    if (dom.recordTapMirror) {
-      dom.recordTapMirror.textContent = "TAP A PEAK \u00B7 " + peakStr;
-    }
+    if (dom.tapARmsVal) dom.tapARmsVal.textContent = rmsStr;
 
     if (dom.tapASegNodes) {
       const litCount = Math.round((peakPct / 100) * TAP_A_SEGMENT_COUNT);
@@ -752,179 +1169,255 @@
       }
     }
 
-    if (dom.tapABallisticRms) {
-      dom.tapABallisticRms.style.width = rmsPct.toFixed(1) + "%";
-    }
+    if (dom.tapABallisticRms) dom.tapABallisticRms.style.width = rmsPct.toFixed(1) + "%";
 
-    // SPSC Ring Dropped-Sample Counter
-    const drops = Math.max(0, Math.floor(Number(state.droppedSamples) || 0));
-    const dropLabel = drops + (drops === 1 ? " DROP" : " DROPS");
-    if (dom.tapADropsVal) {
-      dom.tapADropsVal.textContent = dropLabel;
-      dom.tapADropsVal.classList.toggle("is-good", drops === 0);
-      dom.tapADropsVal.classList.toggle("is-clip", drops > 0);
-    }
-    if (dom.diagRingStatus) {
-      dom.diagRingStatus.textContent = "SPSC RING \u00B7 " + dropLabel;
-      dom.diagRingStatus.classList.toggle("is-good", drops === 0);
-      dom.diagRingStatus.classList.toggle("is-clip", drops > 0);
-    }
+    const isDeviceReady = hasInput();
+    const signalPresent = isDeviceReady && Number.isFinite(state.rmsDb) && state.rmsDb > -72;
+    dom.tapADropsVal.hidden = !isDeviceReady || state.droppedSamples === null;
+    dom.tapADropsVal.textContent = dom.tapADropsVal.hidden ? "" : "Dropped samples · " + state.droppedSamples;
+    dom.tapADropsVal.classList.toggle("is-clip", state.droppedSamples > 0);
+    dom.tapAJewel.classList.toggle("is-di-lit", signalPresent);
+    dom.tapALockLabel.textContent = !isDeviceReady ? "No input" : signalPresent ? "Dry DI active" : "Listening";
 
-    // Tap A Signal Presence & Capture State
-    const signalPresent = Number.isFinite(state.rmsDb) && state.rmsDb > -72.0;
-    const isDeviceReady = state.nativeConnected && (state.hostMode === "daw" || state.deviceOpen);
-    if (dom.tapAIntegrityVal) {
-      dom.tapAIntegrityVal.classList.toggle("is-streaming", isDeviceReady && signalPresent);
-      if (!isDeviceReady) {
-        dom.tapAIntegrityVal.textContent = "STANDBY";
-      } else if (signalPresent) {
-        dom.tapAIntegrityVal.textContent = "STREAMING";
-      } else {
-        dom.tapAIntegrityVal.textContent = "ARMED";
-      }
-    }
-
-    // Real-signal luminosity on orthographic split pipes (zero fake idle animation)
     const activeOpacity = (0.82 + (rmsPct / 100) * 0.18).toFixed(2);
-    if (dom.busPipeDi) {
-      dom.busPipeDi.style.opacity = activeOpacity;
-    }
+    if (dom.busPipeDi) dom.busPipeDi.style.opacity = activeOpacity;
     if (dom.busPipeMonitor) {
       const monitorLit = state.hostMode === "daw" ? state.nativeConnected : state.monitorEnabled;
       dom.busPipeMonitor.style.opacity = monitorLit ? activeOpacity : "0.75";
     }
   }
 
-  function getActivePreset() {
-    return TUNING_PRESETS.find((p) => p.id === state.activePresetId) || TUNING_PRESETS[0];
+  /* ------------------------------------------------------------------------
+     RENDER: AUDIO INTERFACE I/O POPOVER (TOP BAR RIGHT)
+     ------------------------------------------------------------------------ */
+  function populateSelectOptions(select, items, current, indexed = false) {
+    const key = JSON.stringify(items);
+    if (select.dataset.options !== key) {
+      select.dataset.options = key;
+      select.replaceChildren(...items.map((label, i) => new Option(label, indexed ? String(i) : label)));
+      if (!items.length) select.add(new Option("Unavailable", ""));
+    }
+    select.value = items.length ? String(current) : "";
   }
 
-  function renderTuningPresetWorkspace() {
-    const activePreset = getActivePreset();
-    const notesLowToHigh = activePreset.midis.map(midiToNoteName);
-    const notesSummary = notesLowToHigh.join(" ");
-
-    // 1. Render 8-preset matrix
-    if (dom.tuningPresetMatrix) {
-      dom.tuningPresetMatrix.innerHTML = "";
-      TUNING_PRESETS.forEach((preset) => {
-        const selected = preset.id === activePreset.id;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "preset-btn" + (selected ? " is-selected" : "");
-        btn.setAttribute("role", "radio");
-        btn.setAttribute("aria-checked", selected ? "true" : "false");
-        btn.dataset.presetId = preset.id;
-
-        const top = document.createElement("div");
-        top.className = "preset-top";
-
-        const nameEl = document.createElement("span");
-        nameEl.className = "preset-name";
-        nameEl.textContent = preset.name;
-
-        const countEl = document.createElement("span");
-        countEl.className = "preset-strings-tag mono";
-        countEl.textContent = preset.strings + "-STR";
-
-        top.appendChild(nameEl);
-        top.appendChild(countEl);
-
-        const notesEl = document.createElement("span");
-        notesEl.className = "preset-notes mono";
-        notesEl.textContent = preset.midis.map(midiToNoteName).join(" ");
-
-        btn.appendChild(top);
-        btn.appendChild(notesEl);
-
-        btn.addEventListener("click", () => {
-          state.activePresetId = preset.id;
-          renderTuningPresetWorkspace();
-          announce("Tuning preset selected: " + preset.name);
+  function renderAudioChoices(group, values, field, disabled) {
+    const io = state.audioIo;
+    const key = values.join(",");
+    if (group.dataset.options !== key) {
+      group.dataset.options = key;
+      group.replaceChildren(...values.map((value) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "io-seg-btn";
+        button.setAttribute("role", "radio");
+        button.value = value;
+        button.textContent = field === "selectedSampleRate" ? String(value / 1000) : String(value);
+        button.addEventListener("click", () => {
+          io[field] = value;
+          renderAudioIoPopover();
         });
+        return button;
+      }));
+    }
+    for (const button of group.children) {
+      const checked = Number(button.value) === io[field];
+      button.classList.toggle("is-active", checked);
+      button.setAttribute("aria-checked", String(checked));
+      button.tabIndex = checked ? 0 : -1;
+      button.disabled = disabled;
+    }
+  }
 
-        dom.tuningPresetMatrix.appendChild(btn);
-      });
+  function renderAudioIoPopover() {
+    const io = state.audioIo;
+    const isDaw = state.hostMode === "daw";
+    dom.audioIoPopover.hidden = !io.open;
+    dom.ioPopoverTrigger.setAttribute("aria-expanded", String(io.open));
+    if (!io.open) return;
+    const busy = io.loading || io.applying;
+    const capturing = state.calibration.isRunning;
+    const errMsg = io.error || (!isDaw && state.nativeConnected && !state.deviceOpen ? state.audioError : "");
+    dom.ioErrorBanner.hidden = !errMsg;
+    if (dom.ioErrorText.textContent !== errMsg) dom.ioErrorText.textContent = errMsg;
+    dom.ioStandaloneForm.hidden = isDaw;
+    dom.ioDawReadonlyPanel.hidden = !isDaw;
+    if (isDaw) {
+      dom.ioDawHostVal.textContent = [state.deviceName, state.deviceType].filter(Boolean).join(" · ") || "DAW Insert";
+      dom.ioDawRateVal.textContent = state.deviceOpen ? formatSampleRateKhz(state.sampleRate) : "—";
+      dom.ioDawBlockVal.textContent = state.deviceOpen ? Math.round(state.bufferSize) + " smp" : "—";
+      dom.ioDawChannelField.hidden = !io.inputChannels.length;
+      populateSelectOptions(dom.ioDawChannelSelect, io.inputChannels, io.selectedInputChannel, true);
+      dom.ioDawApplyBtn.disabled = dom.ioDawChannelSelect.disabled = busy || capturing || io.inputChannels.length < 2;
+      return;
     }
 
-    // 2. Render Per-String Acoustic Target Table (String N lowest -> String 1 highest)
-    if (dom.calActiveStringsBadge) {
-      dom.calActiveStringsBadge.textContent = activePreset.strings + "-STRING";
+    const changingDevice = io.selectedDriver !== io.currentDriver ||
+      io.selectedInputDevice !== io.currentInput || io.selectedOutputDevice !== io.currentOutput;
+    const unavailable = !state.nativeConnected;
+    const locked = busy || unavailable || capturing;
+    populateSelectOptions(dom.ioDriverSelect, io.deviceTypes, io.selectedDriver);
+    populateSelectOptions(dom.ioInputDeviceSelect, io.inputDevices, io.selectedInputDevice);
+    populateSelectOptions(dom.ioOutputDeviceSelect, io.outputDevices, io.selectedOutputDevice);
+    populateSelectOptions(dom.ioInputChannelSelect, changingDevice ? [] : io.inputChannels, io.selectedInputChannel, true);
+    dom.ioDriverSelect.disabled = locked || !io.deviceTypes.length;
+    dom.ioInputDeviceSelect.disabled = locked || !io.inputDevices.length;
+    dom.ioOutputDeviceSelect.disabled = locked || !io.outputDevices.length;
+    dom.ioInputChannelSelect.disabled = locked || changingDevice || !io.inputChannels.length;
+    renderAudioChoices(dom.ioSampleRateGroup, changingDevice ? [] : io.availableSampleRates, "selectedSampleRate", locked);
+    renderAudioChoices(dom.ioBufferSizeGroup, changingDevice ? [] : io.availableBufferSizes, "selectedBufferSize", locked);
+    const duration = bufferDurationMs(io.selectedSampleRate, io.selectedBufferSize);
+    dom.ioBufferLatencyMeta.textContent = duration && !changingDevice ? duration.toFixed(2) + " ms per buffer" : "samples";
+    dom.ioApplyBtn.disabled = locked || !io.selectedDriver || !io.selectedInputDevice;
+    dom.ioApplyBtn.textContent = io.applying ? "Applying…" : changingDevice ? "Apply Device" : "Apply Audio I/O";
+    dom.ioRefreshBtn.disabled = unavailable || busy;
+    dom.ioHint.textContent = unavailable ? "Device settings are available in the desktop app." :
+      capturing ? "Stop calibration before changing audio settings." :
+      io.loading ? "Reading audio devices…" :
+      changingDevice ? "Apply the device to see its channels, sample rates and buffer sizes." :
+      !io.selectedInputDevice ? "Connect an audio input, then refresh." : "";
+  }
+
+  function applyAudioDevicesResponse(res) {
+    const io = state.audioIo;
+    const select = (options, value) => options.includes(value) ? value : options[0];
+    const numbers = (list, current) => Array.from(new Set([...(list || []), current]))
+      .filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+    if (res.mode) state.hostMode = parseHostMode(res) || state.hostMode;
+    io.deviceTypes = res.deviceTypes || [];
+    io.inputDevices = res.inputDevices || [];
+    io.outputDevices = res.outputDevices || [];
+    io.inputChannels = (res.inputChannels || []).map((name, i) => name || "Channel " + (i + 1));
+    io.currentDriver = res.currentDeviceType || "";
+    io.currentInput = res.currentInputDevice || "";
+    io.currentOutput = res.currentOutputDevice || "";
+    io.selectedDriver = select(io.deviceTypes, res.queriedDeviceType || io.currentDriver) || "";
+    io.selectedInputDevice = select(io.inputDevices, io.currentInput) || "";
+    io.selectedOutputDevice = select(io.outputDevices, io.currentOutput) || "";
+    io.selectedInputChannel = clamp(res.currentInputChannel || 0, 0, Math.max(0, io.inputChannels.length - 1));
+    io.availableSampleRates = numbers(res.sampleRates, res.currentSampleRate);
+    io.availableBufferSizes = numbers(res.bufferSizes, res.currentBufferSize);
+    io.selectedSampleRate = select(io.availableSampleRates, res.currentSampleRate) || 0;
+    io.selectedBufferSize = select(io.availableBufferSizes, res.currentBufferSize) || 0;
+    io.error = res.error || "";
+  }
+
+  async function refreshAudioDevicesFromHost(driver) {
+    if (!bridge.isAvailable()) return;
+    const io = state.audioIo;
+    const request = ++io.request;
+    io.loading = true;
+    renderAudioIoPopover();
+    try {
+      const result = await bridge.getAudioDevices(driver);
+      if (request === io.request) applyAudioDevicesResponse(result);
+    } catch (error) {
+      if (request === io.request) io.error = error.message || "Could not read audio devices.";
+    } finally {
+      if (request === io.request) {
+        io.loading = false;
+        renderAudioIoPopover();
+      }
     }
-    if (dom.calPresetHeading) {
-      dom.calPresetHeading.textContent = activePreset.name;
+  }
+
+  function setAudioPopoverOpen(open) {
+    const io = state.audioIo;
+    if (io.open === open) return;
+    io.open = open;
+    io.error = "";
+    renderAudioIoPopover();
+    if (open) {
+      if (!io.applying) refreshAudioDevicesFromHost();
+      dom.ioPopoverCloseBtn.focus();
+    } else {
+      io.request++;
+      io.loading = false;
+      if (dom.audioIoPopover.contains(document.activeElement)) dom.ioPopoverTrigger.focus();
     }
-    if (dom.calPresetNotesBadge) {
-      dom.calPresetNotesBadge.textContent = notesSummary;
+  }
+
+  async function submitAudioConfig() {
+    const io = state.audioIo;
+    if (io.loading || io.applying || !state.nativeConnected || state.calibration.isRunning) return;
+    const isDaw = state.hostMode === "daw";
+    const changingDevice = !isDaw && (io.selectedDriver !== io.currentDriver ||
+      io.selectedInputDevice !== io.currentInput || io.selectedOutputDevice !== io.currentOutput);
+    const cfg = { inputChannelIndex: changingDevice ? 0 : io.selectedInputChannel };
+    if (!isDaw) Object.assign(cfg, {
+      deviceType: io.selectedDriver,
+      inputDevice: io.selectedInputDevice,
+      outputDevice: io.selectedOutputDevice,
+      sampleRate: changingDevice ? 0 : io.selectedSampleRate,
+      bufferSize: changingDevice ? 0 : io.selectedBufferSize
+    });
+    io.applying = true;
+    io.error = "";
+    renderAudioIoPopover();
+    renderCalibrationTunerReadouts();
+    try {
+      const res = await bridge.setAudioConfig(cfg);
+      if (res?.state) applyNativeState(res.state);
+      if (!res?.ok) throw new Error(res?.error || "Could not apply the audio settings.");
+      if (changingDevice && io.open) {
+        await refreshAudioDevicesFromHost();
+      } else if (io.open) {
+        setAudioPopoverOpen(false);
+        dom.ioPopoverTrigger.focus();
+      }
+      announce("Audio settings applied.");
+    } catch (error) {
+      io.error = error.message;
+    } finally {
+      io.applying = false;
+      renderAudioIoPopover();
+      renderCalibrationTunerReadouts();
+      if (io.open && changingDevice && !io.error) dom.ioInputChannelSelect.focus();
     }
+  }
 
-    if (dom.calStringTableBody) {
-      dom.calStringTableBody.innerHTML = "";
-      const gauges = activePreset.strings === 7 ? GAUGES_7 : GAUGES_6;
-
-      activePreset.midis.forEach((midi, idx) => {
-        const stringNumber = activePreset.strings - idx;
-        const row = document.createElement("div");
-        row.className = "string-table-row";
-
-        const cStr = document.createElement("span");
-        cStr.className = "str-index mono";
-        cStr.textContent = String(stringNumber);
-
-        const cNote = document.createElement("span");
-        cNote.className = "str-note mono";
-        cNote.textContent = midiToNoteName(midi);
-
-        const cHz = document.createElement("span");
-        cHz.className = "str-hz mono";
-        cHz.textContent = midiToHz(midi).toFixed(2) + " Hz";
-
-        const cGauge = document.createElement("span");
-        cGauge.className = "str-gauge mono";
-        cGauge.textContent = gauges[idx] || ".010";
-
-        const cB = document.createElement("span");
-        cB.className = "str-pending mono";
-        cB.textContent = "\u2014";
-
-        const cStatus = document.createElement("span");
-        cStatus.className = "str-state-tag mono";
-        cStatus.textContent = "AWAITING PLUCK";
-
-        row.appendChild(cStr);
-        row.appendChild(cNote);
-        row.appendChild(cHz);
-        row.appendChild(cGauge);
-        row.appendChild(cB);
-        row.appendChild(cStatus);
-        dom.calStringTableBody.appendChild(row);
-      });
+  /* ------------------------------------------------------------------------
+     RENDER: WORKSPACE 01 — LIVE CALIBRATION STUDIO & SHARED TUNING SYNC
+     ------------------------------------------------------------------------ */
+  function getLowToHighStringNumbers() {
+    const nums = [];
+    for (let s = state.calibration.stringCount; s >= 1; s--) {
+      nums.push(s);
     }
+    return nums;
+  }
 
-    // 3. Sync Workspace 02 Console Status Rail Active Profile
-    const profileShort = activePreset.strings + "-STR \u00B7 " + activePreset.name.toUpperCase();
-    if (dom.diagActiveProfile) {
-      dom.diagActiveProfile.textContent = profileShort;
-    }
-    if (dom.diagProfileNotes) {
-      dom.diagProfileNotes.textContent = notesSummary;
-    }
+  function buildTuningSummaryStrings() {
+    const cal = state.calibration;
+    const preset = getPresetById(cal.presetId);
+    const notesLowToHigh = getLowToHighStringNumbers().map((s) => midiToNoteName(cal.midis[s - 1]));
+    const label = cal.isCustom ? "CUSTOM" : preset.name.toUpperCase();
+    return {
+      shortTitle: cal.stringCount + "-STR \u00B7 " + label,
+      notesText: notesLowToHigh.join(" ")
+    };
+  }
 
-    // 4. Sync Workspace 04 Tablature Staff (String 1 highest at top -> String N lowest at bottom)
-    if (dom.tabTuningChip) {
-      dom.tabTuningChip.textContent = profileShort;
-    }
+  function syncSharedTuningDisplays() {
+    const cal = state.calibration;
+    const summary = buildTuningSummaryStrings();
+
+    // Workspace 02 Console Status Rail
+    if (dom.diagActiveProfile) dom.diagActiveProfile.textContent = summary.shortTitle;
+    if (dom.diagProfileNotes) dom.diagProfileNotes.textContent = summary.notesText;
+
+    // Workspace 04 Tablature Staff (String 1 highest at top -> String N lowest at bottom)
+    if (dom.tabTuningChip) dom.tabTuningChip.textContent = summary.shortTitle;
     if (dom.tabStaffGrid) {
+      dom.tabStaffGrid.setAttribute("aria-label", "Tab tuning, low to high. " + summary.notesText);
       dom.tabStaffGrid.innerHTML = "";
-      const highToLowMidis = activePreset.midis.slice().reverse();
-
-      highToLowMidis.forEach((midi, idx) => {
+      for (let i = 0; i < cal.stringCount; i++) {
+        const midi = cal.midis[i];
         const line = document.createElement("div");
         line.className = "tab-string-line";
 
         const name = document.createElement("span");
         name.className = "tab-string-name mono";
-        name.textContent = midiToStaffLabel(midi, idx === 0);
+        name.textContent = midiToStaffLabel(midi, i === 0);
 
         const rule = document.createElement("div");
         rule.className = "tab-string-rule";
@@ -932,7 +1425,7 @@
         line.appendChild(name);
         line.appendChild(rule);
         dom.tabStaffGrid.appendChild(line);
-      });
+      }
 
       const barlines = document.createElement("div");
       barlines.className = "tab-barlines";
@@ -946,8 +1439,1401 @@
     }
   }
 
+  function renderCalibrationConfigStrip() {
+    const cal = state.calibration;
+
+    const locked = cal.isRunning || cal.busy;
+    // 6-STR / 7-STR segmented toggle
+    dom.calStringCountBtns.forEach((btn) => {
+      const count = Number(btn.getAttribute("data-string-count"));
+      const active = count === cal.stringCount;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = locked;
+    });
+    for (const field of [dom.calPresetSelect, dom.calScaleSelect, dom.calPickupSelect,
+      dom.calResetTuningBtn, dom.calFret12Toggle, dom.calA4Input]) field.disabled = locked;
+    dom.calA4Control.tabIndex = locked ? -1 : 0;
+    dom.calA4Control.setAttribute("aria-disabled", String(locked));
+
+    // Preset selector
+    if (dom.calPresetSelect) {
+      const customOpt = dom.calPresetSelect.querySelector('option[value="custom"]');
+      if (customOpt) {
+        customOpt.hidden = !cal.isCustom;
+      }
+      dom.calPresetSelect.value = cal.isCustom ? "custom" : cal.presetId;
+    }
+
+    // A4 reference pitch readout
+    if (dom.calA4Control && dom.calA4Readout) {
+      const a4Str = cal.referenceA4Hz.toFixed(1) + " Hz";
+      dom.calA4Readout.textContent = a4Str;
+      dom.calA4Control.classList.toggle("is-custom", Math.abs(cal.referenceA4Hz - A4_DEFAULT_HZ) >= 0.05);
+      dom.calA4Control.setAttribute("aria-valuenow", cal.referenceA4Hz.toFixed(1));
+      dom.calA4Control.setAttribute("aria-valuetext", a4Str);
+    }
+
+    // Scale Length & Pickup selectors
+    if (dom.calScaleSelect) {
+      const targetVal = String(cal.scaleLengthMm);
+      const matchOpt = Array.from(dom.calScaleSelect.options).find(
+        (o) => Math.abs(Number(o.value) - cal.scaleLengthMm) < 0.001
+      );
+      if (matchOpt) {
+        dom.calScaleSelect.value = matchOpt.value;
+      } else {
+        dom.calScaleSelect.add(new Option(targetVal + " mm", targetVal));
+        dom.calScaleSelect.value = targetVal;
+      }
+    }
+
+    if (dom.calPickupSelect) {
+      const hasPickup = Array.from(dom.calPickupSelect.options).some((o) => o.value === cal.pickupLabel);
+      if (!hasPickup && cal.pickupLabel) {
+        const opt = document.createElement("option");
+        opt.value = cal.pickupLabel;
+        opt.textContent = cal.pickupLabel;
+        dom.calPickupSelect.appendChild(opt);
+      }
+      dom.calPickupSelect.value = cal.pickupLabel;
+    }
+
+    if (dom.calFret12Toggle) {
+      dom.calFret12Toggle.setAttribute("aria-checked", cal.enableFret12Pass ? "true" : "false");
+    }
+
+    // Keep controls mounted while live readings arrive and while a player edits a target.
+    if (dom.calStringNoteChips.childElementCount !== cal.stringCount) {
+      dom.calStringNoteChips.replaceChildren(...getLowToHighStringNumbers().map(buildTargetChip));
+    }
+    const preset = getPresetById(cal.presetId);
+    const { low, high } = noteRange(cal.referenceA4Hz);
+    for (const chip of dom.calStringNoteChips.children) {
+      const n = Number(chip.dataset.string);
+      const data = cal.strings[n];
+      const note = chip.querySelector("select");
+      const hz = chip.querySelector("input");
+      chip.classList.toggle("is-custom", data.midiNote !== preset.midis[n - 1] || n in cal.manualHz);
+      chip.classList.toggle("is-active-target", n === cal.activeString && cal.phase !== "noise_floor");
+      // At the edge of the tracker range an exact target can round to a
+      // note whose equal-tempered frequency is outside that range.
+      const first = Math.min(low, data.midiNote);
+      const last = Math.max(high, data.midiNote);
+      const range = [low, high, first, last].join(",");
+      if (note.dataset.range !== range) {
+        const options = [];
+        for (let m = first; m <= last; m++) {
+          if ((m < low || m > high) && m !== data.midiNote) continue;
+          const option = new Option(midiToNoteName(m), String(m));
+          option.disabled = m < low || m > high;
+          options.push(option);
+        }
+        note.replaceChildren(...options);
+        note.dataset.range = range;
+      }
+      note.value = String(data.midiNote);
+      note.disabled = hz.disabled = locked;
+      if (document.activeElement !== hz) hz.value = formatTarget(data);
+    }
+
+    if (dom.calCustomBadge) dom.calCustomBadge.hidden = !cal.isCustom;
+    if (dom.calResetTuningBtn) dom.calResetTuningBtn.hidden = !cal.isCustom;
+
+    syncSharedTuningDisplays();
+  }
+
+  function formatTarget(data) {
+    return data.stringNumber in state.calibration.manualHz ? String(data.targetHz) : data.targetHz.toFixed(2);
+  }
+
+  function buildTargetChip(n) {
+    const chip = document.createElement("div");
+    chip.className = "cal-string-chip mono";
+    chip.dataset.string = n;
+    const label = document.createElement("span");
+    label.className = "cal-chip-num";
+    label.textContent = n;
+    const note = document.createElement("select");
+    note.className = "cal-chip-select mono";
+    note.setAttribute("aria-label", "String " + n + " target note");
+    note.addEventListener("change", () => setStringTarget(n, Number(note.value)));
+
+    const hz = document.createElement("input");
+    hz.className = "cal-chip-hz mono";
+    hz.inputMode = "decimal";
+    hz.setAttribute("aria-label", "String " + n + " target in Hz");
+    hz.title = "Exact frequency in Hz. Clear to follow the selected note and A4.";
+    hz.addEventListener("focus", () => hz.select());
+    hz.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        hz.value = formatTarget(state.calibration.strings[n]);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        hz.blur();
+      }
+    });
+    hz.addEventListener("change", () => {
+      const cal = state.calibration;
+      const value = hz.value.trim().replace(",", ".");
+      const target = value ? Number(value) : midiToHz(cal.midis[n - 1], cal.referenceA4Hz);
+      if (!Number.isFinite(target) || target < MIN_STRING_HZ || target > MAX_STRING_HZ) {
+        hz.value = formatTarget(cal.strings[n]);
+        cal.commandError = "Choose a note or enter a frequency from 20 to 1400 Hz.";
+        renderCalibrationTunerReadouts();
+        return;
+      }
+      const midi = Math.round(69 + 12 * Math.log2(target / cal.referenceA4Hz));
+      setStringTarget(n, midi, value ? target : undefined);
+      hz.value = formatTarget(cal.strings[n]);
+    });
+    const dot = document.createElement("span");
+    dot.className = "cal-chip-custom-dot";
+    dot.setAttribute("aria-hidden", "true");
+    chip.append(label, note, hz, dot);
+    return chip;
+  }
+
+  function getActiveTargetStringData() {
+    const cal = state.calibration;
+    const strNum = cal.isRunning ? cal.activeString : cal.inspectedString || cal.activeString;
+    return cal.strings[strNum] || cal.strings[cal.stringCount] || Object.values(cal.strings)[0];
+  }
+
+  function renderCalibrationTunerReadouts() {
+    const cal = state.calibration;
+    const target = getActiveTargetStringData();
+    if (!target) return;
+
+    const isFret12 = cal.phase === "fret12";
+    const noteName = midiToNoteName(target.midiNote + (isFret12 ? 12 : 0));
+    const expectedHz = isFret12 ? target.targetHz * 2.0 : target.targetHz;
+
+    if (dom.calStageEyebrow) {
+      dom.calStageEyebrow.classList.remove("is-active", "is-good");
+      if (!state.nativeConnected) {
+        dom.calStageEyebrow.textContent = "PREVIEW · " + (isFret12 ? "FRET 12" : "OPEN STRING");
+      } else if (cal.phase === "noise_floor") {
+        dom.calStageEyebrow.textContent = "MEASURING NOISE FLOOR";
+        dom.calStageEyebrow.classList.add("is-active");
+      } else if (cal.phase === "fret12") {
+        dom.calStageEyebrow.textContent = "STEP 2/2 \u00B7 FRETTED NOTES";
+        dom.calStageEyebrow.classList.add("is-active");
+      } else if (cal.phase === "open_string") {
+        dom.calStageEyebrow.textContent = cal.enableFret12Pass
+          ? "STEP 1/2 \u00B7 OPEN STRING CAPTURE"
+          : "OPEN STRING CAPTURE";
+        dom.calStageEyebrow.classList.add("is-active");
+      } else if (state.calibrated) {
+        dom.calStageEyebrow.textContent = "CALIBRATION COMPLETE";
+        dom.calStageEyebrow.classList.add("is-good");
+      } else {
+        dom.calStageEyebrow.textContent = "GUIDED PLUCK TUNER \u00B7 OPEN";
+      }
+    }
+
+    if (dom.calTargetTitle) {
+      if (cal.phase === "noise_floor") {
+        dom.calTargetTitle.textContent = "Ambient Noise Floor";
+      } else if (isFret12) {
+        dom.calTargetTitle.textContent = "String " + target.stringNumber + " \u00B7 " + noteName + " (12th Fret)";
+      } else {
+        dom.calTargetTitle.textContent = "String " + target.stringNumber + " \u00B7 " + noteName;
+      }
+    }
+
+    if (dom.calTargetHz) {
+      dom.calTargetHz.textContent = cal.phase === "noise_floor"
+        ? "HANDS OFF"
+        : expectedHz.toFixed(2) + " Hz";
+    }
+
+    const hasReading = cal.pitchValid && Number.isFinite(cal.detectedHz) && cal.phase !== "noise_floor";
+    const showMeasured = state.nativeConnected && !isFret12 && target.calibrated;
+    dom.calMeasuredHz.hidden = !hasReading && !showMeasured;
+    dom.calMeasuredHz.previousElementSibling.hidden = dom.calMeasuredHz.hidden;
+    dom.calMeasuredHz.classList.toggle("is-live", hasReading);
+    dom.calMeasuredHz.textContent = hasReading ?
+      (state.nativeConnected ? "LIVE " : "Example · ") + cal.detectedHz.toFixed(2) + " Hz" :
+      showMeasured ? "Measured " + target.f0Hz.toFixed(2) + " Hz" : "";
+
+    // Cents Hero + Colorblind-Safe Tuning Direction Triad
+    const hasPitch = cal.pitchValid && cal.phase !== "noise_floor";
+    const cents = hasPitch ? cal.centsOffset : 0;
+    const absCents = Math.abs(cents);
+    const zone = !hasPitch
+      ? "idle"
+      : absCents <= 2.0
+        ? "good"
+        : absCents <= 15.0
+          ? "warn"
+          : "clip";
+
+    if (dom.calCentsHero) {
+      dom.calCentsHero.classList.remove("is-good", "is-warn", "is-clip");
+      if (hasPitch) {
+        dom.calCentsHero.textContent = formatCents(cents);
+        dom.calCentsHero.setAttribute("aria-label", absCents.toFixed(1) + " cents " +
+          (zone === "good" ? "in tune" : cents < 0 ? "flat" : "sharp"));
+        dom.calCentsHero.classList.add("is-" + zone);
+      } else {
+        dom.calCentsHero.textContent = "\u2014";
+        dom.calCentsHero.setAttribute("aria-label", "No pitch");
+      }
+    }
+
+    if (dom.calDirFlat && dom.calDirLock && dom.calDirSharp) {
+      dom.calDirFlat.classList.remove("is-warn-lit", "is-clip-lit");
+      dom.calDirLock.classList.remove("is-good-lit");
+      dom.calDirSharp.classList.remove("is-warn-lit", "is-clip-lit");
+
+      if (hasPitch) {
+        if (zone === "good") {
+          dom.calDirLock.classList.add("is-good-lit");
+        } else if (cents < 0) {
+          dom.calDirFlat.classList.add(zone === "clip" ? "is-clip-lit" : "is-warn-lit");
+        } else {
+          dom.calDirSharp.classList.add(zone === "clip" ? "is-clip-lit" : "is-warn-lit");
+        }
+      }
+    }
+
+    // Guided Action Strip & Progress Bar
+    if (dom.calCaptureProgress) {
+      const pct = clamp((Number(cal.captureProgress) || 0) * 100, 0, 100);
+      dom.calCaptureProgress.style.width = pct.toFixed(1) + "%";
+      dom.calCaptureProgress.classList.toggle("is-good", zone === "good" || cal.phase === "complete");
+    }
+
+    const measuringNoise = cal.phase === "noise_floor";
+    const capturing = cal.isRunning && !measuringNoise;
+    const offline = state.nativeConnected && !hasInput();
+    const take = Math.min(cal.takesCaptured + 1, cal.takesRequired);
+    let prompt;
+    if (!state.nativeConnected) {
+      prompt = capturing ? "Use Simulate pluck for string " + target.stringNumber + " (" + noteName + "), " +
+        take + " of " + cal.takesRequired + (isFret12 ? " at fret 12." : " open.") :
+        state.calibrated ? "Example complete." : "Preview only. Start calibration to try a sequence without audio.";
+    } else if (offline) {
+      prompt = state.hostMode === "daw" ? "Enable audio on this track to calibrate." : "Choose an input in Audio I/O to calibrate.";
+    } else if (measuringNoise) {
+      prompt = "Mute the strings and keep still while the noise floor is measured.";
+    } else if (capturing) {
+      const instruction = isFret12 ? "Fret string " + target.stringNumber + " at the 12th fret and pluck" :
+        "Pluck string " + target.stringNumber + " (" + noteName + ") open";
+      prompt = instruction + " · " + take + " of " + cal.takesRequired + ". Let it ring, then mute.";
+    } else if (state.calibrated) {
+      prompt = cal.activeProfileId ? "Profile loaded. Select a string to measure it again." :
+        "All strings measured. Save the profile or select a string to measure again.";
+    } else if (cal.phase === "complete") {
+      prompt = "Select an unmeasured string to finish calibration.";
+    } else {
+      prompt = cal.draft ? "Draft setup. Starting a capture replaces the current measurements. Saved profiles stay on disk." :
+        "Check the tuning, then mute the strings before starting.";
+    }
+    if (dom.calPromptText.textContent !== prompt) dom.calPromptText.textContent = prompt;
+
+    const issue = cal.commandError || cal.rejectionReason;
+    dom.calRejectionLine.hidden = !issue;
+    dom.calRejectionLine.classList.toggle("is-clip", cal.rejectionIsClip || Boolean(cal.commandError));
+    if (dom.calRejectionText.textContent !== issue) dom.calRejectionText.textContent = issue;
+
+    dom.calDiscardBtn.hidden = !state.nativeConnected || !cal.draft || cal.isRunning;
+    dom.calDiscardBtn.disabled = cal.busy;
+    dom.calStartBtn.hidden = cal.isRunning;
+    dom.calStartBtn.textContent = state.calibrated ? "Recalibrate All" : "Start Calibration";
+    dom.calStartBtn.disabled = cal.busy || offline || state.audioIo.applying;
+    dom.calSkipNoiseBtn.hidden = !measuringNoise;
+    dom.calRetryStringBtn.hidden = !capturing;
+    dom.calCancelBtn.hidden = !cal.isRunning;
+    dom.calSkipNoiseBtn.disabled = dom.calRetryStringBtn.disabled = dom.calCancelBtn.disabled = cal.busy;
+    dom.calPreviewPluckBtn.hidden = state.nativeConnected;
+    dom.calPreviewPluckBtn.disabled = measuringNoise || previewSim.pluckActive;
+  }
+
+  function renderCalibrationRailAndFooter() {
+    const cal = state.calibration;
+    const list = dom.calStringRailList;
+    if (list.childElementCount !== cal.stringCount) {
+      list.replaceChildren(...getLowToHighStringNumbers().map((n) => {
+        const row = dom.calRailRow.content.firstElementChild.cloneNode(true);
+        row.dataset.string = n;
+        row.querySelector(".cal-rail-num").textContent = n + " ·";
+        row.addEventListener("click", () => selectCalibrationStringFromUi(n));
+        return row;
+      }));
+    }
+
+    let locked = 0;
+    for (const row of list.children) {
+      const n = Number(row.dataset.string);
+      const data = cal.strings[n];
+      const active = cal.isRunning && cal.phase !== "noise_floor" && cal.activeString === n;
+      const fretted = cal.phase === "fret12";
+      const name = midiToNoteName(data.midiNote);
+      if (data.calibrated) locked++;
+      row.classList.toggle("is-active", active);
+      row.classList.toggle("is-locked", data.calibrated && !active);
+      row.classList.toggle("is-selected", cal.inspectedString === n);
+      row.disabled = cal.busy || cal.phase === "noise_floor" || (state.nativeConnected && !hasInput());
+      row.title = (state.nativeConnected ? "Measure string " : "Simulate string ") + n + " (" + name + ")" + (fretted ? " at fret 12" : " open");
+      row.querySelector(".cal-rail-note").textContent = name;
+      row.querySelector(".cal-rail-glyph").textContent = active ? "◉" : data.calibrated ? "●" : "○";
+      row.querySelector(".cal-rail-hz").textContent = active ? (fretted ? "Fret 12" : "Open") :
+        (data.calibrated ? data.f0Hz : data.targetHz).toFixed(2) + " Hz";
+      row.querySelector(".cal-rail-b").textContent = active ?
+        "Take " + Math.min(cal.takesCaptured + 1, cal.takesRequired) + " of " + cal.takesRequired :
+        "B " + formatScientificB(data.fletcherB);
+      const status = active ? (state.nativeConnected ? "Pluck" : "Simulate") :
+        data.calibrated ? (state.nativeConnected ? "Locked" : "Example") : "Ready";
+      row.querySelector(".cal-rail-badge").textContent = status;
+      if (active && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
+        list.scrollTop = row.offsetTop;
+      }
+    }
+    dom.calLockCountBadge.textContent = cal.phase === "fret12" ? "FRET 12" : locked + " / " + cal.stringCount + (state.nativeConnected ? " LOCKED" : " EXAMPLE");
+    dom.calLockCountBadge.classList.toggle("is-good", state.calibrated);
+    dom.calNoiseFloorVal.textContent = Number.isFinite(cal.noiseFloorDb) ? cal.noiseFloorDb.toFixed(1) + " dBFS" : "— dBFS";
+    dom.calMainsHumVal.textContent = cal.mainsHumHz > 0 ? Math.round(cal.mainsHumHz) + " Hz" : "—";
+    if (document.activeElement !== dom.calInstrumentNameInput) dom.calInstrumentNameInput.value = cal.instrumentName;
+    dom.calSavedProfileSelect.disabled = cal.busy || cal.isRunning || !cal.savedProfiles.length;
+    dom.calSaveProfileBtn.disabled = cal.busy || !state.calibrated || !cal.instrumentName.trim();
+    dom.calInstrumentNameInput.disabled = cal.busy;
+    const updating = canReplaceProfile(cal);
+    dom.calSaveProfileBtn.textContent = state.nativeConnected
+      ? (updating ? "Update Guitar Profile" : "Save Guitar Profile")
+      : (updating ? "Replace example" : "Save example");
+    renderSavedProfilesDropdown();
+  }
+
+  function canReplaceProfile(cal) {
+    return cal.savedProfiles.some((p) => p.id === cal.activeProfileId && p.name === cal.instrumentName.trim());
+  }
+
+  function profileLabel(profile) {
+    let tuning = TUNING_PRESETS.find((p) => p.id === profile.presetId)?.name;
+    // Native summaries carry the base preset ID even for modified tunings.
+    if (tuning && !profile.midis) tuning = "Base " + tuning;
+    if (profile.isCustom && Array.isArray(profile.midis)) {
+      const { midis, manualHz } = profile;
+      tuning = midis.map((m, i) => manualHz?.[i + 1] ? manualHz[i + 1] + " Hz" : NOTE_NAMES[m % 12])
+        .reverse().join(" ");
+    }
+    return [profile.name, profile.pickupLabel, tuning || (profile.stringCount && profile.stringCount + "-Str")]
+      .filter(Boolean).join(" · ");
+  }
+
+  function renderSavedProfilesDropdown() {
+    const cal = state.calibration;
+    const labels = cal.savedProfiles.map((p) => [p.id, profileLabel(p)]);
+    const signature = JSON.stringify([state.nativeConnected, labels]);
+    if (dom.calSavedProfileSelect.dataset.profiles === signature) {
+      dom.calSavedProfileSelect.value = cal.savedProfiles.some((p) => p.id === cal.activeProfileId) ? cal.activeProfileId : "";
+      return;
+    }
+    const select = dom.calSavedProfileSelect;
+    select.dataset.profiles = signature;
+    select.labels[0].textContent = state.nativeConnected ? "Saved profile" : "Saved example";
+    const choose = state.nativeConnected ? "Select saved profile" : "Select saved example";
+    const placeholder = new Option(labels.length ? choose : "Unsaved session", "");
+    placeholder.disabled = true;
+    select.replaceChildren(placeholder, ...labels.map(([id, name]) => new Option(name, id)));
+    select.value = labels.some(([id]) => id === cal.activeProfileId) ? cal.activeProfileId : "";
+  }
+
+  function getTraceString() {
+    const cal = state.calibration;
+    return cal.strings[cal.traceString] || getActiveTargetStringData();
+  }
+
+  function renderHarmonicTelemetryHeader() {
+    const target = getTraceString();
+    if (!target) return;
+
+    const noteName = midiToNoteName(target.midiNote);
+    const inspect = !state.calibration.isRunning && Object.values(state.calibration.strings).some((s) => s.calibrated);
+    dom.calTraceSelect.hidden = !inspect;
+    dom.calTraceSelect.setAttribute("aria-label", state.nativeConnected ? "Inspect measured string" : "Inspect example string");
+    dom.calTraceStringTag.hidden = inspect;
+    if (inspect) {
+      const labels = getLowToHighStringNumbers().map((n) => "STR " + n + " · " + midiToNoteName(state.calibration.midis[n - 1]));
+      populateSelectOptions(dom.calTraceSelect, labels, state.calibration.stringCount - target.stringNumber, true);
+    }
+    if (dom.calTraceStringTag) {
+      dom.calTraceStringTag.textContent = "STR " + target.stringNumber + " \u00B7 " + noteName;
+    }
+    if (dom.calReadoutB) {
+      dom.calReadoutB.textContent = formatScientificB(target.fletcherB);
+    }
+    if (dom.calReadoutF0) {
+      dom.calReadoutF0.textContent =
+        typeof target.f0Hz === "number" && Number.isFinite(target.f0Hz)
+          ? target.f0Hz.toFixed(2) + " Hz"
+          : "\u2014";
+    }
+    if (dom.calReadoutTilt) {
+      dom.calReadoutTilt.textContent =
+        typeof target.spectralTiltDbPerOct === "number" && Number.isFinite(target.spectralTiltDbPerOct)
+          ? target.spectralTiltDbPerOct.toFixed(1) + " dB/oct"
+          : "\u2014";
+    }
+    if (dom.calReadoutXp) {
+      dom.calReadoutXp.textContent =
+        typeof target.pickupRatio === "number" && Number.isFinite(target.pickupRatio)
+          ? target.pickupRatio.toFixed(2)
+          : "\u2014";
+    }
+  }
+
+  function renderAllCalibration() {
+    renderCalibrationStatusDot();
+    renderCalibrationConfigStrip();
+    renderCalibrationTunerReadouts();
+    renderCalibrationRailAndFooter();
+    renderHarmonicTelemetryHeader();
+    renderHarmonicCanvas();
+  }
+
   /* ------------------------------------------------------------------------
-     STATE MUTATION & NATIVE SYNCHRONIZATION
+     HIGH-DPI CANVAS RENDERERS (60 FPS OPTICAL STROBE & HARMONIC SIGNATURE)
+     ------------------------------------------------------------------------ */
+  function resizeCanvasHiDpi(canvas) {
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, width, height };
+  }
+
+  function drawStrobeCanvas(dtSec) {
+    const canvas = dom.calStrobeCanvas;
+    if (!canvas || state.activeWorkspace !== "calibrate") return;
+    const surface = resizeCanvasHiDpi(canvas);
+    if (!surface) return;
+
+    const { ctx, width, height } = surface;
+    const cal = state.calibration;
+    const hasPitch = cal.pitchValid && cal.phase !== "noise_floor";
+    const cents = hasPitch ? clamp(Number(cal.centsOffset) || 0, -50.0, 50.0) : 0;
+    const absCents = Math.abs(cents);
+    const isLocked = hasPitch && absCents <= 2.0;
+
+    // Advance phase smoothly proportional to cents offset; freezes rock-solid when locked
+    if (hasPitch && !isLocked && !tunerAnim.reducedMotion && dtSec > 0) {
+      // Non-linear perceptual velocity curve: clear gentle crawl near 2-5c, crisp sweep further out
+      const sign = cents < 0 ? -1 : 1;
+      const speedCyclesPerSec = sign * (0.28 + Math.min(absCents, 50) * 0.085);
+      tunerAnim.strobePhase = (tunerAnim.strobePhase + speedCyclesPerSec * dtSec) % 1.0;
+      if (tunerAnim.strobePhase < 0) tunerAnim.strobePhase += 1.0;
+    }
+
+    ctx.clearRect(0, 0, width, height);
+
+    const activeColor = !hasPitch
+      ? canvasTokens.strobeIdle
+      : isLocked
+        ? canvasTokens.good
+        : absCents <= 15.0
+          ? canvasTokens.warn
+          : canvasTokens.clip;
+
+    // Band 1 (Upper Fine Harmonic Strobe Vernier) + Band 2 (Lower Fundamental Strobe Bars)
+    const upperY = 6;
+    const upperH = Math.max(8, Math.floor((height - 15) * 0.42));
+    const lowerY = upperY + upperH + 3;
+    const lowerH = Math.max(10, height - lowerY - 6);
+
+    const drawPhaseTrack = (y, h, periodPx, phaseMul, baseAlpha) => {
+      const barW = periodPx * 0.48;
+      const phaseOffset = ((tunerAnim.strobePhase * phaseMul) % 1.0 + 1.0) % 1.0;
+      const startX = -periodPx + phaseOffset * periodPx;
+
+      for (let x = startX; x < width + periodPx; x += periodPx) {
+        const centerNorm = Math.abs((x + barW * 0.5) / width - 0.5) * 2.0;
+        const focusGain = 1.0 - 0.25 * centerNorm * centerNorm;
+        ctx.globalAlpha = clamp(baseAlpha * focusGain, 0.08, 1.0);
+        ctx.fillStyle = activeColor;
+        ctx.fillRect(Math.round(x), y, Math.max(2, Math.round(barW)), h);
+      }
+    };
+
+    if (!hasPitch) {
+      drawPhaseTrack(upperY, upperH, 24, 1.0, 0.45);
+      drawPhaseTrack(lowerY, lowerH, 48, 1.0, 0.55);
+    } else {
+      drawPhaseTrack(upperY, upperH, 22, 2.0, isLocked ? 0.85 : 0.72);
+      drawPhaseTrack(lowerY, lowerH, 44, 1.0, isLocked ? 0.96 : 0.86);
+    }
+
+    // Crisp horizontal separator groove between dual strobe tracks
+    ctx.globalAlpha = 1.0;
+    ctx.fillStyle = canvasTokens.bgRecessed;
+    ctx.fillRect(0, upperY + upperH, width, 3);
+  }
+
+  function updateNeedleAndStrobeFrame(nowMs) {
+    if (state.activeWorkspace !== "calibrate") {
+      tunerAnim.rafId = 0;
+      return;
+    }
+
+    const dt = tunerAnim.lastFrameMs ? clamp((nowMs - tunerAnim.lastFrameMs) / 1000.0, 0.001, 0.05) : 0.016;
+    tunerAnim.lastFrameMs = nowMs;
+
+    // Step browser preview pluck envelope if active
+    if (previewSim.pluckActive && !state.nativeConnected) {
+      stepPreviewPluckSimulation(nowMs);
+    }
+
+    const cal = state.calibration;
+
+    // Expire stale pitch lock if the native backend stops reporting live signal.
+    if (
+      state.nativeConnected &&
+      cal.pitchValid &&
+      cal.lastPitchAt > 0 &&
+      nowMs - cal.lastPitchAt > 1600
+    ) {
+      cal.pitchValid = false;
+      renderCalibrationTunerReadouts();
+    }
+
+    const hasPitch = cal.pitchValid && cal.phase !== "noise_floor";
+    const targetCents = hasPitch ? clamp(Number(cal.centsOffset) || 0, -50.0, 50.0) : 0.0;
+
+    // Critically damped 2nd-order filter: zero overshoot, dead-stop studio hardware response
+    if (tunerAnim.reducedMotion) {
+      tunerAnim.needleCents = targetCents;
+      tunerAnim.needleVel = 0;
+    } else {
+      const omega = 22.0;
+      const error = tunerAnim.needleCents - targetCents;
+      const initial = tunerAnim.needleVel + omega * error;
+      const decay = Math.exp(-omega * dt);
+      tunerAnim.needleVel = (tunerAnim.needleVel - omega * initial * dt) * decay;
+      tunerAnim.needleCents = targetCents + (error + initial * dt) * decay;
+    }
+
+    if (dom.calNeedleCarriage) {
+      const pct = ((tunerAnim.needleCents + 50.0) / 100.0) * 100.0;
+      dom.calNeedleCarriage.style.left = pct.toFixed(2) + "%";
+
+      const absLive = Math.abs(targetCents);
+      dom.calNeedleCarriage.classList.toggle("is-live", hasPitch);
+      dom.calNeedleCarriage.classList.toggle("is-good", hasPitch && absLive <= 2.0);
+      dom.calNeedleCarriage.classList.toggle("is-warn", hasPitch && absLive > 2.0 && absLive <= 15.0);
+      dom.calNeedleCarriage.classList.toggle("is-clip", hasPitch && absLive > 15.0);
+    }
+
+    drawStrobeCanvas(dt);
+
+    // Once the needle has returned to center the idle canvas needs no frame loop.
+    const settling = Math.abs(tunerAnim.needleCents) > 0.001 || Math.abs(tunerAnim.needleVel) > 0.01;
+    tunerAnim.rafId = hasPitch || previewSim.pluckActive || settling
+      ? window.requestAnimationFrame(updateNeedleAndStrobeFrame) : 0;
+  }
+
+  function ensureTunerAnimationLoop() {
+    if (tunerAnim.rafId) return;
+    tunerAnim.lastFrameMs = performance.now();
+    tunerAnim.rafId = window.requestAnimationFrame(updateNeedleAndStrobeFrame);
+  }
+
+  function stopTunerAnimationLoop() {
+    if (!tunerAnim.rafId) return;
+    window.cancelAnimationFrame(tunerAnim.rafId);
+    tunerAnim.rafId = 0;
+  }
+
+  function renderHarmonicCanvas() {
+    const canvas = dom.calHarmonicCanvas;
+    if (!canvas || state.activeWorkspace !== "calibrate") return;
+    const surface = resizeCanvasHiDpi(canvas);
+    if (!surface) return;
+
+    const { ctx, width, height } = surface;
+    const target = getTraceString();
+    const maxHarmonics = 12;
+
+    const padL = 42;
+    const padR = 50;
+    const padT = 18;
+    const padB = 26;
+    const plotW = Math.max(40, width - padL - padR);
+    const plotH = Math.max(40, height - padT - padB);
+
+    const dbMin = -48;
+    const dbMax = 6;
+    const dbToY = (db) => {
+      const norm = clamp((db - dbMin) / (dbMax - dbMin), 0, 1);
+      return padT + plotH * (1 - norm);
+    };
+
+    const harmonicX = (n) => padL + ((n - 0.5) / maxHarmonics) * plotW;
+
+    ctx.clearRect(0, 0, width, height);
+
+    // 1. Recessed 1px Hairline Amplitude Grid (Left Y-Axis: dB)
+    const dbTicks = [0, -12, -24, -36, -48];
+    ctx.font = "500 9.5px " + canvasTokens.fontMono;
+    ctx.textBaseline = "middle";
+
+    dbTicks.forEach((db) => {
+      const y = Math.round(dbToY(db)) + 0.5;
+      ctx.strokeStyle = db === 0 || db === -48 ? canvasTokens.gridMajor : canvasTokens.gridMinor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+
+      ctx.fillStyle = canvasTokens.inkMuted;
+      ctx.textAlign = "right";
+      ctx.fillText((db === 0 ? "0" : String(db)) + "dB", padL - 7, y);
+    });
+
+    // 2. Ideal Pure-Integer Harmonic Reference Markers (f1 .. f12)
+    for (let n = 1; n <= maxHarmonics; n++) {
+      const x = Math.round(harmonicX(n)) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = canvasTokens.gridMinor;
+      ctx.setLineDash([2, 3]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      // Ideal integer harmonic bottom tick
+      ctx.strokeStyle = canvasTokens.idealTick;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padT + plotH);
+      ctx.lineTo(x, padT + plotH + 4);
+      ctx.stroke();
+
+      ctx.fillStyle = canvasTokens.inkMuted;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText("f" + String(n), x, padT + plotH + 8);
+    }
+
+    const hasMeasuredPartials =
+      target && Array.isArray(target.partials) && target.partials.length > 0;
+    const hasB = target && typeof target.fletcherB === "number" && Number.isFinite(target.fletcherB) && target.fletcherB > 0;
+
+    if (!hasMeasuredPartials && !hasB) return;
+
+    // 3. Determine Right Y-Axis Dispersion Scale (cents stretch at f12)
+    const bVal = hasB ? target.fletcherB : 0;
+    const maxTheoreticalStretch = bVal > 0 ? 865.617 * bVal * maxHarmonics * maxHarmonics : 12;
+    const maxStretchAxis = Math.max(16, Math.ceil(maxTheoreticalStretch / 8) * 8);
+    const centsToY = (c) => {
+      const norm = clamp(c / maxStretchAxis, 0, 1);
+      return padT + plotH * (1 - norm);
+    };
+
+    // Right axis ticks (accent dispersion cents)
+    const stretchTicks = [0, Math.round(maxStretchAxis * 0.5), maxStretchAxis];
+    ctx.font = "500 9.5px " + canvasTokens.fontMono;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    stretchTicks.forEach((cVal) => {
+      const y = Math.round(centsToY(cVal)) + 0.5;
+      ctx.fillStyle = cVal > 0 ? canvasTokens.accentPrimary : canvasTokens.inkMuted;
+      ctx.fillText("+" + String(cVal) + "\u00A2", padL + plotW + 7, y);
+    });
+
+    // 4. Measured Harmonic Partial Stems (f1 .. f12) in Dry DI Blue (--telemetry-di)
+    const partials = hasMeasuredPartials ? target.partials : [];
+    const baseY = padT + plotH;
+
+    partials.forEach((p) => {
+      const n = Number(p.n || p.harmonic);
+      if (!Number.isFinite(n) || n < 1 || n > maxHarmonics) return;
+
+      const relDb = typeof p.amplitudeDb === "number" && Number.isFinite(p.amplitudeDb) ? p.amplitudeDb : -36;
+      const stretchCents =
+        typeof p.stretchCents === "number" && Number.isFinite(p.stretchCents)
+          ? p.stretchCents
+          : bVal > 0
+            ? 865.617 * bVal * n * n
+            : 0;
+      const isNotch = Boolean(p.isNotch);
+
+      const idealX = harmonicX(n);
+      // Slight horizontal micro-offset visualising positive Fletcher inharmonicity stretch vs ideal guide
+      const stretchPx = clamp((stretchCents / maxStretchAxis) * 9.0, -3.0, 9.5);
+      const x = idealX + stretchPx;
+      const y = dbToY(relDb);
+
+      // Vertical luminous stem
+      ctx.strokeStyle = isNotch ? canvasTokens.inkMuted : canvasTokens.di;
+      ctx.lineWidth = isNotch ? 1.25 : 2.0;
+      ctx.globalAlpha = isNotch ? 0.5 : 0.88;
+      ctx.beginPath();
+      ctx.moveTo(x, baseY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+
+      // Stem head marker (hollow notch diamond vs bright partial cap)
+      ctx.globalAlpha = 1.0;
+      if (isNotch) {
+        ctx.strokeStyle = canvasTokens.warn;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x - 3.5, y - 3);
+        ctx.lineTo(x + 3.5, y - 3);
+        ctx.lineTo(x, y + 3);
+        ctx.closePath();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = canvasTokens.diSoft;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+
+    // 5. Smooth Fletcher Stiff-String Dispersion Curve in Primary Theme Accent (--accent-primary)
+    if (bVal > 0) {
+      const curveSteps = 60;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i <= curveSteps; i++) {
+        const n = 1 + (i / curveSteps) * (maxHarmonics - 1);
+        const x = harmonicX(n);
+        const stretch = 865.617 * bVal * n * n;
+        const y = centsToY(stretch);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+
+      ctx.strokeStyle = canvasTokens.accentPrimary;
+      ctx.lineWidth = 1.75;
+      ctx.stroke();
+
+      // Subtle translucent area fill under dispersion curve
+      ctx.save();
+      ctx.lineTo(harmonicX(maxHarmonics), baseY);
+      ctx.lineTo(harmonicX(1), baseY);
+      ctx.closePath();
+      ctx.fillStyle = canvasTokens.accentWash;
+      ctx.fill();
+      ctx.restore();
+
+      // End-point node & exact +cents@f12 callout
+      const endX = harmonicX(maxHarmonics);
+      const endStretch = 865.617 * bVal * maxHarmonics * maxHarmonics;
+      const endY = centsToY(endStretch);
+      ctx.fillStyle = canvasTokens.accentSoft;
+      ctx.beginPath();
+      ctx.arc(endX, endY, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = canvasTokens.accentSoft;
+      ctx.font = "600 9.5px " + canvasTokens.fontMono;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("+" + endStretch.toFixed(1) + "\u00A2 @ f12", endX - 6, Math.max(padT + 11, endY - 5));
+      ctx.restore();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     CALIBRATION CONFIGURATION & NATIVE SYNC
+     ------------------------------------------------------------------------ */
+  function buildCalibrationConfigPayload() {
+    const cal = state.calibration;
+    return {
+      stringCount: cal.stringCount,
+      presetId: cal.presetId,
+      strings: cal.midis.map((midiNote, i) => ({
+        stringNumber: i + 1, midiNote, targetHz: cal.strings[i + 1].targetHz
+      })),
+      referenceA4Hz: cal.referenceA4Hz,
+      scaleLengthMm: cal.scaleLengthMm,
+      pickupLabel: cal.pickupLabel,
+      enableFret12Pass: cal.enableFret12Pass,
+      plucksPerString: cal.takesRequired,
+      instrumentName: cal.instrumentName.trim() || "Electric Guitar"
+    };
+  }
+
+  // Native configure() clears every measurement. Keep edits local until the player
+  // starts a new capture. Unchanged 30 Hz snapshots must never undo a draft.
+  function resetMeasurements() {
+    const cal = state.calibration;
+    stopPreviewTimers();
+    cal.draft = true;
+    cal.activeProfileId = "";
+    cal.phase = "idle";
+    cal.commandError = cal.rejectionReason = "";
+    cal.noiseFloorDb = cal.mainsHumHz = cal.traceString = null;
+    cal.captureProgress = cal.takesCaptured = 0;
+    cal.strings = {};
+    cal.midis.forEach((midi, i) => {
+      const data = createEmptyStringData(i + 1, midi, cal.referenceA4Hz);
+      if ((i + 1) in cal.manualHz) data.targetHz = cal.manualHz[i + 1];
+      cal.strings[i + 1] = data;
+    });
+    cal.isCustom = Object.keys(cal.manualHz).length > 0 ||
+      cal.midis.some((midi, i) => midi !== getPresetById(cal.presetId).midis[i]);
+    setSaveFeedback("", "");
+    renderAllCalibration();
+  }
+
+  function applyPresetChoice(presetId) {
+    const preset = getPresetById(presetId);
+    const cal = state.calibration;
+    cal.presetId = preset.id;
+    cal.stringCount = preset.strings;
+    cal.midis = preset.midis.slice();
+    cal.manualHz = {};
+    cal.activeString = cal.inspectedString = preset.strings;
+    resetMeasurements();
+    announce("Tuning preset selected. " + preset.name);
+  }
+
+  function setStringCount(count) {
+    if (state.calibration.stringCount !== count) applyPresetChoice(count === 7 ? "b-standard-7" : "e-standard");
+  }
+
+  function setStringTarget(n, midi, hz) {
+    const cal = state.calibration;
+    if (cal.midis[n - 1] === midi && cal.manualHz[n] === hz) return;
+    cal.midis[n - 1] = midi;
+    if (hz === undefined) delete cal.manualHz[n];
+    else cal.manualHz[n] = hz;
+    cal.activeString = cal.inspectedString = n;
+    resetMeasurements();
+    announce("String " + n + " target " + midiToNoteName(midi) + ", " + formatTarget(cal.strings[n]) + " Hz");
+  }
+
+  function setReferenceA4Hz(hz) {
+    const next = clamp(roundToStep(Number(hz), 0.1), A4_MIN_HZ, A4_MAX_HZ);
+    const cal = state.calibration;
+    if (!Number.isFinite(next) || cal.referenceA4Hz === Number(next.toFixed(1))) return;
+    const { low, high } = noteRange(next);
+    const outside = cal.midis.findIndex((m, i) => !(i + 1 in cal.manualHz) && (m < low || m > high));
+    if (outside >= 0) {
+      cal.commandError = "That A4 puts string " + (outside + 1) + " outside 20–1400 Hz. Change its target first.";
+      renderCalibrationTunerReadouts();
+      return;
+    }
+    cal.referenceA4Hz = Number(next.toFixed(1));
+    for (const [n, hz] of Object.entries(cal.manualHz)) {
+      cal.midis[n - 1] = Math.round(69 + 12 * Math.log2(hz / cal.referenceA4Hz));
+    }
+    resetMeasurements();
+  }
+
+  async function runCalibrationCommand(command, failure) {
+    const cal = state.calibration;
+    if (cal.busy) return false;
+    cal.busy = true;
+    cal.commandError = "";
+    const focus = document.activeElement;
+    renderAllCalibration();
+    try {
+      const result = await command();
+      if (!result || result.ok === false) throw new Error(result?.error || failure);
+      const snapshot = result.calibration || result;
+      if (!snapshot.profile || !snapshot.phase) throw new Error(failure);
+      if (result.profileId) snapshot.activeProfileId = result.profileId;
+      if (result.savedProfiles) snapshot.savedProfiles = result.savedProfiles;
+      applyCalibrationPayload(snapshot, true);
+      return true;
+    } catch (error) {
+      cal.commandError = error.message || failure;
+      return false;
+    } finally {
+      cal.busy = false;
+      renderAllCalibration();
+      if (state.activeWorkspace === "calibrate" && document.activeElement === document.body) {
+        const next = focus.disabled || focus.hidden ? (cal.isRunning ? dom.calCancelBtn : dom.calStartBtn) : focus;
+        next.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function selectCalibrationStringFromUi(n) {
+    const cal = state.calibration;
+    if (cal.busy || cal.phase === "noise_floor") return;
+    setSaveFeedback("", "");
+    if (bridge.isAvailable()) {
+      runCalibrationCommand(async () => {
+        if (cal.draft) await bridge.configureCalibration(buildCalibrationConfigPayload());
+        return bridge.selectCalibrationString(n);
+      }, "Could not select the string.");
+      return;
+    }
+    stopPreviewTimers();
+    cal.activeString = cal.inspectedString = n;
+    cal.isRunning = true;
+    if (cal.phase !== "fret12") cal.phase = "open_string";
+    cal.strings[n].calibrated = cal.phase === "fret12";
+    cal.captureProgress = cal.takesCaptured = 0;
+    cal.activeProfileId = "";
+    renderAllCalibration();
+  }
+
+  function startCalibrationSession() {
+    const cal = state.calibration;
+    if (cal.isRunning || dom.calStartBtn.disabled) return;
+    setSaveFeedback("", "");
+    if (bridge.isAvailable()) {
+      runCalibrationCommand(async () => {
+        await bridge.configureCalibration(buildCalibrationConfigPayload());
+        return bridge.startCalibration();
+      }, "Could not start calibration. Check the audio input.");
+      return;
+    }
+
+    // Browser examples advance only when the player triggers a simulation.
+    cal.activeString = cal.inspectedString = cal.stringCount;
+    resetMeasurements();
+    cal.isRunning = true;
+    cal.phase = "open_string";
+    renderAllCalibration();
+  }
+
+  function cancelCalibrationSession() {
+    if (bridge.isAvailable()) {
+      runCalibrationCommand(() => bridge.cancelCalibration(), "Could not stop calibration.");
+      return;
+    }
+    const cal = state.calibration;
+    stopPreviewTimers();
+    cal.isRunning = false;
+    cal.phase = "idle";
+    cal.captureProgress = 0;
+    renderAllCalibration();
+  }
+
+  function skipNoiseFloorStep() {
+    runCalibrationCommand(() => bridge.skipNoiseFloor(), "Could not skip noise measurement.");
+  }
+
+  function retryActiveCalibrationString() {
+    if (bridge.isAvailable()) {
+      runCalibrationCommand(() => bridge.retryCalibrationString(), "Could not restart this string.");
+    } else {
+      selectCalibrationStringFromUi(state.calibration.activeString);
+    }
+  }
+
+  function setSaveFeedback(msg, tone) {
+    if (!dom.calSaveFeedback) return;
+    dom.calSaveFeedback.textContent = msg || "";
+    dom.calSaveFeedback.classList.remove("is-good", "is-clip");
+    if (tone === "good") dom.calSaveFeedback.classList.add("is-good");
+    if (tone === "clip") dom.calSaveFeedback.classList.add("is-clip");
+  }
+
+  function saveGuitarProfile() {
+    const cal = state.calibration;
+    const profileName = dom.calInstrumentNameInput.value.trim();
+    if (!profileName || !state.calibrated || cal.busy) return;
+    cal.instrumentName = profileName;
+    if (bridge.isAvailable()) {
+      runCalibrationCommand(() => bridge.saveCalibrationProfile(profileName), "Could not save this profile.")
+        .then((ok) => setSaveFeedback(ok ? "Profile saved" : cal.commandError, ok ? "good" : "clip"));
+      return;
+    }
+
+    // New examples need independent IDs even when name, tuning and pickup match.
+    const id = canReplaceProfile(cal) ? cal.activeProfileId :
+      (window.crypto.randomUUID?.() || window.crypto.getRandomValues(new Uint32Array(4)).join("-"));
+    const snapshot = {
+      id: id,
+      name: profileName,
+      stringCount: cal.stringCount,
+      presetId: cal.presetId,
+      isCustom: cal.isCustom,
+      midis: cal.midis.slice(),
+      manualHz: { ...cal.manualHz },
+      referenceA4Hz: cal.referenceA4Hz,
+      scaleLengthMm: cal.scaleLengthMm,
+      pickupLabel: cal.pickupLabel,
+      enableFret12Pass: cal.enableFret12Pass,
+      noiseFloorDb: cal.noiseFloorDb,
+      mainsHumHz: cal.mainsHumHz,
+      strings: JSON.parse(JSON.stringify(cal.strings))
+    };
+
+    const existingIdx = cal.savedProfiles.findIndex((p) => p.id === id);
+    if (existingIdx >= 0) {
+      cal.savedProfiles[existingIdx] = snapshot;
+    } else {
+      cal.savedProfiles.unshift(snapshot);
+    }
+    cal.activeProfileId = id;
+    const saved = persistPreviewProfiles();
+    renderCalibrationRailAndFooter();
+    setSaveFeedback(saved ? "Example saved in this browser." :
+      "Storage unavailable. This example lasts until you reload.", saved ? "good" : "clip");
+  }
+
+  function loadGuitarProfile(profileId) {
+    if (!profileId) return;
+    const cal = state.calibration;
+    setSaveFeedback("", "");
+
+    if (bridge.isAvailable()) {
+      runCalibrationCommand(() => bridge.loadCalibrationProfile(profileId), "Could not open this profile.")
+        .then((ok) => setSaveFeedback(ok ? "Profile loaded" : cal.commandError, ok ? "good" : "clip"));
+      return;
+    }
+
+    stopPreviewTimers();
+    const found = cal.savedProfiles.find((p) => p.id === profileId);
+    if (!found) return;
+    cal.activeProfileId = found.id;
+    cal.draft = false;
+    cal.commandError = cal.rejectionReason = "";
+    cal.instrumentName = found.name;
+    cal.stringCount = found.stringCount || 6;
+    cal.presetId = found.presetId || "e-standard";
+    cal.isCustom = Boolean(found.isCustom);
+    cal.manualHz = { ...found.manualHz };
+    cal.traceString = null;
+    cal.midis = Array.isArray(found.midis) ? found.midis.slice() : getPresetById(cal.presetId).midis.slice();
+    cal.referenceA4Hz = found.referenceA4Hz || A4_DEFAULT_HZ;
+    cal.scaleLengthMm = found.scaleLengthMm || 635.0;
+    cal.pickupLabel = found.pickupLabel || "Neck";
+    cal.enableFret12Pass = Boolean(found.enableFret12Pass);
+    cal.noiseFloorDb = found.noiseFloorDb ?? null;
+    cal.mainsHumHz = found.mainsHumHz ?? null;
+    cal.strings = found.strings
+      ? JSON.parse(JSON.stringify(found.strings))
+      : buildInitialStringMap(getPresetById(cal.presetId), cal.referenceA4Hz);
+    cal.isRunning = false;
+    cal.phase = "idle";
+    cal.inspectedString = cal.stringCount;
+    cal.activeString = cal.stringCount;
+
+    renderAllCalibration();
+    setSaveFeedback("Example loaded · " + found.name, "good");
+  }
+
+  function updateSavedProfiles(profiles) {
+    if (!Array.isArray(profiles)) return;
+    const cal = state.calibration;
+    cal.savedProfiles = profiles.filter((p) => p.profileId).map((p) => ({
+      id: p.profileId, name: p.name, stringCount: p.stringCount, pickupLabel: p.pickupPositionLabel,
+      presetId: p.tuningPresetId
+    }));
+    renderCalibrationRailAndFooter();
+  }
+
+  function refreshCalibrationProfilesList() {
+    if (!bridge.isAvailable()) return;
+    bridge.listCalibrationProfiles().then(updateSavedProfiles)
+      .catch(() => setSaveFeedback("Could not list profiles.", "clip"));
+  }
+
+  function loadPreviewProfilesFromStorage() {
+    try {
+      const raw = window.localStorage.getItem(PREVIEW_PROFILES_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        state.calibration.savedProfiles = parsed;
+      }
+    } catch (_) {
+      /* ignore storage errors */
+    }
+  }
+
+  function persistPreviewProfiles() {
+    try {
+      window.localStorage.setItem(PREVIEW_PROFILES_KEY, JSON.stringify(state.calibration.savedProfiles));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     JUCE CALIBRATION SNAPSHOTS (standalone and DAW insert)
+     ------------------------------------------------------------------------ */
+  const phases = { idle: "idle", noise_floor: "noise_floor", open_pluck: "open_string",
+    fret12_pluck: "fret12", completed: "complete" };
+  let previousSnapshotKey = "";
+  let previousPartialsKey = "";
+
+  function readPartials(partials) {
+    return (partials || []).filter((p) => p.n > 0 && Number.isFinite(p.amplitudeRelDb)).map((p) => ({
+      n: p.n, amplitudeDb: p.amplitudeRelDb, stretchCents: p.centsStretch
+    }));
+  }
+
+  function readProfile(profile) {
+    const cal = state.calibration;
+    const count = profile.stringCount;
+    if ((count !== 6 && count !== 7) || !Array.isArray(profile.strings)) return false;
+    const byNumber = new Map(profile.strings.map((s) => [s.stringIndex ?? s.stringNumber, s]));
+    const strings = {};
+    const midis = [];
+    const manualHz = {};
+    const a4 = profile.referenceA4Hz || A4_DEFAULT_HZ;
+    for (let n = 1; n <= count; ++n) {
+      const src = byNumber.get(n);
+      if (!src || !Number.isInteger(src.midiNote)) return false;
+      const data = createEmptyStringData(n, src.midiNote, a4);
+      midis.push(src.midiNote);
+      if (src.targetHz > 0 && Math.abs(1200 * Math.log2(src.targetHz / data.targetHz)) > 0.01) {
+        data.targetHz = manualHz[n] = src.targetHz;
+      }
+      if (src.calibrated && src.f0Hz > 0) {
+        data.calibrated = true;
+        data.f0Hz = src.f0Hz;
+        data.fletcherB = src.fletcherB0;
+        data.fretScalingGamma = src.fretScalingGamma;
+        data.spectralTiltDbPerOct = src.spectralTiltDbPerOct;
+        data.pickupRatio = profile.estimatedPickupRatioXpL0;
+        data.partials = readPartials(src.partials);
+      }
+      strings[n] = data;
+    }
+    const preset = TUNING_PRESETS.find((p) => p.strings === count && p.id === profile.tuningPresetId)
+      || getPresetById(count === 7 ? "b-standard-7" : "e-standard");
+    cal.stringCount = count;
+    cal.presetId = preset.id;
+    cal.strings = strings;
+    cal.midis = midis;
+    cal.manualHz = manualHz;
+    cal.isCustom = Object.keys(manualHz).length > 0 || midis.some((m, i) => m !== preset.midis[i]);
+    cal.referenceA4Hz = a4;
+    cal.scaleLengthMm = profile.scaleLengthMm || 635;
+    cal.pickupLabel = profile.pickupPositionLabel || "Bridge";
+    if (!cal.nameEdited) cal.instrumentName = profile.instrumentName || "Electric Guitar";
+    return true;
+  }
+
+  function applyCalibrationPayload(snapshot, command = false) {
+    if (!snapshot || typeof snapshot !== "object") return;
+    const cal = state.calibration;
+    const { profile, liveTuner, lastPartials, lastRejectionReason } = snapshot;
+    const phase = phases[snapshot.phase];
+    const key = JSON.stringify([profile, phase, snapshot.active, snapshot.activeStringNumber,
+      snapshot.plucksCompletedForString, snapshot.plucksRequiredForString, lastRejectionReason,
+      snapshot.enableFret12Pass ?? snapshot.includeFret12Pass, snapshot.plucksPerString, snapshot.activeProfileId,
+      snapshot.lastPartialsStringNumber, lastPartials, snapshot.noiseFloorProgress === 1, snapshot.statusMessage]);
+    // Only the tuner and capture fill need refreshing at the native event rate.
+    const changed = phase && profile && (key !== previousSnapshotKey || command);
+    if (Array.isArray(snapshot.savedProfiles)) updateSavedProfiles(snapshot.savedProfiles);
+    if (changed && (command || (!cal.busy && (!cal.draft || snapshot.active)))) {
+      const previousString = cal.activeString;
+      const previousPhase = cal.phase;
+      const previousData = cal.strings[previousString];
+      const wasRunning = cal.isRunning;
+      const profileChanged = !wasRunning && !snapshot.active && key !== previousSnapshotKey;
+      if (profileChanged || (command && !snapshot.active)) cal.nameEdited = false;
+      if (!readProfile(profile)) return;
+      previousSnapshotKey = key;
+      cal.draft = false;
+      cal.phase = phase;
+      cal.isRunning = Boolean(snapshot.active);
+      cal.activeString = cal.inspectedString = clamp(snapshot.activeStringNumber || cal.stringCount, 1, cal.stringCount);
+      cal.takesCaptured = snapshot.plucksCompletedForString || 0;
+      cal.takesRequired = snapshot.plucksRequiredForString || snapshot.plucksPerString || 2;
+      const fret12 = snapshot.enableFret12Pass ?? snapshot.includeFret12Pass;
+      if (typeof fret12 === "boolean") cal.enableFret12Pass = fret12;
+      if (phase === "fret12") cal.enableFret12Pass = true;
+      const measured = snapshot.noiseFloorProgress === 1;
+      cal.noiseFloorDb = measured ? profile.noiseFloorDbfs : null;
+      cal.mainsHumHz = measured ? profile.mainsHumHz : null;
+      cal.rejectionIsClip = lastRejectionReason === "clipping";
+      cal.rejectionReason = cal.isRunning && lastRejectionReason ?
+        (snapshot.statusMessage || "Mute the other strings and try again.") : "";
+      cal.activeProfileId = snapshot.activeProfileId ?? (profile.fullyCalibrated ? profile.profileId || "" : "");
+
+      // The session advances activeStringNumber in the same frame that commits a
+      // pluck. Keep the last trace labelled with the string that produced it.
+      const partialsKey = JSON.stringify([snapshot.lastPartialsStringNumber, lastPartials]);
+      if (profileChanged || phase === "noise_floor") {
+        cal.traceString = null;
+      }
+      if (lastPartials?.length && (partialsKey !== previousPartialsKey || cal.takesCaptured > 0) &&
+          (previousPhase === "open_string" || phase === "open_string")) {
+        const n = snapshot.lastPartialsStringNumber || (wasRunning ? previousString : cal.activeString);
+        const data = cal.strings[n];
+        if (data) {
+          if (!data.partials.length) data.partials = readPartials(lastPartials);
+          cal.traceString = n;
+        }
+      }
+      previousPartialsKey = partialsKey;
+      if (phase === "fret12") cal.traceString = cal.activeString;
+      if (wasRunning && !previousData?.calibrated && cal.strings[previousString]?.calibrated) {
+        announce("String " + previousString + " " + midiToNoteName(cal.midis[previousString - 1]) + " locked.");
+      }
+      renderAllCalibration();
+    }
+    const previousProgress = cal.captureProgress;
+    const previousPitch = cal.detectedHz;
+    const previousCents = cal.centsOffset;
+    const wasValid = cal.pitchValid;
+    if (!cal.draft && phase) {
+      cal.captureProgress = phase === "noise_floor" ? snapshot.noiseFloorProgress :
+        cal.isRunning ? snapshot.captureProgress : 0;
+    }
+    if (liveTuner) {
+      const target = getActiveTargetStringData();
+      const hz = liveTuner.frequencyHz;
+      cal.pitchValid = Boolean(hasInput() && liveTuner.valid && Number.isFinite(hz) && hz > 0 && cal.phase !== "noise_floor");
+      cal.detectedHz = cal.pitchValid ? hz : null;
+      if (cal.pitchValid) {
+        cal.lastPitchAt = performance.now();
+        if (state.activeWorkspace === "calibrate") ensureTunerAnimationLoop();
+        // During idle the native cents reading is chromatic, relative to the
+        // closest note. The selected string can have its own exact target.
+        cal.centsOffset = cal.isRunning && Number.isFinite(liveTuner.centsOffset) ?
+          liveTuner.centsOffset : 1200 * Math.log2(hz / target.targetHz);
+      }
+    }
+    if (cal.captureProgress !== previousProgress || cal.detectedHz !== previousPitch ||
+        cal.centsOffset !== previousCents || cal.pitchValid !== wasValid) {
+      renderCalibrationTunerReadouts();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     STANDALONE BROWSER PREVIEW PLUCK SIMULATOR (PREVIEW MODE ONLY)
+     ------------------------------------------------------------------------ */
+  function stopPreviewTimers() {
+    previewSim.pluckActive = false;
+    state.calibration.pitchValid = false;
+  }
+
+  function generatePreviewPartials(fletcherB, pickupRatio, tiltDbPerOct) {
+    const partials = [];
+    for (let n = 1; n <= 12; n++) {
+      const stretchCents = 865.617 * fletcherB * n * n;
+      // Pickup comb filter: |sin(n * pi * xp / L0)|
+      const comb = Math.abs(Math.sin(n * Math.PI * pickupRatio));
+      const combDb = 20 * Math.log10(Math.max(0.06, comb));
+      const tiltDb = tiltDbPerOct * Math.log2(n);
+      const isNotch = comb < 0.24 && n >= 2;
+      const ampDb = clamp(tiltDb + combDb * 0.55 + (n === 1 ? 0 : 1.5), -44, 3);
+      partials.push({
+        n: n,
+        amplitudeDb: Number(ampDb.toFixed(1)),
+        stretchCents: Number(stretchCents.toFixed(2)),
+        isNotch: isNotch
+      });
+    }
+    return partials;
+  }
+
+  function triggerPreviewPluck() {
+    if (state.nativeConnected || previewSim.pluckActive) return;
+    const cal = state.calibration;
+    if (cal.phase === "noise_floor") return;
+
+    const strNum = cal.isRunning ? cal.activeString : cal.inspectedString || cal.activeString;
+    cal.traceString = strNum;
+    const target = cal.strings[strNum];
+    if (!target) return;
+
+    cal.rejectionReason = "";
+    previewSim.pluckActive = true;
+    previewSim.pluckStartMs = performance.now();
+    previewSim.pluckDurationMs = 1280;
+    previewSim.pluckStringNum = strNum;
+    previewSim.pluckIsFret12 = cal.phase === "fret12";
+    // Realistic pick transient starts slightly sharp/flat and settles into tight ±0.6c lock
+    const initialDir = (strNum + cal.takesCaptured) % 2 === 0 ? 1 : -1;
+    previewSim.pluckInitialCents = initialDir * (7.5 + ((strNum * 3) % 7));
+    previewSim.pluckTargetCents = initialDir * (0.2 + ((strNum % 3) * 0.2));
+
+    const pickupXp = PICKUP_XP_RATIOS[cal.pickupLabel] || 0.19;
+    const scaleRatio = 635.0 / (cal.scaleLengthMm || 635.0);
+    const baseB = (PREVIEW_STRING_BASE_B[strNum] || 9.0e-5) * scaleRatio * scaleRatio;
+    const effectiveB = previewSim.pluckIsFret12 ? baseB * 4.02 : baseB;
+    const tilt = PREVIEW_STRING_TILT[strNum] || -6.4;
+
+    target.f0Hz = target.targetHz * Math.pow(2, previewSim.pluckTargetCents / 1200);
+    target.fletcherB = baseB;
+    target.spectralTiltDbPerOct = tilt;
+    target.pickupRatio = pickupXp;
+    target.partials = generatePreviewPartials(effectiveB, pickupXp, tilt);
+
+    renderHarmonicTelemetryHeader();
+    renderHarmonicCanvas();
+    ensureTunerAnimationLoop();
+  }
+
+  function stepPreviewPluckSimulation(nowMs) {
+    const cal = state.calibration;
+    const elapsed = nowMs - previewSim.pluckStartMs;
+    const t = clamp(elapsed / previewSim.pluckDurationMs, 0, 1);
+    const target = cal.strings[previewSim.pluckStringNum];
+    if (!target) {
+      previewSim.pluckActive = false;
+      return;
+    }
+
+    // Exponential transient pitch settling into lock
+    const settle = Math.exp(-5.4 * t);
+    const cents = previewSim.pluckTargetCents + (previewSim.pluckInitialCents - previewSim.pluckTargetCents) * settle;
+    const expectedHz = previewSim.pluckIsFret12 ? target.targetHz * 2.0 : target.targetHz;
+
+    cal.pitchValid = t < 0.96;
+    cal.centsOffset = cents;
+    cal.detectedHz = expectedHz * Math.pow(2, cents / 1200);
+
+    if (t >= 1.0) {
+      stopPreviewTimers();
+      if (cal.isRunning) commitPreviewPluckTake();
+    }
+    renderCalibrationTunerReadouts();
+  }
+
+  function commitPreviewPluckTake() {
+    const cal = state.calibration;
+    const target = cal.strings[previewSim.pluckStringNum];
+    if (!target) return;
+
+    if (++cal.takesCaptured < cal.takesRequired) {
+      renderAllCalibration();
+      return;
+    }
+    cal.takesCaptured = 0;
+    const fretted = cal.phase === "fret12";
+    if (fretted) target.fret12Locked = true;
+    else target.calibrated = true;
+    const next = getLowToHighStringNumbers().find((n) =>
+      fretted ? !cal.strings[n].fret12Locked : !cal.strings[n].calibrated);
+    if (next) {
+      cal.activeString = cal.inspectedString = next;
+    } else if (!fretted && cal.enableFret12Pass) {
+      cal.phase = "fret12";
+      cal.activeString = cal.inspectedString = cal.stringCount;
+    } else {
+      cal.phase = "complete";
+      cal.isRunning = false;
+    }
+    renderAllCalibration();
+  }
+
+  /* ------------------------------------------------------------------------
+     STATE MUTATION, OPTIMISTIC TELEMETRY GUARD & NATIVE SYNCHRONIZATION
      ------------------------------------------------------------------------ */
   function setWorkspace(key) {
     if (!WORKSPACE_ORDER.includes(key) || state.activeWorkspace === key) return;
@@ -963,18 +2849,15 @@
     renderTheme();
 
     if (pushToNative && bridge.isAvailable()) {
-      bridge.setTheme(theme).catch(() => {
-        /* native host may reject if shutting down */
-      });
+      bridge.setTheme(theme).catch(() => {});
     }
   }
 
   function flushInputTrimNative() {
     pendingTrimSendRaf = 0;
     if (bridge.isAvailable()) {
-      bridge.setInputTrimDb(state.inputTrimDb).catch(() => {
-        /* ignore transient IPC errors */
-      });
+      optimisticUntil.inputTrimDb = performance.now() + OPTIMISTIC_HOLD_MS;
+      bridge.setInputTrimDb(state.inputTrimDb).catch(() => {});
     }
   }
 
@@ -984,15 +2867,18 @@
     state.inputTrimDb = normalized;
     renderInputTrim();
 
-    if (pushToNative && bridge.isAvailable()) {
-      if (immediate) {
-        if (pendingTrimSendRaf) {
-          cancelAnimationFrame(pendingTrimSendRaf);
-          pendingTrimSendRaf = 0;
+    if (pushToNative) {
+      optimisticUntil.inputTrimDb = performance.now() + OPTIMISTIC_HOLD_MS;
+      if (bridge.isAvailable()) {
+        if (immediate) {
+          if (pendingTrimSendRaf) {
+            cancelAnimationFrame(pendingTrimSendRaf);
+            pendingTrimSendRaf = 0;
+          }
+          flushInputTrimNative();
+        } else if (!pendingTrimSendRaf) {
+          pendingTrimSendRaf = window.requestAnimationFrame(flushInputTrimNative);
         }
-        flushInputTrimNative();
-      } else if (!pendingTrimSendRaf) {
-        pendingTrimSendRaf = window.requestAnimationFrame(flushInputTrimNative);
       }
     }
   }
@@ -1001,10 +2887,11 @@
     state.dcFilterEnabled = Boolean(enabled);
     renderDcFilter();
 
-    if (pushToNative && bridge.isAvailable()) {
-      bridge.setDcFilterEnabled(state.dcFilterEnabled).catch(() => {
-        /* ignore transient IPC errors */
-      });
+    if (pushToNative) {
+      optimisticUntil.dcFilterEnabled = performance.now() + OPTIMISTIC_HOLD_MS;
+      if (bridge.isAvailable()) {
+        bridge.setDcFilterEnabled(state.dcFilterEnabled).catch(() => {});
+      }
     }
   }
 
@@ -1013,10 +2900,11 @@
     renderHostAndRuntimeMode();
     renderTelemetry();
 
-    if (pushToNative && bridge.isAvailable()) {
-      bridge.setMonitorEnabled(state.monitorEnabled).catch(() => {
-        /* ignore transient IPC errors */
-      });
+    if (pushToNative) {
+      optimisticUntil.monitorEnabled = performance.now() + OPTIMISTIC_HOLD_MS;
+      if (bridge.isAvailable()) {
+        bridge.setMonitorEnabled(state.monitorEnabled).catch(() => {});
+      }
     }
   }
 
@@ -1025,10 +2913,11 @@
     state.peakHoldDb = state.peakDb;
     renderTelemetry();
 
-    if (pushToNative && bridge.isAvailable()) {
-      bridge.clearClip().catch(() => {
-        /* ignore transient IPC errors */
-      });
+    if (pushToNative) {
+      optimisticUntil.clipped = performance.now() + OPTIMISTIC_HOLD_MS;
+      if (bridge.isAvailable()) {
+        bridge.clearClip().catch(() => {});
+      }
     }
     announce("Input clip latch cleared.");
   }
@@ -1057,12 +2946,13 @@
 
   function applyNativeState(payload) {
     if (!payload || typeof payload !== "object") return;
+    const now = performance.now();
 
     if (VALID_THEMES.has(payload.theme)) {
       setTheme(payload.theme, false);
     }
 
-    if (!isDraggingTrim) {
+    if (!isDraggingTrim && now >= optimisticUntil.inputTrimDb) {
       const trimCandidate =
         payload.inputTrimDb !== undefined
           ? payload.inputTrimDb
@@ -1074,32 +2964,28 @@
       }
     }
 
-    const dcCandidate =
-      payload.dcFilterEnabled !== undefined
-        ? payload.dcFilterEnabled
-        : payload.dcHpfEnabled !== undefined
-          ? payload.dcHpfEnabled
-          : undefined;
-    if (typeof dcCandidate === "boolean") {
-      setDcFilterEnabled(dcCandidate, false);
+    if (now >= optimisticUntil.dcFilterEnabled) {
+      const dcCandidate =
+        payload.dcFilterEnabled !== undefined
+          ? payload.dcFilterEnabled
+          : payload.dcHpfEnabled !== undefined
+            ? payload.dcHpfEnabled
+            : undefined;
+      if (typeof dcCandidate === "boolean") {
+        setDcFilterEnabled(dcCandidate, false);
+      }
     }
 
-    if (typeof payload.monitorEnabled === "boolean") {
+    if (now >= optimisticUntil.monitorEnabled && typeof payload.monitorEnabled === "boolean") {
       state.monitorEnabled = payload.monitorEnabled;
     }
 
-    if (typeof payload.deviceName === "string") {
-      state.deviceName = payload.deviceName.trim();
-    }
-    if (typeof payload.deviceType === "string") {
-      state.deviceType = payload.deviceType.trim();
-    }
-    if (typeof payload.deviceOpen === "boolean") {
-      state.deviceOpen = payload.deviceOpen;
-    }
-    if (typeof payload.audioError === "string") {
-      state.audioError = payload.audioError.trim();
-    }
+    if (typeof payload.deviceName === "string") state.deviceName = (payload.inputDeviceName || payload.deviceName).trim();
+    if (typeof payload.deviceType === "string") state.deviceType = payload.deviceType.trim();
+    if (typeof payload.deviceOpen === "boolean") state.deviceOpen = payload.deviceOpen;
+    if (typeof payload.inputChannelActive === "boolean") state.inputChannelActive = payload.inputChannelActive;
+    if (typeof payload.analysisWorkerRunning === "boolean") state.analysisWorkerRunning = payload.analysisWorkerRunning;
+    if (typeof payload.audioError === "string") state.audioError = payload.audioError.trim();
 
     if (typeof payload.sampleRate === "number" && Number.isFinite(payload.sampleRate) && payload.sampleRate > 0) {
       state.sampleRate = payload.sampleRate;
@@ -1109,21 +2995,30 @@
     }
     if (typeof payload.latencyMs === "number" && Number.isFinite(payload.latencyMs) && payload.latencyMs >= 0) {
       state.latencyMs = payload.latencyMs;
-    } else if (
-      typeof payload.sampleRate === "number" &&
-      typeof payload.bufferSize === "number" &&
-      payload.sampleRate > 0
-    ) {
-      state.latencyMs = (payload.bufferSize / payload.sampleRate) * 1000.0;
+    } else if (payload.sampleRate !== undefined || payload.bufferSize !== undefined) {
+      state.latencyMs = null;
     }
 
-    if (typeof payload.channelLabel === "string" && payload.channelLabel.trim()) {
+    // The standalone host's legacy channelLabel invents an impedance when
+    // the driver supplies no name. Use its raw channel fields when available.
+    if (!state.deviceOpen) {
+      state.channelLabel = "";
+    } else if (typeof payload.inputChannelName === "string" && Number.isInteger(payload.inputChannelIndex)) {
+      state.channelLabel = ["CH " + (payload.inputChannelIndex + 1), payload.inputChannelName.trim()]
+        .filter(Boolean).join(" · ");
+    } else if (typeof payload.channelLabel === "string") {
       state.channelLabel = payload.channelLabel.trim();
     }
 
-    if (typeof payload.calibrated === "boolean") {
+    if (!previousSnapshotKey && !state.calibration.draft && typeof payload.calibrated === "boolean") {
       state.calibrated = payload.calibrated;
-      renderWorkspaceTabs();
+      if (dom.calStatusDot) {
+        dom.calStatusDot.classList.toggle("is-calibrated", state.calibrated);
+      }
+    }
+
+    if (payload.calibration && typeof payload.calibration === "object") {
+      applyCalibrationPayload(payload.calibration);
     }
 
     const parsedMode = parseHostMode(payload);
@@ -1134,8 +3029,8 @@
     }
 
     renderHostAndRuntimeMode();
+    renderTelemetry();
 
-    // Also process any telemetry fields bundled into initial state snapshots
     if (
       payload.peakDb !== undefined ||
       payload.peakDbfs !== undefined ||
@@ -1150,6 +3045,7 @@
 
   function applyTelemetry(payload) {
     if (!payload || typeof payload !== "object") return;
+    const now = performance.now();
 
     const peakVal =
       payload.peakDb !== undefined
@@ -1171,16 +3067,19 @@
       state.rmsDb = Number.isFinite(rmsVal) ? rmsVal : -Infinity;
     }
 
-    const clipVal =
-      payload.clipped !== undefined
-        ? payload.clipped
-        : payload.clipLatched !== undefined
-          ? payload.clipLatched
-          : payload.isClipped;
-    if (typeof clipVal === "boolean") {
-      state.clipped = clipVal;
-    } else if (Number.isFinite(state.peakDb) && state.peakDb > -0.3) {
-      state.clipped = true;
+    // Hold clip reset optimistically so in-flight 60 Hz packets never re-flash red
+    if (now >= optimisticUntil.clipped) {
+      const clipVal =
+        payload.clipped !== undefined
+          ? payload.clipped
+          : payload.clipLatched !== undefined
+            ? payload.clipLatched
+            : payload.isClipped;
+      if (typeof clipVal === "boolean") {
+        state.clipped = clipVal;
+      } else if (Number.isFinite(state.peakDb) && state.peakDb > -0.3) {
+        state.clipped = true;
+      }
     }
 
     const dropsVal =
@@ -1195,8 +3094,13 @@
       state.droppedSamples = Math.max(0, Math.floor(dropsVal));
     }
 
-    // Reconcile control mirrors pushed in 60 Hz telemetry packets
-    if (!isDraggingTrim && typeof payload.inputTrimDb === "number" && Number.isFinite(payload.inputTrimDb)) {
+    // Reconcile control mirrors pushed in 60 Hz telemetry packets (guarded against snap-back)
+    if (
+      !isDraggingTrim &&
+      now >= optimisticUntil.inputTrimDb &&
+      typeof payload.inputTrimDb === "number" &&
+      Number.isFinite(payload.inputTrimDb)
+    ) {
       const incomingTrim = Number(clamp(payload.inputTrimDb, TRIM_MIN_DB, TRIM_MAX_DB).toFixed(1));
       if (Math.abs(incomingTrim - state.inputTrimDb) >= 0.05) {
         state.inputTrimDb = incomingTrim;
@@ -1204,18 +3108,33 @@
       }
     }
 
-    if (typeof payload.dcFilterEnabled === "boolean" && payload.dcFilterEnabled !== state.dcFilterEnabled) {
+    if (
+      now >= optimisticUntil.dcFilterEnabled &&
+      typeof payload.dcFilterEnabled === "boolean" &&
+      payload.dcFilterEnabled !== state.dcFilterEnabled
+    ) {
       state.dcFilterEnabled = payload.dcFilterEnabled;
       renderDcFilter();
     }
 
     let ioChanged = false;
-    if (typeof payload.monitorEnabled === "boolean" && payload.monitorEnabled !== state.monitorEnabled) {
+    for (const field of ["inputChannelActive", "analysisWorkerRunning"]) {
+      if (typeof payload[field] === "boolean" && payload[field] !== state[field]) {
+        state[field] = payload[field];
+        ioChanged = true;
+      }
+    }
+    if (
+      now >= optimisticUntil.monitorEnabled &&
+      typeof payload.monitorEnabled === "boolean" &&
+      payload.monitorEnabled !== state.monitorEnabled
+    ) {
       state.monitorEnabled = payload.monitorEnabled;
       ioChanged = true;
     }
     if (typeof payload.deviceOpen === "boolean" && payload.deviceOpen !== state.deviceOpen) {
       state.deviceOpen = payload.deviceOpen;
+      if (!state.deviceOpen) state.channelLabel = "";
       ioChanged = true;
     }
     const parsedMode = parseHostMode(payload);
@@ -1235,9 +3154,7 @@
       state.latencyMs = payload.latencyMs;
       ioChanged = true;
     }
-    if (ioChanged) {
-      renderHostAndRuntimeMode();
-    }
+    if (ioChanged) renderHostAndRuntimeMode();
 
     renderTelemetry();
   }
@@ -1246,6 +3163,26 @@
      INTERACTIVE CONTROLS WIRING
      ------------------------------------------------------------------------ */
   function bindWorkspaceControls() {
+    dom.checkInputBtn.addEventListener("click", () => {
+      setWorkspace("signal");
+      document.getElementById("tab-signal").focus();
+    });
+    // Arrow keys follow the selected tab or radio, including dynamic audio choices.
+    document.addEventListener("keydown", (event) => {
+      const group = event.target.closest?.('[role="tablist"], [role="radiogroup"], .theme-switcher, .seg-toggle-group');
+      if (!group || event.altKey || event.ctrlKey || event.metaKey) return;
+      const items = Array.from(group.querySelectorAll("button:enabled"));
+      const index = items.indexOf(event.target);
+      if (index < 0) return;
+      const next = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1,
+        ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const item = items[(next + items.length) % items.length];
+      item.click();
+      item.focus();
+    });
+
     dom.tabButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
         setWorkspace(btn.getAttribute("data-workspace"));
@@ -1258,9 +3195,22 @@
       });
     }
 
-    // Global Studio Keyboard Shortcuts: Ctrl/Cmd + 1..4
     window.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.audioIo.open) {
+        event.preventDefault();
+        setAudioPopoverOpen(false);
+        if (dom.ioPopoverTrigger) dom.ioPopoverTrigger.focus();
+        return;
+      }
+
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.key === "Enter" && !event.repeat && state.activeWorkspace === "calibrate" &&
+          !state.audioIo.open && !dom.calStartBtn.disabled && !dom.calStartBtn.hidden &&
+          !event.target.closest?.("input, select, textarea, [contenteditable], [role=spinbutton]")) {
+        event.preventDefault();
+        startCalibrationSession();
+        return;
+      }
       const idx = parseInt(event.key, 10) - 1;
       if (idx >= 0 && idx < WORKSPACE_ORDER.length) {
         event.preventDefault();
@@ -1279,6 +3229,306 @@
     });
   }
 
+  function bindAudioIoPopover() {
+    if (dom.ioPopoverTrigger) {
+      dom.ioPopoverTrigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setAudioPopoverOpen(!state.audioIo.open);
+      });
+    }
+
+    if (dom.ioPopoverCloseBtn) {
+      dom.ioPopoverCloseBtn.addEventListener("click", () => {
+        setAudioPopoverOpen(false);
+        if (dom.ioPopoverTrigger) dom.ioPopoverTrigger.focus();
+      });
+    }
+
+    document.addEventListener("pointerdown", (event) => {
+      if (!state.audioIo.open) return;
+      const target = event.target;
+      if (
+        (dom.audioIoPopover && dom.audioIoPopover.contains(target)) ||
+        (dom.ioPopoverTrigger && dom.ioPopoverTrigger.contains(target))
+      ) {
+        return;
+      }
+      setAudioPopoverOpen(false);
+    });
+
+    dom.ioDriverSelect.addEventListener("change", () => refreshAudioDevicesFromHost(dom.ioDriverSelect.value));
+    for (const [select, field] of [[dom.ioInputDeviceSelect, "selectedInputDevice"],
+      [dom.ioOutputDeviceSelect, "selectedOutputDevice"]]) {
+      select.addEventListener("change", () => {
+        state.audioIo[field] = select.value;
+        state.audioIo.error = "";
+        renderAudioIoPopover();
+      });
+    }
+    for (const select of [dom.ioInputChannelSelect, dom.ioDawChannelSelect]) {
+      select.addEventListener("change", () => { state.audioIo.selectedInputChannel = Number(select.value); });
+    }
+    dom.ioDawApplyBtn.addEventListener("click", submitAudioConfig);
+    dom.audioIoPopover.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && !dom.audioIoPopover.parentElement.contains(event.relatedTarget)) {
+        setAudioPopoverOpen(false);
+      }
+    });
+
+    if (dom.ioRefreshBtn) {
+      dom.ioRefreshBtn.addEventListener("click", () => {
+        refreshAudioDevicesFromHost();
+      });
+    }
+
+    if (dom.ioApplyBtn) {
+      dom.ioApplyBtn.addEventListener("click", () => {
+        submitAudioConfig();
+      });
+    }
+  }
+
+  function bindCalibrationControls() {
+    dom.calTraceSelect.addEventListener("change", () => {
+      state.calibration.traceString = state.calibration.stringCount - Number(dom.calTraceSelect.value);
+      renderHarmonicTelemetryHeader();
+      renderHarmonicCanvas();
+    });
+    // 6-STR / 7-STR Toggle
+    dom.calStringCountBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const count = Number(btn.getAttribute("data-string-count"));
+        setStringCount(count);
+      });
+    });
+
+    // Tuning Preset Dropdown
+    if (dom.calPresetSelect) {
+      dom.calPresetSelect.addEventListener("change", () => {
+        const val = dom.calPresetSelect.value;
+        if (val && val !== "custom") {
+          applyPresetChoice(val);
+        }
+      });
+    }
+
+    if (dom.calResetTuningBtn) {
+      dom.calResetTuningBtn.addEventListener("click", () => {
+        applyPresetChoice(state.calibration.presetId);
+      });
+    }
+
+    // Draggable / Editable A4 Reference Pitch Control
+    if (dom.calA4Control && dom.calA4Input && dom.calA4Readout) {
+      let a4PointerId = null;
+      let a4LastY = 0;
+      let a4StartVal = state.calibration.referenceA4Hz;
+
+      function enterA4EditMode() {
+        if (isEditingA4 || state.calibration.isRunning || state.calibration.busy) return;
+        isEditingA4 = true;
+        dom.calA4Control.hidden = true;
+        dom.calA4Input.hidden = false;
+        dom.calA4Input.value = state.calibration.referenceA4Hz.toFixed(1);
+        dom.calA4Input.focus();
+        dom.calA4Input.select();
+      }
+
+      function exitA4EditMode(commit) {
+        if (!isEditingA4) return;
+        isEditingA4 = false;
+        if (commit) {
+          const parsed = parseFloat(dom.calA4Input.value);
+          if (Number.isFinite(parsed)) {
+            setReferenceA4Hz(parsed);
+          }
+        }
+        dom.calA4Input.hidden = true;
+        dom.calA4Control.hidden = false;
+      }
+
+      dom.calA4Control.addEventListener("pointerdown", (event) => {
+        if (isEditingA4 || state.calibration.isRunning || state.calibration.busy || event.button !== 0) return;
+        event.preventDefault();
+        dom.calA4Control.focus();
+
+        if (event.altKey) {
+          setReferenceA4Hz(A4_DEFAULT_HZ);
+          announce("Reference pitch reset to 440.0 Hz");
+          return;
+        }
+
+        isDraggingA4 = true;
+        a4PointerId = event.pointerId;
+        a4LastY = event.clientY;
+        a4StartVal = state.calibration.referenceA4Hz;
+        dom.calA4Control.classList.add("is-dragging");
+        if (typeof dom.calA4Control.setPointerCapture === "function") {
+          dom.calA4Control.setPointerCapture(event.pointerId);
+        }
+      });
+
+      dom.calA4Control.addEventListener("pointermove", (event) => {
+        if (!isDraggingA4 || event.pointerId !== a4PointerId) return;
+        const deltaY = a4LastY - event.clientY;
+        a4LastY = event.clientY;
+        const stepPerPx = event.shiftKey ? 0.05 : 0.2;
+        a4StartVal = clamp(a4StartVal + deltaY * stepPerPx, A4_MIN_HZ, A4_MAX_HZ);
+        setReferenceA4Hz(a4StartVal);
+      });
+
+      function finishA4Drag(event) {
+        if (!isDraggingA4 || event.pointerId !== a4PointerId) return;
+        isDraggingA4 = false;
+        a4PointerId = null;
+        dom.calA4Control.classList.remove("is-dragging");
+        if (typeof dom.calA4Control.releasePointerCapture === "function") {
+          try {
+            dom.calA4Control.releasePointerCapture(event.pointerId);
+          } catch (_) {}
+        }
+      }
+
+      dom.calA4Control.addEventListener("pointerup", finishA4Drag);
+      dom.calA4Control.addEventListener("pointercancel", finishA4Drag);
+
+      dom.calA4Control.addEventListener("dblclick", (event) => {
+        event.preventDefault();
+        enterA4EditMode();
+      });
+
+      dom.calA4Control.addEventListener(
+        "wheel",
+        (event) => {
+          if (isEditingA4 || state.calibration.isRunning || state.calibration.busy) return;
+          event.preventDefault();
+          const step = event.shiftKey ? 0.1 : 0.5;
+          const dir = event.deltaY < 0 ? 1 : -1;
+          setReferenceA4Hz(state.calibration.referenceA4Hz + dir * step);
+        },
+        { passive: false }
+      );
+
+      dom.calA4Control.addEventListener("keydown", (event) => {
+        if (isEditingA4 || state.calibration.isRunning || state.calibration.busy) return;
+        const step = event.shiftKey ? 0.1 : 0.5;
+        if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+          event.preventDefault();
+          setReferenceA4Hz(state.calibration.referenceA4Hz + step);
+        } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+          event.preventDefault();
+          setReferenceA4Hz(state.calibration.referenceA4Hz - step);
+        } else if (event.key === "Enter" || event.key === "F2") {
+          event.preventDefault();
+          enterA4EditMode();
+        } else if (event.key === "0" || event.key === "Backspace") {
+          event.preventDefault();
+          setReferenceA4Hz(A4_DEFAULT_HZ);
+        }
+      });
+
+      dom.calA4Input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          exitA4EditMode(true);
+          dom.calA4Control.focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          exitA4EditMode(false);
+          dom.calA4Control.focus();
+        }
+      });
+
+      dom.calA4Input.addEventListener("blur", () => {
+        exitA4EditMode(true);
+      });
+    }
+
+    // Scale length, pickup position and 12th-fret check
+    if (dom.calScaleSelect) {
+      dom.calScaleSelect.addEventListener("change", () => {
+        const mm = parseFloat(dom.calScaleSelect.value);
+        if (Number.isFinite(mm)) {
+          state.calibration.scaleLengthMm = mm;
+          resetMeasurements();
+        }
+      });
+    }
+
+    if (dom.calPickupSelect) {
+      dom.calPickupSelect.addEventListener("change", () => {
+        state.calibration.pickupLabel = dom.calPickupSelect.value;
+        resetMeasurements();
+      });
+    }
+
+    if (dom.calFret12Toggle) {
+      dom.calFret12Toggle.addEventListener("click", () => {
+        state.calibration.enableFret12Pass = !state.calibration.enableFret12Pass;
+        resetMeasurements();
+        announce("12th-fret check " + (state.calibration.enableFret12Pass ? "enabled" : "disabled"));
+      });
+    }
+
+    dom.calDiscardBtn.addEventListener("click", () => {
+      runCalibrationCommand(() => bridge.getCalibrationState(), "Could not restore the previous setup.");
+    });
+
+    // Session Action Buttons
+    if (dom.calStartBtn) {
+      dom.calStartBtn.addEventListener("click", () => {
+        startCalibrationSession();
+      });
+    }
+
+    if (dom.calCancelBtn) {
+      dom.calCancelBtn.addEventListener("click", () => {
+        cancelCalibrationSession();
+      });
+    }
+
+    if (dom.calSkipNoiseBtn) {
+      dom.calSkipNoiseBtn.addEventListener("click", () => {
+        skipNoiseFloorStep();
+      });
+    }
+
+    if (dom.calRetryStringBtn) {
+      dom.calRetryStringBtn.addEventListener("click", () => {
+        retryActiveCalibrationString();
+      });
+    }
+
+    if (dom.calPreviewPluckBtn) {
+      dom.calPreviewPluckBtn.addEventListener("click", () => {
+        triggerPreviewPluck();
+      });
+    }
+
+    // Instrument Name & Saved Profiles Footer
+    if (dom.calInstrumentNameInput) {
+      dom.calInstrumentNameInput.addEventListener("input", () => {
+        state.calibration.instrumentName = dom.calInstrumentNameInput.value;
+        state.calibration.nameEdited = true;
+        renderCalibrationRailAndFooter();
+        setSaveFeedback("", "");
+      });
+    }
+
+    if (dom.calSaveProfileBtn) {
+      dom.calSaveProfileBtn.addEventListener("click", () => {
+        saveGuitarProfile();
+      });
+    }
+
+    if (dom.calSavedProfileSelect) {
+      dom.calSavedProfileSelect.addEventListener("change", () => {
+        const id = dom.calSavedProfileSelect.value;
+        if (id) loadGuitarProfile(id);
+      });
+    }
+  }
+
   function bindInputTrimKnob() {
     const knob = dom.inputTrimKnob;
     if (!knob) return;
@@ -1292,7 +3542,6 @@
       event.preventDefault();
       knob.focus();
 
-      // Alt/Option + Click resets to 0.0 dB
       if (event.altKey) {
         setInputTrimDb(TRIM_DEFAULT_DB, true, true);
         announce("Input Trim reset to 0.0 dB");
@@ -1315,7 +3564,6 @@
       const deltaY = lastClientY - event.clientY;
       lastClientY = event.clientY;
 
-      // 180px vertical drag = full 48 dB sweep; Shift = 10x fine-tune (1800px)
       const fullSweepPx = event.shiftKey ? 1800.0 : 180.0;
       const deltaDb = (deltaY / fullSweepPx) * (TRIM_MAX_DB - TRIM_MIN_DB);
       currentDragDb = clamp(currentDragDb + deltaDb, TRIM_MIN_DB, TRIM_MAX_DB);
@@ -1330,9 +3578,7 @@
       if (typeof knob.releasePointerCapture === "function") {
         try {
           knob.releasePointerCapture(event.pointerId);
-        } catch (_) {
-          /* ignore if already released */
-        }
+        } catch (_) {}
       }
       setInputTrimDb(state.inputTrimDb, true, true);
     }
@@ -1420,6 +3666,34 @@
     }
   }
 
+  function bindResizeObservers() {
+    const onResize = () => {
+      if (state.activeWorkspace === "calibrate") {
+        renderHarmonicCanvas();
+        drawStrobeCanvas(0);
+      }
+    };
+
+    window.addEventListener("resize", onResize);
+
+    if (typeof window.ResizeObserver === "function" && dom.calHarmonicCanvas && dom.calHarmonicCanvas.parentElement) {
+      const ro = new ResizeObserver(() => {
+        onResize();
+      });
+      ro.observe(dom.calHarmonicCanvas.parentElement);
+    }
+
+    if (typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      tunerAnim.reducedMotion = mq.matches;
+      if (typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", (e) => {
+          tunerAnim.reducedMotion = e.matches;
+        });
+      }
+    }
+  }
+
   /* ------------------------------------------------------------------------
      BOOTSTRAP & NATIVE HYDRATION
      ------------------------------------------------------------------------ */
@@ -1427,13 +3701,16 @@
     if (!bridge.isAvailable()) {
       state.nativeConnected = false;
       state.hostMode = "preview";
+      loadPreviewProfilesFromStorage();
       renderHostAndRuntimeMode();
       renderTelemetry();
+      renderAllCalibration();
       return;
     }
 
     state.nativeConnected = true;
     state.hostMode = "standalone";
+    renderCalibrationStatusDot();
 
     bridge.on("telemetry", (payload) => {
       applyTelemetry(payload);
@@ -1441,6 +3718,10 @@
 
     bridge.on("state", (payload) => {
       applyNativeState(payload);
+    });
+
+    bridge.on("calibration", (payload) => {
+      applyCalibrationPayload(payload);
     });
 
     renderHostAndRuntimeMode();
@@ -1459,26 +3740,42 @@
         renderHostAndRuntimeMode();
         renderTelemetry();
       });
+
+    bridge
+      .getCalibrationState()
+      .then((calState) => {
+        if (calState && typeof calState === "object") {
+          applyCalibrationPayload(calState);
+        }
+      })
+      .catch(() => {});
+
+    refreshCalibrationProfilesList();
   }
 
   function init() {
     cacheDom();
     state.theme = readSavedTheme();
+    refreshCanvasTokens();
 
     buildTopbarMeterSegments();
     buildTapAMeterSegments();
     buildTrimKnobTicks();
+    buildCalNeedleTicks();
 
     bindWorkspaceControls();
     bindThemeSwitcher();
+    bindAudioIoPopover();
+    bindCalibrationControls();
     bindInputTrimKnob();
     bindHardwareSwitches();
+    bindResizeObservers();
 
     renderTheme();
     renderWorkspaceTabs();
     renderInputTrim();
     renderDcFilter();
-    renderTuningPresetWorkspace();
+    renderAllCalibration();
     renderHostAndRuntimeMode();
     renderTelemetry();
 
@@ -1490,7 +3787,10 @@
       setTheme: (theme) => setTheme(theme, true),
       setWorkspace: (workspace) => setWorkspace(workspace),
       applyState: (payload) => applyNativeState(payload),
-      applyTelemetry: (payload) => applyTelemetry(payload)
+      applyTelemetry: (payload) => applyTelemetry(payload),
+      applyCalibration: (payload) => applyCalibrationPayload(payload),
+      openAudioIo: (open) => setAudioPopoverOpen(open !== false),
+      triggerPreviewPluck: () => triggerPreviewPluck()
     };
   }
 

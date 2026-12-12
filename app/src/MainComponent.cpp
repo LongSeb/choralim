@@ -2,9 +2,12 @@
 
 #include "MainComponent.h"
 
-#include <ChoralimWebUI.h>
 #include <choralim/core/version.hpp>
+#include <choralim/shell/ProfileStore.h>
+#include <choralim/shell/VarHelpers.h>
+#include <choralim/shell/WebUiResources.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -21,12 +24,18 @@ constexpr const char* kInputTrimKey = "inputTrimDb";
 constexpr const char* kDcFilterKey = "dcFilterEnabled";
 constexpr const char* kMonitorKey = "monitorEnabled";
 constexpr const char* kAudioDeviceKey = "audioDeviceState";
+constexpr const char* kInputChannelKey = "inputChannelIndex";
+constexpr const char* kActiveProfileKey = "activeProfileId";
+constexpr const char* kFret12PassKey = "calibrationEnableFret12Pass";
+constexpr const char* kPlucksPerStringKey = "calibrationPlucksPerString";
 
 constexpr const char* kThemeObsidianAmber = "obsidian-amber";
 constexpr const char* kThemeRoyalPurple = "royal-purple";
 constexpr const char* kMode = "standalone";
 
 constexpr int kTelemetryHz = 60;
+constexpr int kCalibrationEmitDivider = 2;                     // ~30 Hz calibration updates
+constexpr int kTelemetryWorkerDivider = 6;                     // ~10 Hz worker stats
 constexpr int kDeviceStatusRefreshTicks = kTelemetryHz;        // ~1 s
 constexpr int kWebViewRevealFallbackTicks = kTelemetryHz * 3 / 2; // ~1.5 s
 constexpr int kDefaultWidth = 1440;
@@ -56,96 +65,8 @@ std::unique_ptr<juce::PropertiesFile> createSettingsFile()
     return std::make_unique<juce::PropertiesFile>(options);
 }
 
-/// Accepts JS numbers (int / double) and numeric strings; rejects NaN / Inf.
-[[maybe_unused]] std::optional<double> numberFromVar(const juce::var& value)
-{
-    double number = 0.0;
-
-    if (value.isDouble() || value.isInt() || value.isInt64())
-        number = static_cast<double>(value);
-    else if (value.isString() && value.toString().trim().containsOnly("+-.0123456789eE"))
-        number = value.toString().getDoubleValue();
-    else
-        return std::nullopt;
-
-    if (!std::isfinite(number))
-        return std::nullopt;
-
-    return number;
-}
-
-[[maybe_unused]] std::optional<bool> boolFromVar(const juce::var& value)
-{
-    if (value.isBool() || value.isInt() || value.isInt64() || value.isDouble())
-        return static_cast<bool>(value);
-
-    if (value.isString()) {
-        const auto text = value.toString().trim();
-        if (text.equalsIgnoreCase("true") || text == "1")
-            return true;
-        if (text.equalsIgnoreCase("false") || text == "0")
-            return false;
-    }
-
-    return std::nullopt;
-}
-
-#if JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE
-
-const char* mimeTypeForFile(const juce::String& fileName)
-{
-    const auto extension = fileName.fromLastOccurrenceOf(".", false, false).toLowerCase();
-
-    if (extension == "html" || extension == "htm") return "text/html";
-    if (extension == "css")                        return "text/css";
-    if (extension == "js" || extension == "mjs")   return "application/javascript";
-    if (extension == "json")                       return "application/json";
-    if (extension == "svg")                        return "image/svg+xml";
-    if (extension == "png")                        return "image/png";
-    if (extension == "woff2")                      return "font/woff2";
-    if (extension == "woff")                       return "font/woff";
-    return "application/octet-stream";
-}
-
-/// Serves the ChoralimWebUI binary-data bundle. Requests arrive as paths ("/", "/index.html",
-/// "/styles/tokens.css", "/src/bridge.js"), possibly with a scheme/host prefix or a query string.
-/// juce_add_binary_data records only basenames in originalFilenames, so the request's basename
-/// is matched against that table and resolved through getNamedResource().
-std::optional<juce::WebBrowserComponent::Resource> serveWebUiResource(const juce::String& url)
-{
-    auto path = url.upToFirstOccurrenceOf("?", false, false).upToFirstOccurrenceOf("#", false, false);
-
-    if (path.contains("://"))
-        path = path.fromFirstOccurrenceOf("://", false, false).fromFirstOccurrenceOf("/", true, false);
-
-    if (path.isEmpty() || path.endsWithChar('/'))
-        path += "index.html";
-
-    const auto fileName = path.fromLastOccurrenceOf("/", false, false);
-    if (fileName.isEmpty())
-        return std::nullopt;
-
-    for (int index = 0; index < ChoralimWebUI::namedResourceListSize; ++index) {
-        if (fileName != juce::String { ChoralimWebUI::originalFilenames[index] })
-            continue;
-
-        int size = 0;
-        const char* data = ChoralimWebUI::getNamedResource(ChoralimWebUI::namedResourceList[index], size);
-        if (data == nullptr || size <= 0)
-            return std::nullopt;
-
-        const auto* bytes = reinterpret_cast<const std::byte*>(data);
-
-        juce::WebBrowserComponent::Resource resource;
-        resource.data.assign(bytes, bytes + size);
-        resource.mimeType = mimeTypeForFile(fileName);
-        return resource;
-    }
-
-    return std::nullopt;
-}
-
-#endif // JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE
+using shell::boolFromVar;
+using shell::numberFromVar;
 
 } // namespace
 
@@ -185,6 +106,25 @@ MainComponent::MainComponent()
     engine_.setInputTrimDb(static_cast<float>(settings_->getDoubleValue(kInputTrimKey, 0.0)));
     engine_.setDcFilterEnabled(settings_->getBoolValue(kDcFilterKey, true));
     engine_.setMonitorEnabled(settings_->getBoolValue(kMonitorKey, false));
+    engine_.setInputChannelIndex(settings_->getIntValue(kInputChannelKey, 0));
+
+    // Calibration: options first (loadProfile keeps them), then the last active saved profile.
+    calibrationOptions_.enableFret12Pass = settings_->getBoolValue(kFret12PassKey, false);
+    calibrationOptions_.plucksPerString = std::clamp(settings_->getIntValue(kPlucksPerStringKey, 2), 1, 3);
+
+    activeProfileId_ = settings_->getValue(kActiveProfileKey, {}).trim();
+    std::optional<core::GuitarProfile> startupProfile;
+    if (activeProfileId_.isNotEmpty()) {
+        startupProfile = shell::profiles::loadProfile(activeProfileId_);
+        if (!startupProfile.has_value())
+            activeProfileId_.clear(); // deleted / unreadable: start an unsaved session
+    }
+    shell::restoreSession(engine_.getCalibrationSession(),
+                          calibrationOptions_,
+                          startupProfile.has_value() ? &*startupProfile : nullptr);
+
+    calibrationBridge_ = std::make_unique<shell::CalibrationBridge>(static_cast<shell::CalibrationHost&>(*this),
+                                                                     [this] { emitStateIfVisible(); });
 
     const auto savedDeviceState = settings_->getXmlValue(kAudioDeviceKey);
     audioError_ = engine_.start(savedDeviceState.get());
@@ -211,7 +151,7 @@ MainComponent::MainComponent()
 
     options = options.withNativeIntegrationEnabled()
                   .withKeepPageLoadedWhenBrowserIsHidden()
-                  .withResourceProvider([](const juce::String& url) { return serveWebUiResource(url); })
+                  .withResourceProvider([](const juce::String& url) { return shell::serveWebUiResource(url); })
                   .withNativeFunction("setTheme",
                                       [this](const Args& args, Completion completion) {
                                           if (args.size() > 0 && isValidTheme(args[0].toString())) {
@@ -259,7 +199,21 @@ MainComponent::MainComponent()
                   .withNativeFunction("getInitialState",
                                       [this](const Args&, Completion completion) {
                                           completion(createStatePayload());
+                                      })
+                  .withNativeFunction("getAudioDevices",
+                                      [this](const Args& args, Completion completion) {
+                                          const auto type = args.size() > 0 && args[0].isString()
+                                                                ? args[0].toString().trim()
+                                                                : juce::String {};
+                                          completion(engine_.getAudioDevicesJson(type));
+                                      })
+                  .withNativeFunction("setAudioConfig",
+                                      [this](const Args& args, Completion completion) {
+                                          const juce::var configArg = args.size() > 0 ? args[0] : juce::var {};
+                                          completion(applyAudioConfigFromVar(configArg));
                                       });
+
+    options = calibrationBridge_->addNativeFunctions(std::move(options));
 
     webView_ = std::make_unique<StudioWebView>(options, [this] {
         pageLoaded_ = true;
@@ -330,15 +284,46 @@ void MainComponent::timerCallback()
     if (timerTicks_ % kDeviceStatusRefreshTicks == 0)
         refreshDeviceStatus();
 
-    if (webView_ != nullptr && pageLoaded_ && webView_->isShowing())
+    if (webView_ != nullptr && pageLoaded_ && webView_->isShowing()) {
         webView_->emitEventIfBrowserIsVisible("telemetry", createTelemetryPayload());
+
+        if (timerTicks_ % kCalibrationEmitDivider == 0) {
+            webView_->emitEventIfBrowserIsVisible("calibration", calibrationBridge_->createEventPayload());
+
+            if (calibrationBridge_->consumeSummaryChange())
+                webView_->emitEventIfBrowserIsVisible("state", createStatePayload());
+        }
+    }
 }
 
 void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* /*source*/)
 {
     // AudioDeviceManager broadcasts on device / sample-rate / buffer-size changes.
     refreshDeviceStatus();
+    emitStateIfVisible();
+}
 
+void MainComponent::setActiveProfileId(const juce::String& profileId)
+{
+    activeProfileId_ = profileId.trim();
+    if (settings_ != nullptr) {
+        settings_->setValue(kActiveProfileKey, activeProfileId_);
+        settings_->saveIfNeeded();
+    }
+}
+
+void MainComponent::setCalibrationOptions(const shell::CalibrationOptions& options)
+{
+    calibrationOptions_ = options;
+    calibrationOptions_.plucksPerString = std::clamp(calibrationOptions_.plucksPerString, 1, 3);
+    if (settings_ != nullptr) {
+        settings_->setValue(kFret12PassKey, calibrationOptions_.enableFret12Pass);
+        settings_->setValue(kPlucksPerStringKey, calibrationOptions_.plucksPerString);
+    }
+}
+
+void MainComponent::emitStateIfVisible()
+{
     if (webView_ != nullptr && pageLoaded_ && webView_->isShowing())
         webView_->emitEventIfBrowserIsVisible("state", createStatePayload());
 }
@@ -359,6 +344,10 @@ void MainComponent::saveSettings()
     settings_->setValue(kInputTrimKey, static_cast<double>(engine_.getInputTrimDb()));
     settings_->setValue(kDcFilterKey, engine_.isDcFilterEnabled());
     settings_->setValue(kMonitorKey, engine_.isMonitorEnabled());
+    settings_->setValue(kInputChannelKey, engine_.getInputChannelIndex());
+    settings_->setValue(kActiveProfileKey, activeProfileId_);
+    settings_->setValue(kFret12PassKey, calibrationOptions_.enableFret12Pass);
+    settings_->setValue(kPlucksPerStringKey, calibrationOptions_.plucksPerString);
 
     if (const auto deviceState = engine_.createDeviceStateXml())
         settings_->setValue(kAudioDeviceKey, deviceState.get());
@@ -366,24 +355,110 @@ void MainComponent::saveSettings()
     settings_->saveIfNeeded();
 }
 
+juce::var MainComponent::applyAudioConfigFromVar(const juce::var& configObj)
+{
+    juce::String deviceType = deviceStatus_.deviceType;
+    juce::String inputDevice = deviceStatus_.inputDeviceName;
+    juce::String outputDevice = deviceStatus_.outputDeviceName;
+    int inputChannelIndex = engine_.getInputChannelIndex();
+    double sampleRate = deviceStatus_.sampleRate;
+    int bufferSize = deviceStatus_.bufferSize;
+
+    if (const auto* obj = configObj.getDynamicObject()) {
+        if (obj->hasProperty("deviceType"))
+            deviceType = obj->getProperty("deviceType").toString().trim();
+        if (obj->hasProperty("inputDevice"))
+            inputDevice = obj->getProperty("inputDevice").toString().trim();
+        if (obj->hasProperty("outputDevice"))
+            outputDevice = obj->getProperty("outputDevice").toString().trim();
+
+        if (obj->hasProperty("inputChannelIndex")) {
+            if (const auto ch = numberFromVar(obj->getProperty("inputChannelIndex")))
+                inputChannelIndex = std::max(0, static_cast<int>(std::lround(*ch)));
+        } else if (obj->hasProperty("inputChannel")) {
+            if (const auto ch = numberFromVar(obj->getProperty("inputChannel")))
+                inputChannelIndex = std::max(0, static_cast<int>(std::lround(*ch)));
+        }
+
+        if (obj->hasProperty("sampleRate")) {
+            if (const auto sr = numberFromVar(obj->getProperty("sampleRate")))
+                sampleRate = *sr;
+        }
+
+        if (obj->hasProperty("bufferSize")) {
+            if (const auto bs = numberFromVar(obj->getProperty("bufferSize")))
+                bufferSize = static_cast<int>(std::lround(*bs));
+        }
+    }
+
+    const auto error = engine_.applyAudioConfig(deviceType,
+                                                inputDevice,
+                                                outputDevice,
+                                                inputChannelIndex,
+                                                sampleRate,
+                                                bufferSize);
+
+    if (error.isEmpty()) {
+        audioError_.clear();
+        if (settings_ != nullptr) {
+            settings_->setValue(kInputChannelKey, engine_.getInputChannelIndex());
+            if (const auto deviceState = engine_.createDeviceStateXml())
+                settings_->setValue(kAudioDeviceKey, deviceState.get());
+            settings_->saveIfNeeded();
+        }
+    } else {
+        audioError_ = error;
+    }
+
+    refreshDeviceStatus();
+    emitStateIfVisible();
+
+    juce::DynamicObject::Ptr res { new juce::DynamicObject() };
+    res->setProperty("ok", error.isEmpty());
+    res->setProperty("error", error);
+    res->setProperty("state", createStatePayload());
+    return juce::var { res.get() };
+}
+
 //==============================================================================================
 juce::var MainComponent::createStatePayload() const
 {
-    auto* state = new juce::DynamicObject();
+    const auto calSnapshot = engine_.getCalibrationSession().getSnapshot();
+    const bool calibrated = calSnapshot.profile.isFullyCalibrated();
+    const auto profileName = shell::toJuceString(calSnapshot.profile.instrument.name);
+
+    juce::String channelLabel;
+    if (deviceStatus_.isOpen && deviceStatus_.inputChannelActive) {
+        channelLabel = "CH " + juce::String(deviceStatus_.inputChannelIndex + 1);
+        if (deviceStatus_.inputChannelName.isNotEmpty())
+            channelLabel += juce::String::fromUTF8(" \xC2\xB7 ") + deviceStatus_.inputChannelName;
+    }
+
+    juce::DynamicObject::Ptr state { new juce::DynamicObject() };
     state->setProperty("theme", theme_);
     state->setProperty("inputTrimDb", static_cast<double>(engine_.getInputTrimDb()));
     state->setProperty("dcFilterEnabled", engine_.isDcFilterEnabled());
     state->setProperty("monitorEnabled", engine_.isMonitorEnabled());
     state->setProperty("deviceName", deviceStatus_.deviceName);
     state->setProperty("deviceType", deviceStatus_.deviceType);
+    state->setProperty("inputDeviceName", deviceStatus_.inputDeviceName);
+    state->setProperty("outputDeviceName", deviceStatus_.outputDeviceName);
+    state->setProperty("inputChannelIndex", deviceStatus_.inputChannelIndex);
+    state->setProperty("inputChannelName", deviceStatus_.inputChannelName);
+    state->setProperty("inputChannelActive", deviceStatus_.inputChannelActive);
+    state->setProperty("numInputChannels", deviceStatus_.numInputChannels);
+    state->setProperty("channelLabel", channelLabel);
     state->setProperty("deviceOpen", deviceStatus_.isOpen);
     state->setProperty("sampleRate", deviceStatus_.sampleRate);
     state->setProperty("bufferSize", deviceStatus_.bufferSize);
     state->setProperty("latencyMs", deviceStatus_.latencyMs);
     state->setProperty("audioError", audioError_);
+    state->setProperty("activeProfileName", profileName);
+    state->setProperty("calibrated", calibrated);
+    state->setProperty("activeProfileId", activeProfileId_);
     state->setProperty("version", juce::String { core::kVersionString });
     state->setProperty("mode", kMode);
-    return juce::var { state };
+    return juce::var { state.get() };
 }
 
 juce::var MainComponent::createTelemetryPayload() const
@@ -402,6 +477,12 @@ juce::var MainComponent::createTelemetryPayload() const
     telemetry->setProperty("inputTrimDb", static_cast<double>(engine_.getInputTrimDb()));
     telemetry->setProperty("monitorEnabled", engine_.isMonitorEnabled());
     telemetry->setProperty("deviceOpen", deviceStatus_.isOpen);
+    telemetry->setProperty("inputChannelActive", deviceStatus_.inputChannelActive);
+    if (timerTicks_ % kTelemetryWorkerDivider == 0) {
+        const auto worker = engine_.getWorkerStats();
+        telemetry->setProperty("tapAConsumedSamples", static_cast<juce::int64>(worker.consumedSamples));
+        telemetry->setProperty("analysisWorkerRunning", worker.running);
+    }
     telemetry->setProperty("mode", kMode);
     return juce::var { telemetry };
 }

@@ -44,6 +44,12 @@ double sanitizeReference(double referenceA4Hz) noexcept
                                                                  : Tuning::kDefaultReferenceA4Hz;
 }
 
+std::uint8_t nearestMidiNote(double hz, double referenceA4Hz) noexcept
+{
+    const double midi = std::round(Tuning::hzToMidi(hz, referenceA4Hz));
+    return static_cast<std::uint8_t>(std::clamp(midi, 0.0, static_cast<double>(kMaxMidiNote)));
+}
+
 } // namespace
 
 Tuning::Tuning() noexcept : Tuning(kDefaultPresetIndex, kDefaultReferenceA4Hz) {}
@@ -98,13 +104,40 @@ void Tuning::setReferenceA4Hz(double hz) noexcept
     if (std::isnan(hz))
         return;
     referenceA4Hz_ = std::clamp(hz, kMinReferenceA4Hz, kMaxReferenceA4Hz);
+
+    // Exact-Hz overrides are absolute; only their nearest-note labels move.
+    for (std::size_t i = 0; i < static_cast<std::size_t>(stringCount_); ++i) {
+        if (hzOverrides_[i] > 0.0)
+            midiNotes_[i] = nearestMidiNote(hzOverrides_[i], referenceA4Hz_);
+    }
 }
 
 void Tuning::setStringMidi(std::uint8_t stringNumber, std::uint8_t midiNote) noexcept
 {
     if (stringNumber < 1 || stringNumber > stringCount_)
         return;
-    midiNotes_[static_cast<std::size_t>(stringNumber - 1)] = std::min(midiNote, kMaxMidiNote);
+    const auto idx = static_cast<std::size_t>(stringNumber - 1);
+    midiNotes_[idx] = std::min(midiNote, kMaxMidiNote);
+    hzOverrides_[idx] = 0.0;
+}
+
+bool Tuning::setStringHz(std::uint8_t stringNumber, double targetHz) noexcept
+{
+    if (stringNumber < 1 || stringNumber > stringCount_)
+        return false;
+    if (!std::isfinite(targetHz) || targetHz < kMinStringHz || targetHz > kMaxStringHz)
+        return false;
+    const auto idx = static_cast<std::size_t>(stringNumber - 1);
+    hzOverrides_[idx] = targetHz;
+    midiNotes_[idx] = nearestMidiNote(targetHz, referenceA4Hz_);
+    return true;
+}
+
+bool Tuning::hasStringHzOverride(std::uint8_t stringNumber) const noexcept
+{
+    if (stringNumber < 1 || stringNumber > stringCount_)
+        return false;
+    return hzOverrides_[static_cast<std::size_t>(stringNumber - 1)] > 0.0;
 }
 
 StringSpec Tuning::stringSpec(std::uint8_t stringNumber) const noexcept
@@ -118,14 +151,19 @@ StringSpec Tuning::stringSpec(std::uint8_t stringNumber) const noexcept
         return spec;
     }
 
-    spec.midiNote = midiNotes_[static_cast<std::size_t>(stringNumber - 1)];
-    spec.targetHz = midiToHz(static_cast<double>(spec.midiNote), referenceA4Hz_);
+    const auto idx = static_cast<std::size_t>(stringNumber - 1);
+    spec.midiNote = midiNotes_[idx];
+    spec.targetHz = (hzOverrides_[idx] > 0.0)
+        ? hzOverrides_[idx]
+        : midiToHz(static_cast<double>(spec.midiNote), referenceA4Hz_);
     return spec;
 }
 
 bool Tuning::isCustom() const noexcept
 {
-    return midiNotes_ != kPresets[presetIndex_].midiNotes;
+    if (midiNotes_ != kPresets[presetIndex_].midiNotes)
+        return true;
+    return std::any_of(hzOverrides_.begin(), hzOverrides_.end(), [](double hz) { return hz > 0.0; });
 }
 
 std::string_view Tuning::presetId() const noexcept

@@ -4,7 +4,7 @@
 //
 //  * Reports 0 samples of latency and never writes to channels that carry DAW input, so the track
 //    passes through bit-identically.
-//  * Channel 0 is tapped as the pristine Dry DI into choralim::core::DualPathRouter (Tap A), with
+//  * The selected input channel (default 0) is tapped as the pristine Dry DI into choralim::core::DualPathRouter (Tap A), with
 //    the host's AudioPlayHead (tempo, PPQ, time signature, transport) captured per block in an
 //    AudioBlockMetadata record — all without heap allocation, locks, I/O or exceptions.
 //
@@ -13,12 +13,21 @@
 //  * prepareToPlay / releaseResources     : host (never concurrent with processBlock).
 //  * parameter setters / getters / state  : any thread (atomics).
 //  * getRouter().popTapA*                 : a single consumer. When running inside a real plugin
-//    wrapper (VST3 / AU) the processor owns that consumer thread; when constructed directly (unit
-//    tests, wrapperType_Undefined) no consumer is started and the caller drains Tap A itself.
+//    wrapper (VST3 / AU) the processor owns that consumer (shell::TapAWorker, the calibration
+//    worker); when constructed directly (unit tests, wrapperType_Undefined) no worker is started
+//    and the caller drains Tap A itself.
+//  * CalibrationHost (profile id / options) : message thread or host state thread (locked).
+//
+// DAW project state (getStateInformation) embeds the active calibrated profile JSON, so a session
+// recalls exactly the calibration it was tracked with even if the shared profile file on disk was
+// later re-calibrated or deleted. setStateInformation prefers that embedded profile, falls back to
+// the saved profile id on disk, and otherwise resets to an uncalibrated session with no id.
 #pragma once
 
 #include <choralim/core/audio_block_metadata.hpp>
+#include <choralim/core/calibration_session.hpp>
 #include <choralim/core/dual_path_router.hpp>
+#include <choralim/shell/CalibrationHost.h>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -26,7 +35,11 @@
 #include <cstdint>
 #include <memory>
 
-class ChoralimPluginProcessor final : public juce::AudioProcessor {
+namespace choralim::shell {
+class TapAWorker;
+}
+
+class ChoralimPluginProcessor final : public juce::AudioProcessor, public choralim::shell::CalibrationHost {
 public:
     static constexpr const char* kThemeObsidianAmber = "obsidian-amber";
     static constexpr const char* kThemeRoyalPurple = "royal-purple";
@@ -64,6 +77,12 @@ public:
     [[nodiscard]] choralim::core::DualPathRouter& getRouter() noexcept { return *router_; }
     [[nodiscard]] const choralim::core::DualPathRouter& getRouter() const noexcept { return *router_; }
 
+    [[nodiscard]] choralim::core::CalibrationSession& getCalibrationSession() noexcept { return *calibrationSession_; }
+    [[nodiscard]] const choralim::core::CalibrationSession& getCalibrationSession() const noexcept
+    {
+        return *calibrationSession_;
+    }
+
     [[nodiscard]] choralim::core::TelemetrySnapshot getTelemetrySnapshot() const noexcept;
 
     void setInputTrimDb(float trimDb) noexcept;
@@ -80,8 +99,33 @@ public:
     void setTheme(const juce::String& theme) noexcept;
     [[nodiscard]] juce::String getTheme() const;
 
-    /// Total Tap A samples drained by the processor-owned consumer (0 when none is running).
+    /// 0-based DAW input channel fed to Tap A (clamped on the audio thread to the bus width).
+    void setTapAInputChannel(int channelIndex) noexcept;
+    [[nodiscard]] int getTapAInputChannel() const noexcept;
+
+    // ---- choralim::shell::CalibrationHost (message / state threads) -------------------------
+    choralim::core::CalibrationSession& calibrationSession() override { return *calibrationSession_; }
+
+    /// Associated guitar profile ID persisted in DAW project state.
+    void setActiveProfileId(const juce::String& profileId) override;
+    [[nodiscard]] juce::String getActiveProfileId() const override;
+
+    [[nodiscard]] choralim::shell::CalibrationOptions getCalibrationOptions() const override;
+    void setCalibrationOptions(const choralim::shell::CalibrationOptions& options) override;
+
+    /// Total Tap A samples drained by the processor-owned worker (0 when none is running).
     [[nodiscard]] std::uint64_t getTapAConsumedSamples() const noexcept;
+
+    /// True while the processor-owned calibration worker thread is running.
+    [[nodiscard]] bool isAnalysisWorkerRunning() const noexcept;
+
+    /// Host transport captured with the most recent Tap A block (bpm 0 when unknown).
+    struct HostTransport {
+        double bpm = 0.0;
+        bool isPlaying = false;
+        bool isRecording = false;
+    };
+    [[nodiscard]] HostTransport getLastHostTransport() const noexcept;
 
     /// Incremented whenever host state is restored so open editors push a "state" sync.
     [[nodiscard]] std::uint64_t getStateRevision() const noexcept
@@ -90,17 +134,26 @@ public:
     }
 
 private:
-    class TapAConsumer;
-
-    void startConsumerIfHosted();
-    void stopConsumer();
+    void startWorkerIfHosted();
+    void stopWorker();
 
     // Heap-held: the router's cache-line-aligned rings would otherwise over-align the processor.
     // Allocated once in the constructor, never on the audio thread.
     std::unique_ptr<choralim::core::DualPathRouter> router_;
-    std::unique_ptr<TapAConsumer> consumer_;
+    std::unique_ptr<choralim::core::CalibrationSession> calibrationSession_;
+    std::atomic<double> sampleRate_ { 48000.0 };
     std::atomic<int> themeIndex_ { 0 }; // 0 = obsidian-amber, 1 = royal-purple
     std::atomic<std::uint64_t> stateRevision_ { 0 };
+    std::atomic<int> tapAInputChannel_ { 0 };
+
+    // Message / state-serialization threads only (never touched from processBlock).
+    mutable juce::CriticalSection profileStateLock_;
+    juce::String activeProfileId_;
+    choralim::shell::CalibrationOptions calibrationOptions_;
+
+    // Declared after router_, calibrationSession_ and sampleRate_ so destruction stops the
+    // worker thread before those references go out of scope.
+    std::unique_ptr<choralim::shell::TapAWorker> worker_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChoralimPluginProcessor)
 };

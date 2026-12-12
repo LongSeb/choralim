@@ -22,6 +22,11 @@ add_library(choralim-core STATIC
     src/rt_safety.cpp
     src/dual_path_router.cpp
     src/tuning.cpp
+    src/fft.cpp
+    src/pitch_tracker.cpp
+    src/guitar_profile.cpp
+    src/calibration_analyzer.cpp
+    src/calibration_session.cpp
 )
 add_library(choralim::core ALIAS choralim-core)
 

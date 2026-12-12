@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <html lang="en" data-theme="obsidian-amber">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Choralim — Guitar Transcription Studio</title>
   <script>
     (function () {
@@ -17,8 +17,8 @@
       }
     })();
   </script>
-  <link rel="stylesheet" href="styles/tokens.css" />
-  <link rel="stylesheet" href="styles/studio.css" />
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/studio.css">
 </head>
 <body>
   <div class="studio-shell">
@@ -26,9 +26,9 @@
     <!-- ====================================================================
          52px PERSISTENT STUDIO TOP BAR
          ==================================================================== -->
-    <header class="studio-topbar" role="banner">
+    <header class="studio-topbar">
       <div class="topbar-left">
-        <div class="brand-lockup" aria-label="Choralim Guitar Transcription Studio">
+        <div class="brand-lockup" role="img" aria-label="Choralim Guitar Transcription Studio">
           <svg class="brand-emblem" width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <line class="brand-emblem-axis" x1="2" y1="10" x2="18" y2="10" stroke-width="1" />
             <line class="brand-emblem-rule" x1="7.5" y1="3" x2="7.5" y2="17" stroke-width="1" />
@@ -43,10 +43,10 @@
         <nav class="workspace-nav" role="tablist" aria-label="Studio Workspaces">
           <button
             type="button"
-            class="ws-tab"
+            class="ws-tab is-active"
             id="tab-calibrate"
             role="tab"
-            aria-selected="false"
+            aria-selected="true"
             aria-controls="workspace-calibrate"
             data-workspace="calibrate"
             title="Calibration Studio (Ctrl+1 / Cmd+1)">
@@ -57,10 +57,10 @@
 
           <button
             type="button"
-            class="ws-tab is-active"
+            class="ws-tab"
             id="tab-signal"
             role="tab"
-            aria-selected="true"
+            aria-selected="false"
             aria-controls="workspace-signal"
             data-workspace="signal"
             title="Signal Routing &amp; Dry DI Split (Ctrl+2 / Cmd+2)">
@@ -120,21 +120,138 @@
 
         <div class="topbar-divider" aria-hidden="true"></div>
 
-        <!-- Flush Audio Clock Readout -->
-        <div class="io-clock-strip" id="ioStatusPill" title="Sample Rate, Buffer Size, and Round-Trip Latency">
-          <span class="io-telemetry-text mono" id="ioTelemetryText">48.0 kHz · 128 smp · 5.3 ms</span>
-          <span class="io-mode-tag mono is-preview" id="ioModeBadge">PREVIEW</span>
+        <!-- Interactive Audio Interface I/O Trigger & Anchored Popover -->
+        <div class="io-popover-anchor">
+          <button
+            type="button"
+            class="io-trigger-btn"
+            id="ioPopoverTrigger"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="audioIoPopover"
+            title="Configure Audio Interface I/O, Sample Rate, and Buffer Size">
+            <span class="sr-only" id="ioAccessibleLabel">Audio interface settings</span>
+            <span class="io-device-chip" id="ioDeviceChip" hidden></span>
+            <span class="io-telemetry-text mono" id="ioTelemetryText">Audio I/O</span>
+            <span class="io-mode-tag mono is-preview" id="ioModeBadge">PREVIEW</span>
+            <svg class="io-trigger-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" />
+            </svg>
+          </button>
+
+          <div
+            class="io-popover"
+            id="audioIoPopover"
+            role="dialog"
+            aria-modal="false"
+            aria-labelledby="ioPopoverTitle"
+            hidden>
+            <div class="io-popover-head">
+              <div class="io-popover-head-left">
+                <h2 class="io-popover-title" id="ioPopoverTitle">Audio Interface I/O</h2>
+                <span class="io-popover-rtl mono" id="ioPopoverRtl">&mdash;</span>
+              </div>
+              <button
+                type="button"
+                class="io-close-btn"
+                id="ioPopoverCloseBtn"
+                aria-label="Close Audio Interface I/O settings">
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" />
+                </svg>
+              </button>
+            </div>
+
+            <div class="io-error-banner" id="ioErrorBanner" role="alert" hidden>
+              <span class="io-error-glyph" aria-hidden="true">&#9670;</span>
+              <span class="io-error-text" id="ioErrorText"></span>
+            </div>
+
+            <!-- Standalone Hardware Audio I/O Configuration -->
+            <div class="io-popover-body" id="ioStandaloneForm">
+              <div class="io-field">
+                <label class="io-field-label mono" for="ioDriverSelect">DRIVER / BACKEND</label>
+                <select class="studio-select" id="ioDriverSelect"></select>
+              </div>
+
+              <div class="io-field">
+                <label class="io-field-label mono" for="ioInputDeviceSelect">INPUT DEVICE</label>
+                <select class="studio-select" id="ioInputDeviceSelect"></select>
+              </div>
+
+              <div class="io-field">
+                <label class="io-field-label mono" for="ioOutputDeviceSelect">OUTPUT DEVICE</label>
+                <select class="studio-select" id="ioOutputDeviceSelect"></select>
+              </div>
+
+              <div class="io-field">
+                <label class="io-field-label mono" for="ioInputChannelSelect">INPUT CHANNEL</label>
+                <select class="studio-select mono" id="ioInputChannelSelect"></select>
+              </div>
+
+              <div class="io-field">
+                <div class="io-field-row-head">
+                  <span class="io-field-label mono">SAMPLE RATE</span>
+                  <span class="io-field-meta mono" id="ioRateMeta">kHz</span>
+                </div>
+                <div class="io-seg-row" id="ioSampleRateGroup" role="radiogroup" aria-label="Sample Rate"></div>
+              </div>
+
+              <div class="io-field">
+                <div class="io-field-row-head">
+                  <span class="io-field-label mono">BUFFER SIZE</span>
+                  <span class="io-field-meta mono" id="ioBufferLatencyMeta">samples</span>
+                </div>
+                <div class="io-seg-row" id="ioBufferSizeGroup" role="radiogroup" aria-label="Buffer Size"></div>
+              </div>
+
+              <div class="io-hint" id="ioHint" role="status"></div>
+              <div class="io-popover-footer">
+                <button type="button" class="btn-hairline" id="ioRefreshBtn">Refresh</button>
+                <button type="button" class="btn-primary-accent" id="ioApplyBtn">Apply Audio I/O</button>
+              </div>
+            </div>
+
+            <!-- DAW Insert Mode Read-Only Host Audio Ledger -->
+            <div class="io-popover-body io-daw-panel" id="ioDawReadonlyPanel" hidden>
+              <div class="io-daw-ledger">
+                <div class="io-daw-row">
+                  <span class="io-field-label mono">HOST / FORMAT</span>
+                  <span class="io-daw-val mono" id="ioDawHostVal">DAW Insert</span>
+                </div>
+                <div class="io-daw-row">
+                  <span class="io-field-label mono">SAMPLE RATE</span>
+                  <span class="io-daw-val mono" id="ioDawRateVal">48.0 kHz</span>
+                </div>
+                <div class="io-daw-row">
+                  <span class="io-field-label mono">BLOCK SIZE</span>
+                  <span class="io-daw-val mono" id="ioDawBlockVal">128 smp</span>
+                </div>
+                <div class="io-daw-row">
+                  <span class="io-field-label mono">PLUG-IN DELAY</span>
+                  <span class="io-daw-val mono" id="ioPluginDelay">—</span>
+                </div>
+              </div>
+              <p class="io-daw-note">
+                The DAW sets the device, rate and buffer. Choose which input Choralim analyzes. Track output stays unchanged.
+              </p>
+              <div class="io-field" id="ioDawChannelField">
+                <label class="io-field-label mono" for="ioDawChannelSelect">ANALYSIS INPUT</label>
+                <select class="studio-select mono" id="ioDawChannelSelect"></select>
+                <button type="button" class="btn-primary-accent" id="ioDawApplyBtn">Apply Input</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="topbar-divider" aria-hidden="true"></div>
 
         <!-- Segmented Studio Theme Switcher -->
-        <div class="theme-switcher" role="radiogroup" aria-label="Studio Theme">
+        <div class="theme-switcher" role="group" aria-label="Studio Theme">
           <button
             type="button"
             class="theme-btn is-active"
-            role="radio"
-            aria-checked="true"
+            aria-pressed="true"
             data-theme-choice="obsidian-amber">
             <span class="theme-swatch swatch-obsidian" aria-hidden="true"></span>
             <span>Obsidian</span>
@@ -142,8 +259,7 @@
           <button
             type="button"
             class="theme-btn"
-            role="radio"
-            aria-checked="false"
+            aria-pressed="false"
             data-theme-choice="royal-purple">
             <span class="theme-swatch swatch-royal-purple" aria-hidden="true"></span>
             <span>Royal Purple</span>
@@ -158,93 +274,325 @@
     <main class="workspace-stage">
 
       <!-- ==================================================================
-           WORKSPACE 01: CALIBRATION STUDIO
+           WORKSPACE 01: CALIBRATION STUDIO (DEFAULT ACTIVE)
            ================================================================== -->
       <section
-        class="workspace-view"
+        class="workspace-view is-active"
         id="workspace-calibrate"
         role="tabpanel"
-        aria-labelledby="tab-calibrate"
-        hidden>
-        <div class="workspace-subbar">
-          <div class="subbar-left">
+        aria-labelledby="tab-calibrate">
+
+        <!-- Instrument Configuration Strip (48px Hairline Sub-Header) -->
+        <div class="cal-config-bar">
+          <div class="cal-config-left">
             <h1 class="subbar-title">Calibration Studio</h1>
             <span class="subbar-sep" aria-hidden="true"></span>
-            <span class="subbar-desc">Open fundamental f&#8320; &amp; string stiffness B profiling</span>
+
+            <div class="seg-toggle-group" id="calStringCountGroup" role="group" aria-label="String Count">
+              <button
+                type="button"
+                class="seg-toggle-btn mono is-active"
+                aria-pressed="true"
+                data-string-count="6">6-STR</button>
+              <button
+                type="button"
+                class="seg-toggle-btn mono"
+                aria-pressed="false"
+                data-string-count="7">7-STR</button>
+            </div>
+
+            <div class="cal-inline-field">
+              <label class="cal-micro-label mono" for="calPresetSelect">TUNING</label>
+              <select class="studio-select compact" id="calPresetSelect" aria-label="Tuning Preset">
+                <option value="e-standard">E Standard</option>
+                <option value="drop-d">Drop D</option>
+                <option value="eb-standard">Eb Standard</option>
+                <option value="dadgad">DADGAD</option>
+                <option value="drop-c">Drop C</option>
+                <option value="open-g">Open G</option>
+                <option value="b-standard-7">B Standard (7-Str)</option>
+                <option value="drop-a-7">Drop A (7-Str)</option>
+                <option value="custom" disabled hidden>Custom</option>
+              </select>
+            </div>
           </div>
-          <div class="subbar-right">
-            <span class="subbar-meta mono" id="calActiveStringsBadge">6-STRING</span>
+
+          <div class="cal-config-right">
+            <!-- Draggable / Editable A4 Reference Pitch (415.0 - 466.0 Hz) -->
+            <div class="cal-inline-field">
+              <span class="cal-micro-label mono">A4</span>
+              <div
+                class="cal-a4-control"
+                id="calA4Control"
+                role="spinbutton"
+                tabindex="0"
+                aria-label="Reference pitch A4 in Hz"
+                aria-valuemin="415.0"
+                aria-valuemax="466.0"
+                aria-valuenow="440.0"
+                aria-valuetext="440.0 Hz"
+                title="Drag vertically to adjust A4 reference pitch (415.0 to 466.0 Hz). Double-click to type. Alt-click resets to 440.0 Hz.">
+                <span class="cal-a4-readout mono" id="calA4Readout">440.0 Hz</span>
+              </div>
+              <input
+                  type="text"
+                  inputmode="decimal"
+                  class="cal-a4-input mono"
+                  id="calA4Input"
+                  aria-label="Enter A4 reference pitch in Hz"
+                  hidden>
+            </div>
+
             <span class="subbar-sep" aria-hidden="true"></span>
-            <span class="subbar-meta mono">A4 = 440.0 Hz</span>
+
+            <!-- Scale Length Selector -->
+            <div class="cal-inline-field">
+              <label class="cal-micro-label mono" for="calScaleSelect">SCALE</label>
+              <select class="studio-select compact mono" id="calScaleSelect" aria-label="Scale Length">
+                <option value="635.0" selected>25.0&quot; PRS</option>
+                <option value="647.7">25.5&quot;</option>
+                <option value="628.65">24.75&quot;</option>
+                <option value="673.1">26.5&quot; 7-Str</option>
+              </select>
+            </div>
+
+            <!-- Pickup Label Selector -->
+            <div class="cal-inline-field">
+              <label class="cal-micro-label mono" for="calPickupSelect">PICKUP</label>
+              <select class="studio-select compact" id="calPickupSelect" aria-label="Pickup Position">
+                <option value="Neck" selected>Neck</option>
+                <option value="Pos 4">Pos 4</option>
+                <option value="Middle">Middle</option>
+                <option value="Pos 2">Pos 2</option>
+                <option value="Bridge">Bridge</option>
+                <option value="Split Coil">Split Coil</option>
+              </select>
+            </div>
+
+            <!-- 12th-Fret Pro Pass Switch -->
+            <button
+              type="button"
+              class="cal-pro-switch"
+              id="calFret12Toggle"
+              role="switch"
+              aria-checked="false"
+              title="After the open strings, play each string fretted at the 12th fret to measure how its overtones change.">
+              <span class="cal-pro-led" aria-hidden="true"></span>
+              <span class="mono">12TH FRET</span>
+            </button>
           </div>
         </div>
 
-        <div class="calibrate-grid">
-          <div class="calibrate-presets-pane">
-            <div class="pane-section-head">
-              <h2 class="pane-section-title">Tuning Presets</h2>
-              <span class="pane-section-meta mono">6 &amp; 7-STRING</span>
-            </div>
-
-            <div class="preset-matrix" id="tuningPresetMatrix" role="radiogroup" aria-label="Guitar Tuning Presets">
+        <!-- Per-String Manual Note Override Rail -->
+        <div class="cal-strings-strip">
+          <div class="cal-strings-strip-left">
+            <span class="cal-micro-label mono">TARGETS <span class="cal-hz-label">(Hz)</span></span>
+            <div class="cal-string-chips" id="calStringNoteChips" role="group" aria-label="Target note and frequency in Hz for each string">
               <!-- Populated deterministically by bridge.js -->
-            </div>
-
-            <div class="physics-spec-footer">
-              <span class="physics-formula mono">f&#8345; = n &middot; f&#8320; &middot; &radic;(1 + B&middot;n&sup2;)</span>
-              <p class="physics-note">
-                Open pluck and 12th-fret harmonic measure string stiffness B and pickup comb notches per string.
-              </p>
             </div>
           </div>
 
-          <div class="calibrate-targets-pane">
-            <div class="pane-section-head">
-              <h2 class="pane-section-title" id="calPresetHeading">E Standard</h2>
-              <span class="pane-section-meta mono" id="calPresetNotesBadge">E2 A2 D3 G3 B3 E4</span>
-            </div>
+          <div class="cal-strings-strip-right">
+            <span class="cal-custom-tag mono" id="calCustomBadge" hidden>CUSTOM</span>
+            <button type="button" class="btn-ghost-xs mono" id="calResetTuningBtn" hidden>Reset tuning</button>
+          </div>
+        </div>
 
-            <div class="string-table-head mono" aria-hidden="true">
-              <span>STR</span>
-              <span>NOTE</span>
-              <span>OPEN f&#8320;</span>
-              <span>GAUGE</span>
-              <span>STIFFNESS B</span>
-              <span>STATE</span>
-            </div>
+        <!-- Primary Architectural Calibration Stage (Left Optical + Scope | Right 320px Rail) -->
+        <div class="cal-studio-grid">
+          <div class="cal-primary-column">
 
-            <div class="string-table-body" id="calStringTableBody">
-              <!-- Populated deterministically by bridge.js -->
-            </div>
+            <!-- Upper Left: Guided Pluck Tuner & 60 fps Optical Strobe Stage -->
+            <div class="cal-tuner-pane">
+              <div class="cal-tuner-readout-row">
+                <div class="cal-target-identity">
+                  <span class="cal-stage-eyebrow mono" id="calStageEyebrow">GUIDED PLUCK TUNER &middot; OPEN</span>
+                  <div class="cal-target-line">
+                    <h2 class="cal-target-title" id="calTargetTitle">String 6 &middot; E2</h2>
+                    <span class="cal-target-hz mono" id="calTargetHz">82.41 Hz</span>
+                    <span class="cal-freq-divider mono" aria-hidden="true">&middot;</span>
+                    <span class="cal-measured-hz mono" id="calMeasuredHz">&mdash;</span>
+                  </div>
+                </div>
 
-            <div class="calibrate-sequence-rail">
-              <div class="sequence-item">
-                <span class="sequence-num mono">01</span>
-                <span class="sequence-label">Pluck string open</span>
+                <div class="cal-cents-cluster">
+                  <div class="cal-direction-triad mono" aria-hidden="true">
+                    <span class="cal-dir-badge" id="calDirFlat">&#9664; &#9837;</span>
+                    <span class="cal-dir-badge is-center" id="calDirLock">&#9670; LOCK</span>
+                    <span class="cal-dir-badge" id="calDirSharp">&#9839; &#9654;</span>
+                  </div>
+                  <div class="cal-cents-hero mono" id="calCentsHero" role="img" aria-label="No pitch" aria-live="off">&mdash;</div>
+                </div>
               </div>
-              <span class="sequence-arrow mono" aria-hidden="true">&rarr;</span>
-              <div class="sequence-item">
-                <span class="sequence-num mono">02</span>
-                <span class="sequence-label">Pluck 12th-fret harmonic</span>
+
+              <!-- Calibrated -50c to +50c Precision Needle Scale -->
+              <div class="cal-needle-deck" aria-hidden="true">
+                <div class="cal-needle-scale" id="calNeedleScale">
+                  <div class="cal-lock-window"></div>
+                  <div class="cal-needle-ticks" id="calNeedleTicks"></div>
+                  <div class="cal-needle-carriage" id="calNeedleCarriage">
+                    <span class="cal-needle-head"></span>
+                    <span class="cal-needle-stem"></span>
+                  </div>
+                </div>
+                <div class="cal-needle-labels mono">
+                  <span data-cents="-50">-50&#162;</span>
+                  <span data-cents="-25">-25&#162;</span>
+                  <span data-cents="-10">-10&#162;</span>
+                  <span class="is-zero" data-cents="0">0&#162;</span>
+                  <span data-cents="10">+10&#162;</span>
+                  <span data-cents="25">+25&#162;</span>
+                  <span data-cents="50">+50&#162;</span>
+                </div>
               </div>
-              <span class="sequence-arrow mono" aria-hidden="true">&rarr;</span>
-              <div class="sequence-item">
-                <span class="sequence-num mono">03</span>
-                <span class="sequence-label">Lock instrument profile</span>
+
+              <!-- 60 fps Recessed Optical Strobe Window -->
+              <div class="cal-strobe-shell" aria-hidden="true">
+                <div class="cal-strobe-well">
+                  <canvas class="cal-strobe-canvas" id="calStrobeCanvas"></canvas>
+                  <div class="cal-strobe-vignette"></div>
+                  <div class="cal-strobe-reticle"></div>
+                </div>
+              </div>
+
+              <!-- Guided Calibration Action & Quality-Gate Prompt Strip -->
+              <div class="cal-action-strip">
+                <div class="cal-progress-track" aria-hidden="true">
+                  <div class="cal-progress-fill" id="calCaptureProgress"></div>
+                </div>
+                <div class="cal-action-row">
+                  <div class="cal-prompt-stack">
+                    <div class="cal-prompt-text" id="calPromptText" aria-live="polite" aria-atomic="true">
+                      Select tuning and start guided per-string calibration.
+                    </div>
+                    <div class="cal-rejection-line mono" id="calRejectionLine" role="status" hidden>
+                      <span class="cal-rej-glyph" aria-hidden="true">&#9670;</span>
+                      <span id="calRejectionText"></span>
+                    </div>
+                  </div>
+
+                  <div class="cal-action-controls">
+                    <button
+                      type="button"
+                      class="btn-hairline mono"
+                      id="calPreviewPluckBtn"
+                      title="Simulate a stiff-string guitar pluck in standalone browser preview"
+                      hidden>Simulate pluck</button>
+                    <button type="button" class="btn-hairline" id="calDiscardBtn" hidden>Discard edits</button>
+                    <button type="button" class="btn-hairline" id="calSkipNoiseBtn" hidden>Skip Noise Floor</button>
+                    <button type="button" class="btn-hairline" id="calRetryStringBtn" hidden>Retry String</button>
+                    <button type="button" class="btn-hairline is-muted" id="calCancelBtn" hidden>Cancel</button>
+                    <button type="button" class="btn-primary-accent" id="calStartBtn" aria-keyshortcuts="Control+Enter Meta+Enter" title="Start calibration (Ctrl or Cmd + Enter)">Start Calibration</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bottom Left: Real-Time Harmonic & Inharmonicity Signature Trace -->
+            <div class="cal-harmonic-pane">
+              <div class="cal-harmonic-head">
+                <div class="cal-harmonic-title-group">
+                  <h2 class="pane-section-title">Overtones</h2>
+                  <span class="cal-trace-tag mono" id="calTraceStringTag">STR 6 &middot; E2</span>
+                  <select id="calTraceSelect" class="cal-trace-tag mono" aria-label="Inspect measured string" hidden></select>
+                </div>
+
+                <div class="cal-physics-ledger mono">
+                  <span class="cal-phys-pair">
+                    <span class="cal-phys-key" title="String stiffness coefficient"><span aria-hidden="true">B</span><span class="sr-only">String stiffness coefficient</span></span>
+                    <span class="cal-phys-val is-accent" id="calReadoutB">&mdash;</span>
+                  </span>
+                  <span class="cal-phys-sep" aria-hidden="true"></span>
+                  <span class="cal-phys-pair">
+                    <span class="cal-phys-key">f&#8320;</span>
+                    <span class="cal-phys-val" id="calReadoutF0">&mdash;</span>
+                  </span>
+                  <span class="cal-phys-sep" aria-hidden="true"></span>
+                  <span class="cal-phys-pair">
+                    <span class="cal-phys-key">TILT</span>
+                    <span class="cal-phys-val" id="calReadoutTilt">&mdash;</span>
+                  </span>
+                  <span class="cal-phys-sep" aria-hidden="true"></span>
+                  <span class="cal-phys-pair">
+                    <span class="cal-phys-key" title="Pickup distance as a fraction of scale length"><span aria-hidden="true">x&#8346;/L&#8320;</span><span class="sr-only">Pickup distance as a fraction of scale length</span></span>
+                    <span class="cal-phys-val is-di" id="calReadoutXp">&mdash;</span>
+                  </span>
+                </div>
+              </div>
+
+              <div class="cal-harmonic-canvas-wrap">
+                <canvas class="cal-harmonic-canvas" role="img" id="calHarmonicCanvas" aria-label="Harmonic partials and Fletcher inharmonicity dispersion plot"></canvas>
               </div>
             </div>
           </div>
+
+          <!-- Right Column (320px): Per-String Lock Confirmation Rail & Profile Footer -->
+          <aside class="cal-rail-column" aria-label="Per-String Lock Sequence and Guitar Profile">
+            <div class="pane-section-head">
+              <h2 class="pane-section-title">Calibration Sequence</h2>
+              <span class="pane-section-meta mono" id="calLockCountBadge">0 / 6</span>
+            </div>
+
+            <template id="calRailRow">
+              <button type="button" class="cal-rail-row mono">
+                <span class="sr-only">Select string</span>
+                <span class="cal-rail-glyph" aria-hidden="true"></span>
+                <span class="cal-rail-id"><span class="cal-rail-num"></span><span class="cal-rail-note"></span></span>
+                <span class="cal-rail-metrics"><span class="cal-rail-hz"></span><span class="cal-rail-b"></span></span>
+                <span class="cal-rail-badge"></span>
+              </button>
+            </template>
+            <div class="cal-rail-list" id="calStringRailList" role="group" aria-label="Choose a string to recalibrate">
+              <!-- Populated deterministically by bridge.js -->
+            </div>
+
+            <div class="cal-profile-footer">
+              <div class="cal-footer-field">
+                <label class="cal-footer-label mono" for="calSavedProfileSelect">Saved profile</label>
+                <select class="studio-select compact" id="calSavedProfileSelect">
+                  <option value="">Unsaved Session</option>
+                </select>
+              </div>
+
+              <div class="cal-footer-field">
+                <label class="cal-footer-label mono" for="calInstrumentNameInput">INSTRUMENT NAME</label>
+                <input
+                  type="text"
+                  class="studio-input"
+                  id="calInstrumentNameInput"
+                  value="Electric Guitar"
+                  placeholder="Guitar model or setup"
+                  maxlength="64">
+              </div>
+
+              <div class="cal-env-ledger mono">
+                <div class="cal-env-cell">
+                  <span class="cal-env-key">NOISE FLOOR</span>
+                  <span class="cal-env-val" id="calNoiseFloorVal">&mdash; dBFS</span>
+                </div>
+                <div class="cal-env-divider" aria-hidden="true"></div>
+                <div class="cal-env-cell">
+                  <span class="cal-env-key">MAINS HUM</span>
+                  <span class="cal-env-val" id="calMainsHumVal">&mdash;</span>
+                </div>
+              </div>
+
+              <button type="button" class="btn-primary-accent is-full" id="calSaveProfileBtn" disabled>Save Guitar Profile</button>
+              <div class="cal-save-feedback mono" id="calSaveFeedback" aria-live="polite"></div>
+            </div>
+          </aside>
         </div>
       </section>
 
       <!-- ==================================================================
-           WORKSPACE 02: SIGNAL ROUTING & DRY DI SPLIT (DEFAULT ACTIVE)
+           WORKSPACE 02: SIGNAL ROUTING & DRY DI SPLIT
            ================================================================== -->
       <section
-        class="workspace-view is-active"
+        class="workspace-view"
         id="workspace-signal"
         role="tabpanel"
-        aria-labelledby="tab-signal">
+        aria-labelledby="tab-signal"
+        hidden>
         <div class="workspace-subbar">
           <div class="subbar-left">
             <h1 class="subbar-title">Signal Routing</h1>
@@ -263,11 +611,11 @@
           <!-- Full-Bleed Architectural Dual-Path Dry DI Split Stage -->
           <div class="signal-schematic-band">
 
-            <!-- Column 1: HI-Z Input Conditioning Faceplate (Tactile Hardware Core) -->
+            <!-- Column 1: Input Conditioning Faceplate (Tactile Hardware Core) -->
             <div class="input-stage-module">
               <div class="faceplate-head">
-                <span class="faceplate-title mono">HI-Z INPUT</span>
-                <span class="faceplate-channel mono" id="inputChannelTag">CH 1 &middot; HI-Z</span>
+                <span class="faceplate-title mono">Input</span>
+                <span class="faceplate-channel mono" id="inputChannelTag">NO INPUT</span>
               </div>
 
               <!-- Machined Brushed-Aluminum Rotary Input Trim Knob (-24.0 to +24.0 dB) -->
@@ -369,14 +717,14 @@
                   <div class="tap-identity">
                     <span class="tap-index mono is-di">TAP A</span>
                     <h2 class="tap-route-title">Pre-FX Dry DI</h2>
-                    <span class="tap-route-dest mono">&rarr; Analysis Ring</span>
+                    <span class="tap-route-dest mono">&rarr; Pitch analysis</span>
                   </div>
 
-                  <div class="pilot-jewel-indicator" title="Pre-FX Dry DI bus capture integrity">
+                  <div class="pilot-jewel-indicator" title="Dry DI input status">
                     <span class="pilot-bezel" aria-hidden="true">
-                      <span class="pilot-lens is-di-lit" id="tapAJewel"></span>
+                      <span class="pilot-lens" id="tapAJewel"></span>
                     </span>
-                    <span class="pilot-status-text mono" id="tapALockLabel">PRE-FX LOCKED</span>
+                    <span class="pilot-status-text mono" id="tapALockLabel">No input</span>
                   </div>
                 </div>
 
@@ -391,11 +739,6 @@
                     <div class="tap-readout-item">
                       <span class="tap-readout-label mono">RMS</span>
                       <span class="tap-readout-val mono" id="tapARmsVal">-inf dBFS</span>
-                    </div>
-                    <div class="tap-readout-divider" aria-hidden="true"></div>
-                    <div class="tap-readout-item">
-                      <span class="tap-readout-label mono">CAPTURE</span>
-                      <span class="tap-readout-state mono" id="tapAIntegrityVal">STANDBY</span>
                     </div>
                   </div>
 
@@ -424,8 +767,7 @@
                   <span class="ledger-item">32-BIT FLOAT</span>
                   <span class="ledger-sep" aria-hidden="true">&middot;</span>
                   <span class="ledger-item">UNCOLORED PRE-FX</span>
-                  <span class="ledger-sep" aria-hidden="true">&middot;</span>
-                  <span class="ledger-item is-good" id="tapADropsVal">0 DROPS</span>
+                  <span class="ledger-item" id="tapADropsVal" hidden></span>
                 </div>
               </article>
 
@@ -460,7 +802,7 @@
                   <span class="bus-wire" aria-hidden="true"></span>
                   <div class="bus-stage-block">
                     <span class="bus-stage-label mono" id="tapBModeVal">Direct Passthrough</span>
-                    <span class="bus-stage-pdc mono" id="tapBPdcVal">0 smp</span>
+                    <span class="bus-stage-pdc mono" id="tapBPdcVal" hidden></span>
                   </div>
                   <span class="bus-wire is-arrowed" aria-hidden="true"></span>
                   <div class="bus-endpoint is-dest">
@@ -469,8 +811,6 @@
                 </div>
 
                 <div class="tap-ledger mono">
-                  <span class="ledger-item" id="tapBPdcLedger">0.0 MS ADDED LATENCY</span>
-                  <span class="ledger-sep" aria-hidden="true">&middot;</span>
                   <span class="ledger-item" id="tapBIsolationNote">ISOLATED FROM TAP A</span>
                 </div>
               </article>
@@ -492,8 +832,6 @@
 
             <div class="rail-right mono">
               <span class="rail-meta" id="diagClockSub">Preview &middot; No Audio Device</span>
-              <span class="rail-sep" aria-hidden="true"></span>
-              <span class="rail-meta is-good" id="diagRingStatus">SPSC RING &middot; 0 DROPS</span>
             </div>
           </footer>
         </div>
@@ -511,49 +849,16 @@
         <div class="workspace-subbar">
           <div class="subbar-left">
             <h1 class="subbar-title">Record &amp; Transcribe</h1>
-            <span class="subbar-sep" aria-hidden="true"></span>
-            <span class="subbar-desc">Dry DI capture &amp; take lanes</span>
-          </div>
-          <div class="subbar-right">
-            <span class="subbar-meta mono is-di" id="recordTapMirror">TAP A PEAK &middot; -inf dBFS</span>
           </div>
         </div>
 
         <div class="readiness-stage">
-          <div class="waveform-frame">
-            <div class="bar-ruler mono" aria-hidden="true">
-              <span class="bar-ruler-cell">1</span>
-              <span class="bar-ruler-cell">2</span>
-              <span class="bar-ruler-cell">3</span>
-              <span class="bar-ruler-cell">4</span>
-              <span class="bar-ruler-cell">5</span>
-              <span class="bar-ruler-cell">6</span>
-              <span class="bar-ruler-cell">7</span>
-              <span class="bar-ruler-cell">8</span>
-            </div>
-
-            <div class="waveform-canvas-empty">
-              <div class="empty-stage-inline">
-                <h2 class="empty-stage-title">No takes recorded.</h2>
-                <p class="empty-stage-copy">
-                  Tap A Dry DI bus ready. Arm input or import WAV / FLAC.
-                </p>
-              </div>
+          <div class="waveform-canvas-empty">
+            <div class="empty-stage-inline">
+              <h2 class="empty-stage-title">Recording is unavailable in this build.</h2>
+              <button class="btn-hairline" id="checkInputBtn" type="button">Check input</button>
             </div>
           </div>
-
-          <footer class="console-status-rail" aria-label="Transcription Signal Path">
-            <div class="rail-flow mono">
-              <span class="rail-flow-step is-di">TAP A DRY DI</span>
-              <span class="rail-flow-arrow" aria-hidden="true">&rarr;</span>
-              <span class="rail-flow-step">ONSET &amp; PITCH DETECTION</span>
-              <span class="rail-flow-arrow" aria-hidden="true">&rarr;</span>
-              <span class="rail-flow-step">FRETBOARD VOICING</span>
-            </div>
-            <div class="rail-right mono">
-              <span class="rail-meta">4/4 &middot; 8 BARS</span>
-            </div>
-          </footer>
         </div>
       </section>
 
@@ -568,12 +873,9 @@
         hidden>
         <div class="workspace-subbar">
           <div class="subbar-left">
-            <h1 class="subbar-title">Tablature Editor</h1>
+            <h1 class="subbar-title">Tab preview</h1>
             <span class="subbar-sep" aria-hidden="true"></span>
             <span class="subbar-desc" id="tabTuningChip">6-STR &middot; E STANDARD</span>
-          </div>
-          <div class="subbar-right">
-            <span class="subbar-meta mono">.GP &middot; .MUSICXML &middot; .MID &middot; .TXT</span>
           </div>
         </div>
 
@@ -589,42 +891,14 @@
               </div>
             </div>
 
-            <div class="tab-staff-grid" id="tabStaffGrid" aria-label="Empty Tablature Staff">
+            <div class="tab-staff-grid" id="tabStaffGrid" role="img" aria-label="Empty Tablature Staff">
               <!-- Dynamically populated with 6 or 7 string lines matching active tuning preset -->
             </div>
 
             <div class="tab-empty-caption">
-              <span class="empty-stage-copy">No transcription loaded. Record a calibrated take or open a score.</span>
-              <span class="confidence-policy-note">
-                <span>Notes &ge; 85% remain silent; ambiguous voicings mark</span>
-                <span class="confidence-sample mono">9</span>
-                <span>only.</span>
-              </span>
+              <span class="empty-stage-copy">Lines follow the tuning in Calibrate.</span>
             </div>
           </div>
-
-          <footer class="console-status-rail shortcut-rail" aria-label="Keyboard Shortcuts">
-            <div class="shortcut-inline">
-              <span class="kbd-combo mono">0&ndash;24</span>
-              <span class="shortcut-label">Fret</span>
-            </div>
-            <div class="shortcut-inline">
-              <span class="kbd-combo mono">Alt+&uarr;/&darr;</span>
-              <span class="shortcut-label">Alternate String</span>
-            </div>
-            <div class="shortcut-inline">
-              <span class="kbd-combo mono">[ / ]</span>
-              <span class="shortcut-label">Uncertain Note</span>
-            </div>
-            <div class="shortcut-inline">
-              <span class="kbd-combo mono">Shift+R</span>
-              <span class="shortcut-label">Punch Bar</span>
-            </div>
-            <div class="shortcut-inline">
-              <span class="kbd-combo mono">Ctrl/Cmd+E</span>
-              <span class="shortcut-label">Export</span>
-            </div>
-          </footer>
         </div>
       </section>
 

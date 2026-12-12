@@ -2,9 +2,12 @@
 
 #include "PluginEditor.h"
 
-#include <ChoralimWebUI.h>
 #include <choralim/core/version.hpp>
+#include <choralim/shell/CalibrationBridge.h>
+#include <choralim/shell/VarHelpers.h>
+#include <choralim/shell/WebUiResources.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -16,99 +19,16 @@ namespace {
 constexpr const char* kMode = "plugin";
 
 constexpr int kTelemetryHz = 60;
+constexpr int kCalibrationEmitDivider = 2;                     // ~30 Hz calibration updates
+constexpr int kTelemetryWorkerDivider = 6;                     // ~10 Hz worker / transport stats
 constexpr int kWebViewRevealFallbackTicks = kTelemetryHz * 3 / 2; // ~1.5 s
 constexpr int kDefaultWidth = 1280;
 constexpr int kDefaultHeight = 760;
 constexpr int kMaxWidth = 3840;
 constexpr int kMaxHeight = 2160;
 
-[[maybe_unused]] std::optional<double> numberFromVar(const juce::var& value)
-{
-    double number = 0.0;
-
-    if (value.isDouble() || value.isInt() || value.isInt64())
-        number = static_cast<double>(value);
-    else if (value.isString() && value.toString().trim().containsOnly("+-.0123456789eE"))
-        number = value.toString().getDoubleValue();
-    else
-        return std::nullopt;
-
-    if (!std::isfinite(number))
-        return std::nullopt;
-
-    return number;
-}
-
-[[maybe_unused]] std::optional<bool> boolFromVar(const juce::var& value)
-{
-    if (value.isBool() || value.isInt() || value.isInt64() || value.isDouble())
-        return static_cast<bool>(value);
-
-    if (value.isString()) {
-        const auto text = value.toString().trim();
-        if (text.equalsIgnoreCase("true") || text == "1")
-            return true;
-        if (text.equalsIgnoreCase("false") || text == "0")
-            return false;
-    }
-
-    return std::nullopt;
-}
-
-#if JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE
-
-const char* mimeTypeForFile(const juce::String& fileName)
-{
-    const auto extension = fileName.fromLastOccurrenceOf(".", false, false).toLowerCase();
-
-    if (extension == "html" || extension == "htm") return "text/html";
-    if (extension == "css")                        return "text/css";
-    if (extension == "js" || extension == "mjs")   return "application/javascript";
-    if (extension == "json")                       return "application/json";
-    if (extension == "svg")                        return "image/svg+xml";
-    if (extension == "png")                        return "image/png";
-    if (extension == "woff2")                      return "font/woff2";
-    if (extension == "woff")                       return "font/woff";
-    return "application/octet-stream";
-}
-
-/// Serves the ChoralimWebUI binary-data bundle by matching the request's basename against
-/// ChoralimWebUI::originalFilenames (juce_add_binary_data stores basenames only).
-std::optional<juce::WebBrowserComponent::Resource> serveWebUiResource(const juce::String& url)
-{
-    auto path = url.upToFirstOccurrenceOf("?", false, false).upToFirstOccurrenceOf("#", false, false);
-
-    if (path.contains("://"))
-        path = path.fromFirstOccurrenceOf("://", false, false).fromFirstOccurrenceOf("/", true, false);
-
-    if (path.isEmpty() || path.endsWithChar('/'))
-        path += "index.html";
-
-    const auto fileName = path.fromLastOccurrenceOf("/", false, false);
-    if (fileName.isEmpty())
-        return std::nullopt;
-
-    for (int index = 0; index < ChoralimWebUI::namedResourceListSize; ++index) {
-        if (fileName != juce::String { ChoralimWebUI::originalFilenames[index] })
-            continue;
-
-        int size = 0;
-        const char* data = ChoralimWebUI::getNamedResource(ChoralimWebUI::namedResourceList[index], size);
-        if (data == nullptr || size <= 0)
-            return std::nullopt;
-
-        const auto* bytes = reinterpret_cast<const std::byte*>(data);
-
-        juce::WebBrowserComponent::Resource resource;
-        resource.data.assign(bytes, bytes + size);
-        resource.mimeType = mimeTypeForFile(fileName);
-        return resource;
-    }
-
-    return std::nullopt;
-}
-
-#endif // JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE
+using choralim::shell::boolFromVar;
+using choralim::shell::numberFromVar;
 
 } // namespace
 
@@ -143,6 +63,9 @@ ChoralimPluginEditor::ChoralimPluginEditor(ChoralimPluginProcessor& owner)
 {
     setOpaque(true);
 
+    calibrationBridge_ = std::make_unique<choralim::shell::CalibrationBridge>(
+        static_cast<choralim::shell::CalibrationHost&>(pluginProcessor_), [this] { emitStateIfVisible(); });
+
 #if JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE
     using Options = juce::WebBrowserComponent::Options;
     using Completion = juce::WebBrowserComponent::NativeFunctionCompletion;
@@ -165,7 +88,7 @@ ChoralimPluginEditor::ChoralimPluginEditor(ChoralimPluginProcessor& owner)
 
     options = options.withNativeIntegrationEnabled()
                   .withKeepPageLoadedWhenBrowserIsHidden()
-                  .withResourceProvider([](const juce::String& url) { return serveWebUiResource(url); })
+                  .withResourceProvider([](const juce::String& url) { return choralim::shell::serveWebUiResource(url); })
                   .withNativeFunction("setTheme",
                                       [this](const Args& args, Completion completion) {
                                           if (args.size() > 0)
@@ -201,7 +124,34 @@ ChoralimPluginEditor::ChoralimPluginEditor(ChoralimPluginProcessor& owner)
                   .withNativeFunction("getInitialState",
                                       [this](const Args&, Completion completion) {
                                           completion(createStatePayload());
+                                      })
+                  .withNativeFunction("getAudioDevices",
+                                      [this](const Args&, Completion completion) {
+                                          completion(createAudioDevicesPayload());
+                                      })
+                  .withNativeFunction("setAudioConfig",
+                                      [this](const Args& args, Completion completion) {
+                                          // The DAW owns device, rate and block size; only the input
+                                          // channel feeding Tap A is selectable here.
+                                          if (args.size() > 0) {
+                                              if (const auto* obj = args[0].getDynamicObject()) {
+                                                  const auto ch = numberFromVar(choralim::shell::firstProperty(
+                                                      *obj, { "inputChannelIndex", "inputChannel" }));
+                                                  if (ch.has_value())
+                                                      pluginProcessor_.setTapAInputChannel(
+                                                          static_cast<int>(std::lround(*ch)));
+                                              }
+                                          }
+                                          emitStateIfVisible();
+                                          juce::DynamicObject::Ptr res { new juce::DynamicObject() };
+                                          res->setProperty("ok", true);
+                                          res->setProperty("error", juce::String {});
+                                          res->setProperty("managedByHost", true);
+                                          res->setProperty("state", createStatePayload());
+                                          completion(juce::var { res.get() });
                                       });
+
+    options = calibrationBridge_->addNativeFunctions(std::move(options));
 
     webView_ = std::make_unique<StudioWebView>(options, [this] {
         pageLoaded_ = true;
@@ -255,6 +205,12 @@ void ChoralimPluginEditor::revealWebView()
     resized();
 }
 
+void ChoralimPluginEditor::emitStateIfVisible()
+{
+    if (webView_ != nullptr && pageLoaded_ && webView_->isShowing())
+        webView_->emitEventIfBrowserIsVisible("state", createStatePayload());
+}
+
 void ChoralimPluginEditor::timerCallback()
 {
     ++timerTicks_;
@@ -266,19 +222,80 @@ void ChoralimPluginEditor::timerCallback()
         const auto rev = pluginProcessor_.getStateRevision();
         if (rev != lastStateRevision_) {
             lastStateRevision_ = rev;
-            webView_->emitEventIfBrowserIsVisible("state", createStatePayload());
+            emitStateIfVisible();
         }
         webView_->emitEventIfBrowserIsVisible("telemetry", createTelemetryPayload());
+
+        if (timerTicks_ % kCalibrationEmitDivider == 0) {
+            webView_->emitEventIfBrowserIsVisible("calibration", calibrationBridge_->createEventPayload());
+
+            if (calibrationBridge_->consumeSummaryChange())
+                webView_->emitEventIfBrowserIsVisible("state", createStatePayload());
+        }
     }
 }
 
 //==============================================================================================
+juce::var ChoralimPluginEditor::createAudioDevicesPayload() const
+{
+    const double sampleRate = pluginProcessor_.getSampleRate();
+    const int blockSize = pluginProcessor_.getBlockSize();
+    const juce::String hostDesc { juce::PluginHostType().getHostDescription() };
+    const juce::String wrapperDesc {
+        juce::AudioProcessor::getWrapperTypeDescription(pluginProcessor_.wrapperType)
+    };
+
+    juce::Array<juce::var> deviceTypes;
+    deviceTypes.add(wrapperDesc);
+
+    juce::Array<juce::var> devices;
+    devices.add(hostDesc);
+
+    juce::Array<juce::var> inputChannels;
+    const int numInputs = std::max(1, pluginProcessor_.getTotalNumInputChannels());
+    for (int ch = 0; ch < numInputs; ++ch)
+        inputChannels.add("DAW Input " + juce::String(ch + 1));
+    const int tapChannel = std::clamp(pluginProcessor_.getTapAInputChannel(), 0, numInputs - 1);
+
+    juce::Array<juce::var> sampleRates;
+    if (sampleRate > 0.0)
+        sampleRates.add(sampleRate);
+
+    juce::Array<juce::var> bufferSizes;
+    if (blockSize > 0)
+        bufferSizes.add(blockSize);
+
+    juce::DynamicObject::Ptr obj { new juce::DynamicObject() };
+    obj->setProperty("deviceTypes", deviceTypes);
+    obj->setProperty("currentDeviceType", wrapperDesc);
+    obj->setProperty("inputDevices", devices);
+    obj->setProperty("outputDevices", devices);
+    obj->setProperty("currentInputDevice", hostDesc);
+    obj->setProperty("currentOutputDevice", hostDesc);
+    obj->setProperty("inputChannels", inputChannels);
+    obj->setProperty("currentInputChannel", tapChannel);
+    obj->setProperty("inputChannelActive", true);
+    obj->setProperty("managedByHost", true);
+    obj->setProperty("queriedDeviceType", wrapperDesc);
+    obj->setProperty("sampleRates", sampleRates);
+    obj->setProperty("currentSampleRate", sampleRate);
+    obj->setProperty("bufferSizes", bufferSizes);
+    obj->setProperty("currentBufferSize", blockSize);
+    obj->setProperty("mode", kMode);
+    return juce::var { obj.get() };
+}
+
 juce::var ChoralimPluginEditor::createStatePayload() const
 {
     const double sampleRate = pluginProcessor_.getSampleRate();
     const int blockSize = pluginProcessor_.getBlockSize();
+    const auto calSnapshot = pluginProcessor_.getCalibrationSession().getSnapshot();
+    const bool calibrated = calSnapshot.profile.isFullyCalibrated();
+    const auto profileName = choralim::shell::toJuceString(calSnapshot.profile.instrument.name);
+    const int numInputs = std::max(1, pluginProcessor_.getTotalNumInputChannels());
+    const int tapChannel = std::clamp(pluginProcessor_.getTapAInputChannel(), 0, numInputs - 1);
 
-    auto* state = new juce::DynamicObject();
+    juce::DynamicObject::Ptr state { new juce::DynamicObject() };
     state->setProperty("theme", pluginProcessor_.getTheme());
     state->setProperty("inputTrimDb", static_cast<double>(pluginProcessor_.getInputTrimDb()));
     state->setProperty("dcFilterEnabled", pluginProcessor_.isDcFilterEnabled());
@@ -287,13 +304,21 @@ juce::var ChoralimPluginEditor::createStatePayload() const
     state->setProperty("deviceType", juce::String { juce::AudioProcessor::getWrapperTypeDescription(
                                          pluginProcessor_.wrapperType) });
     state->setProperty("deviceOpen", sampleRate > 0.0);
+    state->setProperty("inputChannelIndex", tapChannel);
+    state->setProperty("inputChannelName", "DAW Input " + juce::String(tapChannel + 1));
+    state->setProperty("channelLabel", "DAW IN " + juce::String(tapChannel + 1));
+    state->setProperty("inputChannelActive", true);
+    state->setProperty("numInputChannels", numInputs);
     state->setProperty("sampleRate", sampleRate);
     state->setProperty("bufferSize", blockSize);
     state->setProperty("latencyMs", 0.0); // latency added by Choralim on the DAW track
     state->setProperty("audioError", juce::String {});
+    state->setProperty("activeProfileName", profileName);
+    state->setProperty("calibrated", calibrated);
+    state->setProperty("activeProfileId", pluginProcessor_.getActiveProfileId());
     state->setProperty("version", juce::String { choralim::core::kVersionString });
     state->setProperty("mode", kMode);
-    return juce::var { state };
+    return juce::var { state.get() };
 }
 
 juce::var ChoralimPluginEditor::createTelemetryPayload() const
@@ -313,6 +338,15 @@ juce::var ChoralimPluginEditor::createTelemetryPayload() const
     telemetry->setProperty("inputTrimDb", static_cast<double>(pluginProcessor_.getInputTrimDb()));
     telemetry->setProperty("monitorEnabled", false);
     telemetry->setProperty("deviceOpen", sampleRate > 0.0);
+    telemetry->setProperty("inputChannelActive", true);
+    if (timerTicks_ % kTelemetryWorkerDivider == 0) {
+        const auto transport = pluginProcessor_.getLastHostTransport();
+        telemetry->setProperty("tapAConsumedSamples", static_cast<juce::int64>(pluginProcessor_.getTapAConsumedSamples()));
+        telemetry->setProperty("analysisWorkerRunning", pluginProcessor_.isAnalysisWorkerRunning());
+        telemetry->setProperty("hostBpm", transport.bpm);
+        telemetry->setProperty("hostIsPlaying", transport.isPlaying);
+        telemetry->setProperty("hostIsRecording", transport.isRecording);
+    }
     telemetry->setProperty("mode", kMode);
     return juce::var { telemetry };
 }

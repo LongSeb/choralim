@@ -57,6 +57,7 @@
      4. PRIMARY BRAND & HARDWARE LAMP ACCENT (Warm Tube-Amber)
      ------------------------------------------------------------------------ */
   --accent-primary: #FF8F45;
+  --accent-primary-hover: #FFA264;
   --accent-primary-soft: #FFD9B8;
   --accent-primary-deep: #C86424;
   --accent-primary-ramp: linear-gradient(92deg, #FFD9B8 0%, #FFAE78 44%, #FF7A2E 100%);
@@ -81,6 +82,7 @@
   --telemetry-good-glow: rgba(79, 220, 139, 0.34);
   --telemetry-warn: #F5B942;
   --telemetry-warn-wash: rgba(245, 185, 66, 0.14);
+  --telemetry-warn-glow: rgba(245, 185, 66, 0.34);
   --telemetry-clip: #FF5B4F;
   --telemetry-clip-wash: rgba(255, 91, 79, 0.16);
   --telemetry-clip-glow: rgba(255, 91, 79, 0.50);
@@ -187,7 +189,7 @@
   --hw-jewel-off: radial-gradient(circle at 36% 32%, #3D3B39 0%, #1F1E1E 58%, #0E0D0D 100%);
   --hw-jewel-specular: inset 0 1px 1.5px rgba(255, 255, 255, 0.58), inset 0 -1px 2px rgba(0, 0, 0, 0.58);
 
-  /* Surface Recesses, Meter Glass, Hover Tints & Staff Hairlines */
+  /* Surface Recesses, Meter Glass, Hover Tints, Popovers & Optical Scopes */
   --hw-shadow-recess: inset 0 1px 3px rgba(0, 0, 0, 0.86), inset 0 -1px 0 rgba(255, 255, 255, 0.045);
   --hw-meter-glare: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0) 52%);
   --hw-hover-tint: rgba(255, 255, 255, 0.03);
@@ -196,6 +198,13 @@
   --hw-bus-inactive: rgba(255, 255, 255, 0.16);
   --hw-scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --hw-scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+  --popover-shadow: 0 16px 36px rgba(0, 0, 0, 0.82), 0 2px 8px rgba(0, 0, 0, 0.64);
+  --cal-grid-minor: rgba(255, 255, 255, 0.045);
+  --cal-grid-major: rgba(255, 255, 255, 0.095);
+  --cal-ideal-tick: rgba(255, 255, 255, 0.24);
+  --cal-strobe-idle: rgba(255, 255, 255, 0.075);
+  --cal-strobe-vignette: linear-gradient(90deg, rgba(0, 0, 0, 0.68) 0%, rgba(0, 0, 0, 0) 14%, rgba(0, 0, 0, 0) 86%, rgba(0, 0, 0, 0.68) 100%);
+  --cal-needle-shadow: 0 0 8px rgba(0, 0, 0, 0.85);
 
   /* Interactive Fretboard Woods & Hardware (Reserved for Fretboard Stages) */
   --hw-board-ebony: linear-gradient(180deg, #151417 0%, #0F0E11 50%, #141316 100%);
@@ -292,6 +301,7 @@
 
   /* Imperial Amethyst Accent Ramp */
   --accent-primary: #A879FF;
+  --accent-primary-hover: #BA93FF;
   --accent-primary-soft: #E5D6FF;
   --accent-primary-deep: #6B3CE8;
   --accent-primary-ramp: linear-gradient(92deg, #EDE2FF 0%, #C09AFF 46%, #8352F5 100%);
@@ -358,6 +368,12 @@
   --hw-bus-inactive: rgba(226, 212, 255, 0.16);
   --hw-scrollbar-thumb: rgba(226, 212, 255, 0.15);
   --hw-scrollbar-thumb-hover: rgba(226, 212, 255, 0.26);
+  --popover-shadow: 0 16px 38px rgba(3, 1, 8, 0.88), 0 2px 8px rgba(3, 1, 8, 0.72);
+  --cal-grid-minor: rgba(226, 212, 255, 0.048);
+  --cal-grid-major: rgba(226, 212, 255, 0.10);
+  --cal-ideal-tick: rgba(226, 212, 255, 0.26);
+  --cal-strobe-idle: rgba(226, 212, 255, 0.08);
+  --cal-strobe-vignette: linear-gradient(90deg, rgba(3, 2, 6, 0.72) 0%, rgba(3, 2, 6, 0) 14%, rgba(3, 2, 6, 0) 86%, rgba(3, 2, 6, 0.72) 100%);
   --telemetry-segment-off: rgba(226, 212, 255, 0.065);
   --telemetry-clip-off: #181018;
 }
