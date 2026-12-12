@@ -1,0 +1,62 @@
+name: Deploy Intone Site & Prototype to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "prototype/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Assemble static site preserving relative docs <-> prototype links
+        run: |
+          mkdir -p _site/docs _site/prototype
+          cp -r docs/* _site/docs/
+          cp -r prototype/* _site/prototype/
+          cat <<'EOF' > _site/index.html
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta http-equiv="refresh" content="0; url=docs/index.html" />
+            <title>Intone — Studio Guitar Transcription</title>
+            <style>body{background:#000;color:#F3F1EE;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0}a{color:#FF8F45}</style>
+          </head>
+          <body>
+            <p>Redirecting to <a href="docs/index.html">Intone Launch Page</a>…</p>
+          </body>
+          </html>
+          EOF
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

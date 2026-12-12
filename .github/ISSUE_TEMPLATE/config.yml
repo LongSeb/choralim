@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "💬 GitHub Discussions & Musician Q&A"
+    url: https://github.com/longseb/intone/discussions
+    about: Ask questions, share guitar calibration tips, or discuss architecture proposals before opening an issue.
+  - name: "🔒 Report a Security Vulnerability"
+    url: https://github.com/longseb/intone/security/advisories/new
+    about: Privately report security vulnerabilities (never open a public issue for security reports).
+  - name: "📋 QA & Acoustic Release Plan"
+    url: https://github.com/longseb/intone/blob/main/docs/qa/QA_AND_RELEASE_PLAN.md
+    about: Review Intone's accuracy release gates, hardware test matrix, and plugin-host stability standards.
