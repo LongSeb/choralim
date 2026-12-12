@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Propose a new workflow capability, DSP improvement, tuning/instrument support, or export format for Intone.
+about: Propose a new workflow capability, DSP improvement, tuning/instrument support, or export format for Choralim.
 title: "[Feature]: "
 labels: ["enhancement"]
 assignees: ""
@@ -21,7 +21,7 @@ Describe the real-world playing, recording, or transcription workflow friction y
 *(e.g., "When tracking 7-string Drop A riffs with fast palm-muted alternate picking, I want...")*
 
 ## Proposed Solution
-Describe how you envision Intone solving this cleanly without adding UI clutter or compromising real-time audio stability.
+Describe how you envision Choralim solving this cleanly without adding UI clutter or compromising real-time audio stability.
 
 ## Alternatives Considered
 Have you tried workarounds or seen this solved well in other studio hardware/software (e.g., Logic Pro, Guitar Pro, Neural DSP, FabFilter)?

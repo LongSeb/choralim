@@ -1,5 +1,5 @@
 /* ==========================================================================
-   INTONE — Interactive Product Marketing & Studio Explorer Script
+   CHORALIM — Interactive Product Marketing & Studio Explorer Script
    Pure ES6+, zero external dependencies, zero console errors.
    ========================================================================== */
 
@@ -99,7 +99,7 @@
         {
           badge: 'B',
           title: 'Native VST3 & AU Rack',
-          desc: 'Host Neural DSP Archetype: John Mayer X, Helix Native, or Valhalla directly inside Intone with sub-5ms monitoring.'
+          desc: 'Host Neural DSP Archetype: John Mayer X, Helix Native, or Valhalla directly inside Choralim with sub-5ms monitoring.'
         },
         {
           badge: 'C',
@@ -710,7 +710,7 @@
   if (exportGpDemoBtn && exportToast) {
     let toastTimer = null;
     exportGpDemoBtn.addEventListener('click', () => {
-      exportToast.textContent = '✓ Prepared intone-take-04.gp (Guitar Pro 8 · 6-string)';
+      exportToast.textContent = '✓ Prepared choralim-take-04.gp (Guitar Pro 8 · 6-string)';
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
         exportToast.textContent = '';

@@ -2,7 +2,7 @@
 
 ## Our Pledge
 
-We as members, contributors, and leaders of the **Intone** project pledge to make participation in our community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, caste, color, religion, or sexual identity and orientation.
+We as members, contributors, and leaders of the **Choralim** project pledge to make participation in our community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, caste, color, religion, or sexual identity and orientation.
 
 We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.
 
@@ -32,11 +32,11 @@ Project maintainers have the right and responsibility to remove, edit, or reject
 
 ## Scope
 
-This Code of Conduct applies within all **Intone** project spaces (GitHub repository, Issues, Pull Requests, Discussions, release channels, and community forums), and also applies when an individual is officially representing the community in public spaces. Examples of representing our community include using an official project e-mail address, posting via an official social media account, or acting as an appointed representative at an online or offline event.
+This Code of Conduct applies within all **Choralim** project spaces (GitHub repository, Issues, Pull Requests, Discussions, release channels, and community forums), and also applies when an individual is officially representing the community in public spaces. Examples of representing our community include using an official project e-mail address, posting via an official social media account, or acting as an appointed representative at an online or offline event.
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the Intone project maintainer (**Sebi Torres / `@longseb`**) privately via GitHub Security/Maintainer contact or by opening a private report through the maintainer profile at `https://github.com/longseb`.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the Choralim project maintainer (**Sebi Torres / `@longseb`**) privately via GitHub Security/Maintainer contact or by opening a private report through the maintainer profile at `https://github.com/longseb`.
 
 All complaints will be reviewed and investigated promptly and fairly. All project maintainers are obligated to respect the privacy and security of the reporter of any incident.
 

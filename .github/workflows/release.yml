@@ -1,4 +1,4 @@
-name: Intone Release
+name: Choralim Release
 
 on:
   push:
@@ -72,8 +72,8 @@ jobs:
           set -euo pipefail
           mkdir -p release-artifacts
           VERSION="${{ steps.meta.outputs.version }}"
-          git archive --format=tar.gz --prefix="intone-${VERSION}/" HEAD \
-            -o "release-artifacts/Intone-${VERSION}-source.tar.gz"
+          git archive --format=tar.gz --prefix="choralim-${VERSION}/" HEAD \
+            -o "release-artifacts/Choralim-${VERSION}-source.tar.gz"
 
       - name: Upload base release bundle
         uses: actions/upload-artifact@v4
@@ -101,7 +101,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
-            -DINTONE_VERSION="${{ needs.prepare-release.outputs.version }}"
+            -DCHORALIM_VERSION="${{ needs.prepare-release.outputs.version }}"
           cmake --build build --parallel
 
       - name: Sign, Package (.dmg & .pkg) and Notarize (when Apple secrets configured)
@@ -144,7 +144,7 @@ jobs:
 
       - name: Configure & Build Windows x64
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DINTONE_VERSION="${{ needs.prepare-release.outputs.version }}"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHORALIM_VERSION="${{ needs.prepare-release.outputs.version }}"
           cmake --build build --parallel
 
       - name: Package Installer & Authenticode Sign (when signing secrets configured)
@@ -215,7 +215,7 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* \
-              --title "Intone ${TAG}" \
+              --title "Choralim ${TAG}" \
               --generate-notes \
               $PRERELEASE_FLAG
           fi

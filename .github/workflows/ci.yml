@@ -1,4 +1,4 @@
-name: Intone CI
+name: Choralim CI
 
 on:
   push:
@@ -226,13 +226,13 @@ jobs:
               -G Ninja
               -DCMAKE_BUILD_TYPE=Release
               -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-              -DINTONE_BUILD_TESTS=ON
+              -DCHORALIM_BUILD_TESTS=ON
           - name: Windows x64 (MSVC)
             os: windows-2022
             cmake_args: >-
               -G Ninja
               -DCMAKE_BUILD_TYPE=Release
-              -DINTONE_BUILD_TESTS=ON
+              -DCHORALIM_BUILD_TESTS=ON
 
     steps:
       - name: Checkout repository (with submodules)
@@ -243,23 +243,23 @@ jobs:
       - name: Configure CMake
         run: cmake -B build ${{ matrix.cmake_args }}
 
-      - name: Build Intone Standalone, Plugins & Catch2 Tests
+      - name: Build Choralim Standalone, Plugins & Catch2 Tests
         run: cmake --build build --parallel
 
       - name: Run C++ / DSP Catch2 Unit & Real-Time Safety Tests
         run: ctest --test-dir build --output-on-failure --no-tests=error
 
-      - name: Run Offline Golden-WAV Regression Gate (Intone-Bench-Mini)
+      - name: Run Offline Golden-WAV Regression Gate (Choralim-Bench-Mini)
         if: ${{ hashFiles('scripts/eval_golden_wav.py') != '' }}
         shell: bash
         run: |
           python3 scripts/eval_golden_wav.py \
-            --cli build/intone-cli \
+            --cli build/choralim-cli \
             --suite tests/fixtures/golden \
             --baseline tests/fixtures/golden/baseline_metrics.json
 
       - name: Validate AU / VST3 Plugin Compliance (auval & pluginval)
-        if: ${{ runner.os == 'macOS' && hashFiles('build/Intone_artefacts/Release/VST3/Intone.vst3') != '' }}
+        if: ${{ runner.os == 'macOS' && hashFiles('build/Choralim_artefacts/Release/VST3/Choralim.vst3') != '' }}
         shell: bash
         run: |
           echo "Phase 1 Gate: Execute pluginval --strictness-level 10 and auval -v aufx Intn LngS"

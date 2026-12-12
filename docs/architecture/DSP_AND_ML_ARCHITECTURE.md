@@ -1,6 +1,6 @@
-# Intone — DSP, Audio Systems & On-Device ML Architecture Specification
+# Choralim — DSP, Audio Systems & On-Device ML Architecture Specification
 
-**Document ID:** `INTONE-ARCH-001`  
+**Document ID:** `CHORALIM-ARCH-001`  
 **Status:** Baseline Architecture Specification (v1.0)  
 **Target Platforms:** macOS 13+ (Apple Silicon `arm64` & Intel `x86_64` Universal Binary), Windows 10/11 (`x64` / `arm64`)  
 **Distribution Targets:** Standalone Studio Application + Native DAW Plugins (`VST3`, `AU`, `CLAP`, `AAX`)  
@@ -26,7 +26,7 @@
 
 Building a commercial-grade guitar transcription studio requires solving four hard engineering constraints simultaneously:
 1. **Ultra-low-latency audio I/O** (`< 6 ms` round-trip) across macOS CoreAudio and Windows ASIO / WASAPI Exclusive.
-2. **Dual-role plugin architecture**: Intone must both *host* third-party plugins (Neural DSP, Helix Native, AmpliTube) in Standalone mode and *compile as* a zero-latency `VST3`/`AU`/`CLAP`/`AAX` DAW plugin sharing the exact same DSP/ML codebase.
+2. **Dual-role plugin architecture**: Choralim must both *host* third-party plugins (Neural DSP, Helix Native, AmpliTube) in Standalone mode and *compile as* a zero-latency `VST3`/`AU`/`CLAP`/`AAX` DAW plugin sharing the exact same DSP/ML codebase.
 3. **Deterministic real-time audio execution** with zero GC pauses, zero heap allocations, and SIMD-vectorized DSP kernels.
 4. **High-DPI, 60–120 FPS interactive tablature UI** (smooth scrolling score, real-time fretboard visualizer, waveform + pitch-bend curve overlays, low-confidence candidate editing).
 
@@ -35,7 +35,7 @@ Building a commercial-grade guitar transcription studio requires solving four ha
 | **macOS CoreAudio & AU/VST3/CLAP** | Native, battle-tested across commercial DAWs & Neural DSP/FabFilter products | `cpal` CoreAudio backend lacks full aggregate/clock-drift handling; **no mature AU/VST3 plugin host crate** | **Identical to Option A**: production-grade CoreAudio HAL, AUv2/v3, VST3, CLAP (via `clap-juce-extensions`), AAX |
 | **Windows ASIO & WASAPI Exclusive** | First-class ASIO 2.3 + WASAPI Exclusive Event-Driven support | `cpal` ASIO support is experimental; WASAPI Exclusive event mode requires custom Win32 work | **First-class** ASIO 2.3 + WASAPI Exclusive Event-Driven + multi-channel device routing |
 | **Hosting 3rd-Party Plugins (Neural DSP, etc.)** | Built-in `AudioPluginFormatManager` (VST3, AU, AUv3) + custom CLAP host | **Major Blocker**: Would require writing a full VST3/AU/DPI/Cocoa/HWND windowing host from scratch (12+ engineer-months) | **Full native hosting** with native Cocoa (`NSView`) & Win32 (`HWND`) plugin editor embedding + out-of-process sandbox |
-| **Intone as DAW Plugin (VST3/AU/AAX)** | Single CMake target compiles Standalone + VST3 + AU + AAX | `nih-plug` supports VST3/CLAP only; **no native AU or AAX** (blocks Logic Pro & Pro Tools users) | **Single CMake codebase** targets Standalone, VST3, AU, CLAP, and AAX |
+| **Choralim as DAW Plugin (VST3/AU/AAX)** | Single CMake target compiles Standalone + VST3 + AU + AAX | `nih-plug` supports VST3/CLAP only; **no native AU or AAX** (blocks Logic Pro & Pro Tools users) | **Single CMake codebase** targets Standalone, VST3, AU, CLAP, and AAX |
 | **UI Velocity & Tab Rendering Quality** | Slow iteration; JUCE `Graphics` software rasterizer struggles with complex vector scores unless custom OpenGL/Metal written | High UI velocity; Canvas2D/WebGL2/SVG score rendering; rich ecosystem | **Best of both worlds**: JUCE 8 `WebBrowserComponent` (`WKWebView` on macOS, `WebView2` on Windows) + React 19 / TypeScript / Canvas2D-WebGL2 score engine |
 | **On-Device ML Runtime Integration** | Native C++ ONNX Runtime (`libonnxruntime`) with CoreML EP & DirectML EP | `ort` crate wraps C++ ONNX Runtime via FFI (viable, minor friction with CoreML/DirectML linking) | **Direct C++ ABI** to ONNX Runtime (CoreML EP on macOS, DirectML EP on Windows) + zero-copy tensor buffer reuse |
 | **Real-Time Memory Safety** | Disciplined RT-safe C++20 (static analysis, sanitizers, `clang-tidy`, RT-allocators) | Compile-time borrow checker (strong safety, though RT allocation discipline still manual) | RT-safe C++20 core + custom `realtime_assert` allocator traps in Debug/CI builds |
@@ -46,19 +46,19 @@ Building a commercial-grade guitar transcription studio requires solving four ha
 **Selected Stack: C++20 + JUCE 8 (Audio, DSP, Plugin Host & DAW Plugin Target) + Embedded OS WebView UI (JUCE 8 `WebBrowserComponent` / React 19 + TypeScript + Canvas/WebGL2) + ONNX Runtime C++ (CoreML / DirectML).**
 
 #### Why This Stack Wins Commercially & Technically
-1. **Plugin Hosting + Multi-Format DAW Plugin Parity**: The single non-negotiable requirement of Intone is hosting third-party amp sims (Neural DSP, Helix Native, AmpliTube) in Standalone mode *and* shipping Intone itself as an AU (Logic Pro), VST3 (Ableton, Cubase, Reaper, FL Studio), CLAP (Bitwig, Reaper), and AAX (Pro Tools) plugin. JUCE 8 is the only cross-platform C++ framework that handles Cocoa/Win32 native plugin window scaling, HIDPI awareness, AU validation (`auval`), VST3 `IParameterChanges`, and DAW `AudioPlayHead` sync reliably across every major DAW.
-2. **Modern Commercial Audio UI Pattern**: Shipping a Chromium bundle (Electron) adds 180+ MB and unacceptable memory/IPC overhead inside a DAW plugin. By using JUCE 8's native **`WebBrowserComponent`** (`WKWebView` on macOS, Edge `WebView2` on Windows) with binary resource serving and lock-free state streaming—the same architectural paradigm adopted across modern commercial audio suites—Intone gets 60–120 FPS hardware-accelerated Canvas/WebGL2 tablature and fretboard rendering with zero browser runtime bloat.
+1. **Plugin Hosting + Multi-Format DAW Plugin Parity**: The single non-negotiable requirement of Choralim is hosting third-party amp sims (Neural DSP, Helix Native, AmpliTube) in Standalone mode *and* shipping Choralim itself as an AU (Logic Pro), VST3 (Ableton, Cubase, Reaper, FL Studio), CLAP (Bitwig, Reaper), and AAX (Pro Tools) plugin. JUCE 8 is the only cross-platform C++ framework that handles Cocoa/Win32 native plugin window scaling, HIDPI awareness, AU validation (`auval`), VST3 `IParameterChanges`, and DAW `AudioPlayHead` sync reliably across every major DAW.
+2. **Modern Commercial Audio UI Pattern**: Shipping a Chromium bundle (Electron) adds 180+ MB and unacceptable memory/IPC overhead inside a DAW plugin. By using JUCE 8's native **`WebBrowserComponent`** (`WKWebView` on macOS, Edge `WebView2` on Windows) with binary resource serving and lock-free state streaming—the same architectural paradigm adopted across modern commercial audio suites—Choralim gets 60–120 FPS hardware-accelerated Canvas/WebGL2 tablature and fretboard rendering with zero browser runtime bloat.
 3. **Platform-Specific Audio & Acceleration Alignment**:
    - **macOS (`arm64` + `x86_64` Universal Binary)**: CoreAudio HAL with `AudioWorkgroup` thread registration, native `AudioUnit` + `VST3` + `CLAP` hosting, and **ONNX Runtime CoreML Execution Provider** executing inference on Apple Silicon ANE/Metal GPU without touching CPU audio cores.
    - **Windows (`x64` / `arm64`)**: ASIO 2.3 for pro audio interfaces and **WASAPI Exclusive Event-Driven Mode** as a zero-driver-install low-latency fallback (sub-6 ms on modern interfaces), native `VST3` + `CLAP` hosting, and **ONNX Runtime DirectML Execution Provider** dispatching neural transcription to DX12 GPUs (NVIDIA, AMD, Intel Arc/iGPU) with deterministic AVX2/AVX-512 CPU fallback (`MLAS`).
 4. **Open-Source Licensing Hygiene**:
-   - **JUCE 8**: Open-source builds distribute under **GPLv3** (or AGPLv3); core DSP math, calibration engine, Tab AST, and Viterbi decoder live in a pure C++20 static library (`libintone-core`, MIT/Apache-2.0 licensed, zero JUCE headers) cleanly decoupled from the JUCE shell (`intone-host` / `intone-plugin`).
-   - **Steinberg ASIO SDK**: Because the Steinberg ASIO SDK license prohibits redistributing ASIO headers under GPL, Intone enables ASIO via an opt-in CMake build flag (`-DINTONE_ENABLE_ASIO=ON` with local SDK path) for signed official releases and developer builds, while open-source CI builds default cleanly to WASAPI Exclusive Event Mode + Steinberg-free VST3/CLAP.
+   - **JUCE 8**: Open-source builds distribute under **GPLv3** (or AGPLv3); core DSP math, calibration engine, Tab AST, and Viterbi decoder live in a pure C++20 static library (`libchoralim-core`, MIT/Apache-2.0 licensed, zero JUCE headers) cleanly decoupled from the JUCE shell (`choralim-host` / `choralim-plugin`).
+   - **Steinberg ASIO SDK**: Because the Steinberg ASIO SDK license prohibits redistributing ASIO headers under GPL, Choralim enables ASIO via an opt-in CMake build flag (`-DCHORALIM_ENABLE_ASIO=ON` with local SDK path) for signed official releases and developer builds, while open-source CI builds default cleanly to WASAPI Exclusive Event Mode + Steinberg-free VST3/CLAP.
 
 ### 1.3 Modular Repository & Library Boundaries
 
 ```text
-intone/
+choralim/
 ├── core/                  # Pure C++20 (MIT/Apache-2.0, zero JUCE/UI deps)
 │   ├── dsp/               # VQT/CQT, high-res STFT, HPSS, pitch & partial tracker
 │   ├── calibration/       # Fletcher B solver, pickup notch estimator, GuitarProfile JSON
@@ -79,7 +79,7 @@ intone/
 
 ### 2.1 Threading Topology & Strict Real-Time Invariants
 
-Intone enforces a strict **Four-Domain Threading Model**. The Real-Time Audio Callback Thread is isolated from all ML inference, file I/O, and UI rendering:
+Choralim enforces a strict **Four-Domain Threading Model**. The Real-Time Audio Callback Thread is isolated from all ML inference, file I/O, and UI rendering:
 
 | Thread Domain | OS Priority / Scheduling | Allowed Operations | Forbidden Operations |
 | :--- | :--- | :--- | :--- |
@@ -115,7 +115,7 @@ A 24-fret, 6-string guitar in standard tuning has up to **4–5 physically disti
 | **String 3, Fret 9** | `0.017"` ($0.432\text{ mm}$) | $385.3\text{ mm}$ | Plain steel, fretted | $B_{3,9} = 2.83 \, B_{3,0} \approx 7.6 \times 10^{-4}$ (**~20×**) | $0.1090$ (1st notch near $n \approx 9.2$) |
 | **String 4, Fret 14** | `0.026"` wound (core $\approx 0.014''$) | $288.6\text{ mm}$ | Hex steel core + nickel wrap | $B_{4,14} = 5.04 \, B_{4,0} \approx 4.9 \times 10^{-4}$ (**~13×**) + wound timbre | $0.1455$ (1st notch near $n \approx 6.9$) |
 
-Pitch alone cannot separate these four positions. **Intone exploits four coupled physical invariants** calibrated directly from the user's actual guitar, strings, tuning, and pickup selection:
+Pitch alone cannot separate these four positions. **Choralim exploits four coupled physical invariants** calibrated directly from the user's actual guitar, strings, tuning, and pickup selection:
 
 #### 1. Fletcher Stiff-String Inharmonicity & Length-Scaling Law
 An ideal string has purely harmonic partials $f_n = n f_0$. A real steel or nylon guitar string possesses flexural rigidity $E I$, governed by the fourth-order Euler-Bernoulli stiff-string wave equation:
@@ -199,7 +199,7 @@ For each accepted calibration pluck on string $s$, the analysis window covers $t
 
 ---
 
-### 3.4 Guitar Profile Persistence (`*.intone-profile.json`)
+### 3.4 Guitar Profile Persistence (`*.choralim-profile.json`)
 
 Calibration models are stored per instrument, string set, tuning, and pickup position in a versioned, human-inspectable JSON file:
 
@@ -269,7 +269,7 @@ Profiles auto-associate with DAW plugin instances via saved `AudioProcessor::get
 
 ## 4. Hybrid DSP + On-Device AI Transcription Pipeline
 
-Intone runs a **Dual-Pass Architecture** sharing one unified feature and model stack:
+Choralim runs a **Dual-Pass Architecture** sharing one unified feature and model stack:
 - **Live Streaming Mode**: Causal/low-lookahead inference + fixed-lag Viterbi beam search (`~90 ms` end-to-end audio-to-screen latency) for real-time scrolling tablature while jamming.
 - **Offline Refinement Pass**: Triggered automatically when the player hits Stop (or on imported audio). Runs full bidirectional context + global Viterbi decoding + phrase-level beat quantization in `< 0.15×` real-time (a 3-minute take refines in `< 20 seconds` locally with zero cloud upload).
 
@@ -288,7 +288,7 @@ Because neural pitch estimation and Fletcher inharmonicity measurement have conf
 
 ### 4.2 Stage 2: On-Device Neural Transcription Model
 
-#### Model Architecture (`IntoneNet-v1`)
+#### Model Architecture (`ChoralimNet-v1`)
 A compact, hardware-friendly **FiLM-Conditioned Harmonic-Stacking Conv-Conformer** designed specifically for guitar DI and acoustic recordings (`~4.6M parameters`, `~9.2 MB` in FP16):
 
 - **Input Tensor**: Stacked `[3, F=288, T]` VQT log-magnitude features (`Raw VQT`, `Harmonic HPSS`, `Percussive HPSS`) + 6-harmonic stacking channels (`h = 1, 2, 3, 4, 5, 6`) following Bittner et al. so harmonic overtones align vertically along the pitch axis.
@@ -316,7 +316,7 @@ To generalize across electric DI, arbitrary 6/7-string tunings, and varied playi
 | **IDMT-SMT-Guitar** | Clean electric DI + amp recordings, explicit playing techniques (bends, slides, vibrato, palm mutes, harmonics) | Exact string/fret + technique annotations |
 | **EGDB (Electric Guitar DB)** | Clean electric DI + multiple rendered amp tones across real musical phrases | Per-string MIDI & tab alignment |
 | **GuitarSet** | 360 polyphonic acoustic hexaphonic tracks (chords + solos) | Exact per-string hexaphonic audio + JAMS annotations |
-| **Intone Hexaphonic DI Corpus** *(Target internal/open dataset)* | 6-string & 7-string electric guitars captured simultaneously via magnetic DI + Roland GK-3 / piezo hexaphonic pickup across Standard, Drop D/C/A, Open tunings | Ground-truth per-string isolated stems + measured `GuitarProfile` |
+| **Choralim Hexaphonic DI Corpus** *(Target internal/open dataset)* | 6-string & 7-string electric guitars captured simultaneously via magnetic DI + Roland GK-3 / piezo hexaphonic pickup across Standard, Drop D/C/A, Open tunings | Ground-truth per-string isolated stems + measured `GuitarProfile` |
 | **Physics-Informed Synthetic Generator** *(40% of training batches)* | Extended Karplus-Strong & digital waveguide synthesis with **all-pass dispersion filters matched to exact Fletcher $B(s,k)$**, randomized scale lengths, arbitrary 6/7-string tunings, simulated magnetic pickup comb filters $H_{\text{PU}}(n;k)$, varied string wear/damping, and realistic pick/fret-noise convolution | Perfect `(string, fret, B, velocity, technique)` labels across arbitrary tunings |
 
 ---
@@ -363,7 +363,7 @@ $$\log A(Q_{i-1} \to Q_i) = -\Big[ \lambda_{\text{shift}} \frac{|\bar{x}_i - \ba
 #### Decoding & Per-Note Confidence Scoring
 - **Live Mode**: Fixed-lag Viterbi beam search (`beam_width = 16`, lookahead `250 ms` / `2` events). Notes render immediately in tentative state and lock once committed past the lookahead window.
 - **Offline Pass**: Exact Forward-Backward + Viterbi decoding over phrase segments bounded by rests `> 400 ms`.
-- **Confidence Metric Surfacing**: For every transcribed note $m$, Intone computes the exact **marginal posterior probability** $P(s^*, k^* \mid \mathbf{X}_{1:T})$ via the Forward-Backward algorithm (or calibrated top-1 vs top-2 path margin $\Delta \mathcal{L} = \mathcal{L}^{(1)} - \mathcal{L}^{(2)}$):
+- **Confidence Metric Surfacing**: For every transcribed note $m$, Choralim computes the exact **marginal posterior probability** $P(s^*, k^* \mid \mathbf{X}_{1:T})$ via the Forward-Backward algorithm (or calibrated top-1 vs top-2 path margin $\Delta \mathcal{L} = \mathcal{L}^{(1)} - \mathcal{L}^{(2)}$):
   - **High (`>= 0.85`)**: Crisp standard ink.
   - **Medium (`0.60 – 0.84`)**: Subtle amber underline; hovering/clicking displays **Top-2 / Top-3 physical alternatives** (e.g., `Str 2 Fret 5 (71%)` vs `Str 3 Fret 9 (26%)`) with one-click swap and automatic local re-decoding of neighboring notes.
   - **Low (`< 0.60`)**: Highlighted for quick guitarist verification.
@@ -392,7 +392,7 @@ Each decoded note carries a synchronized `5.33 ms`-frame pitch contour $p(t)$, R
 4. **Dynamic Programming Rhythmic Quantizer**: Minimizes joint note-onset snapping error + notational complexity penalty across candidate subdivisions (`1/4`, `1/8`, `1/16`, `1/32`, triplets, dotted values, optional swing ratio) so human micro-timing feels musical rather than generating unreadable 64th-note rests.
 
 #### Canonical Tab AST & Exporters
-All internal editing, playback, and export operates on a single deterministic **Intone Tab AST** (`Score → Track(Tuning, GuitarProfileRef) → Measure(Tempo, TimeSig, Key) → Voice → Beat → Note(string, fret, velocity, duration, confidence, alternatives[], techniques[])`):
+All internal editing, playback, and export operates on a single deterministic **Choralim Tab AST** (`Score → Track(Tuning, GuitarProfileRef) → Measure(Tempo, TimeSig, Key) → Voice → Beat → Note(string, fret, velocity, duration, confidence, alternatives[], techniques[])`):
 - **Guitar Pro `.gp` (GP7/GP8)**: ZIP container wrapping canonical **GPIF XML** (`score.gpif`) with full bend curves, slides, palm mutes, vibrato, and tuning definitions.
 - **Guitar Pro `.gp5`**: Legacy binary writer for full backward compatibility with TuxGuitar & older GP users.
 - **MusicXML 4.0 (`.musicxml` / `.mxl`)**: Dual-staff output (standard notation + `<technical><string><fret>` tablature staff) compatible with MuseScore, Dorico, Sibelius, and Finale.
@@ -407,35 +407,35 @@ All internal editing, playback, and export operates on a single deterministic **
 
 High-gain distortion, fuzz, compression, chorus, and reverb destroy the physical acoustics required for accurate transcription: nonlinear clipping floods the spectrum with intermodulation distortion (IMD), masks Fletcher $B$ partial spacing, smears polyphonic chord partials, and obliterates pick transients. Requiring guitarists to buy a hardware DI splitter box or a $1,700 Quad Cortex to hear their amp tone while transcribing clean DI is a non-starter.
 
-**Intone eliminates external splitters completely in software** via two zero-compromise operating modes:
+**Choralim eliminates external splitters completely in software** via two zero-compromise operating modes:
 
 #### Mode A: Standalone Studio + Built-In Third-Party VST3/AU/CLAP Host
-Any standard USB/Thunderbolt audio interface with a Hi-Z Instrument input (Focusrite Scarlett, Audient iD, UA Volt/Apollo, SSL 2, MOTU M2) plugs straight into Intone:
+Any standard USB/Thunderbolt audio interface with a Hi-Z Instrument input (Focusrite Scarlett, Audient iD, UA Volt/Apollo, SSL 2, MOTU M2) plugs straight into Choralim:
 
 1. **Input Stage**: Audio Interface Hi-Z ADC → Software Input Trim → Optional Subsonic DC High-Pass Filter (`20 Hz`, 2nd-order Butterworth, zero audible coloration).
 2. **Zero-Copy Lossless Signal Split**: Inside the RT Audio Callback, the clean mono `float32` DI buffer branches into two completely isolated internal buses:
    - **Tap A — Dry DI Analysis & Recording Bus**: Receives the **pristine, un-distorted, un-compressed guitar signal** straight into Calibration and the Hybrid DSP/ML Transcription Engine. Whether the guitarist monitors a crushing *Neural DSP Archetype: Gojira X* high-gain metal tone or a drenched *Archetype: John Mayer X* spring-reverb tone, Tap A sees pure string physics—preserving **90–100% transcription accuracy**.
    - **Tap B — Zero-Latency Monitor & Tone Bus**: Feeds an identical copy of the dry DI through an ordered rack of user-loaded third-party plugins (e.g., `Noise Gate → Neural DSP Archetype: John Mayer X / Gojira X / Helix Native / AmpliTube 5 / NAM → Stereo Delay/Reverb`) and outputs stereo audio to the guitarist's headphones/studio monitors.
 3. **Dual-Track Synchronized Recording & PDC Alignment**:
-   - Intone can simultaneously record **Track 1 (Dry DI Mono 24-bit/32f WAV)** and **Track 2 (Wet Stereo Processed WAV)** alongside the live Tab AST—enabling instant non-destructive re-amping or offline re-transcription later.
-   - **Plugin Delay Compensation (PDC) Alignment**: If a hosted plugin chain reports processing latency $D_{\text{wet}}$ samples (e.g., `64` samples for oversampling + IR convolution), Intone compensates Tap A's timestamp anchor relative to the metronome/backing track by exact hardware + plugin latency so transcribed notes align dead-on the rhythmic grid regardless of monitor FX latency.
+   - Choralim can simultaneously record **Track 1 (Dry DI Mono 24-bit/32f WAV)** and **Track 2 (Wet Stereo Processed WAV)** alongside the live Tab AST—enabling instant non-destructive re-amping or offline re-transcription later.
+   - **Plugin Delay Compensation (PDC) Alignment**: If a hosted plugin chain reports processing latency $D_{\text{wet}}$ samples (e.g., `64` samples for oversampling + IR convolution), Choralim compensates Tap A's timestamp anchor relative to the metronome/backing track by exact hardware + plugin latency so transcribed notes align dead-on the rhythmic grid regardless of monitor FX latency.
 
-#### Mode B: Intone as a Native DAW Plugin (`VST3` / `AU` / `CLAP` / `AAX`)
+#### Mode B: Choralim as a Native DAW Plugin (`VST3` / `AU` / `CLAP` / `AAX`)
 For guitarists already working inside Logic Pro, Ableton Live, Reaper, Cubase, Pro Tools, or FL Studio:
-- Insert **Intone Capture** in **Insert Slot 1** (pre-amp) on the guitar track, directly *before* Neural DSP / amp sim in Slot 2.
-- **Bit-Identical Zero-Latency Passthrough**: Intone adds **`0 samples` of audio latency** on the DAW track—it simply copies incoming dry DI buffers into its lock-free analysis SPSC ring and passes the audio untouched to Slot 2.
+- Insert **Choralim Capture** in **Insert Slot 1** (pre-amp) on the guitar track, directly *before* Neural DSP / amp sim in Slot 2.
+- **Bit-Identical Zero-Latency Passthrough**: Choralim adds **`0 samples` of audio latency** on the DAW track—it simply copies incoming dry DI buffers into its lock-free analysis SPSC ring and passes the audio untouched to Slot 2.
 - Automatically syncs to the DAW's transport, tempo map, bar/beat PPQ, and loop markers.
-- Drag-and-drop captured `.gp`, `MusicXML`, or `MIDI` regions straight out of the Intone plugin window onto the DAW timeline or open directly in Intone Standalone.
+- Drag-and-drop captured `.gp`, `MusicXML`, or `MIDI` regions straight out of the Choralim plugin window onto the DAW timeline or open directly in Choralim Standalone.
 
 ### 5.2 Out-of-Process Plugin Scanning & Crash Isolation
 
-Third-party guitar plugins routinely invoke heavy GPU UI frameworks, DRM checks (iLok), or legacy code paths that can crash or hang. Intone protects the user's audio session with two isolation boundaries:
+Third-party guitar plugins routinely invoke heavy GPU UI frameworks, DRM checks (iLok), or legacy code paths that can crash or hang. Choralim protects the user's audio session with two isolation boundaries:
 
-1. **Out-of-Process Plugin Scanner (`intone-scanner`)**:
+1. **Out-of-Process Plugin Scanner (`choralim-scanner`)**:
    - Every plugin scan runs in a short-lived worker subprocess with a 15-second watchdog timeout per binary.
    - Crashed or hung plugins are recorded in a SQLite/JSON quarantine table (`plugin-cache.json`) with exact path + mtime hash so startup never freezes.
-2. **Crash-Isolated Plugin Sandbox (`intone-plugin-host`, Optional/Default-On for 3rd-Party FX)**:
-   - Hosted third-party plugins execute inside a dedicated companion host process communicating with Intone's RT Audio Thread over **OS Shared Memory** (`shm_open` + `semaphore_t`/Mach port on macOS; `CreateFileMapping` + Win32 Kernel Event on Windows) with bounded `1-block` wait budget.
+2. **Crash-Isolated Plugin Sandbox (`choralim-plugin-host`, Optional/Default-On for 3rd-Party FX)**:
+   - Hosted third-party plugins execute inside a dedicated companion host process communicating with Choralim's RT Audio Thread over **OS Shared Memory** (`shm_open` + `semaphore_t`/Mach port on macOS; `CreateFileMapping` + Win32 Kernel Event on Windows) with bounded `1-block` wait budget.
    - If a third-party plugin segfaults or deadlocks, **only Tap B (Monitor Bus) resets cleanly** with an instant dry/muted safety fallback and toast notification—**Tap A (Dry DI recording and live transcription) never drops a single sample**.
    - Power users demanding absolute minimum 0-copy intra-process buffer overhead can toggle `In-Process Low-Latency Mode` per trusted plugin (e.g., verified Neural DSP builds).
 
@@ -446,7 +446,7 @@ Third-party guitar plugins routinely invoke heavy GPU UI frameworks, DRM checks 
 | **VST3** | `/Library/Audio/Plug-Ins/VST3`<br>`~/Library/Audio/Plug-Ins/VST3` | `C:\Program Files\Common Files\VST3`<br>`%LOCALAPPDATA%\Programs\Common\VST3` |
 | **AudioUnit (AU)** | `/Library/Audio/Plug-Ins/Components`<br>`~/Library/Audio/Plug-Ins/Components` *(enumerated via `AudioComponentFindNext`)* | N/A |
 | **CLAP** | `/Library/Audio/Plug-Ins/CLAP`<br>`~/Library/Audio/Plug-Ins/CLAP` | `C:\Program Files\Common Files\CLAP`<br>`%LOCALAPPDATA%\Programs\Common\CLAP` |
-| **AAX** *(Intone DAW target)* | `/Library/Application Support/Avid/Audio/Plug-Ins` | `C:\Program Files\Common Files\Avid\Audio\Plug-Ins` |
+| **AAX** *(Choralim DAW target)* | `/Library/Application Support/Avid/Audio/Plug-Ins` | `C:\Program Files\Common Files\Avid\Audio\Plug-Ins` |
 
 ---
 
@@ -456,7 +456,7 @@ Capturing an acoustic guitar through an air microphone introduces four physical 
 
 ### 6.1 Calibration Extensions & Mic Readiness Meter
 - **Room Tone & Noise Profile (5 s)**: Captures stationary background noise spectrum $N(f)$ (HVAC, PC fans, room hum) to parameterize a low-latency **MMSE-STSA (Ephraim-Malah) spectral suppressor** applied *strictly to the analysis bus* (never degrading recorded audio).
-- **Early-to-Late Reverberation Estimate**: From the decay tails of calibration plucks (plus an optional single hand-clap prompt), Intone estimates effective room $RT_{60}$ and direct-to-reverberant ratio (DRR).
+- **Early-to-Late Reverberation Estimate**: From the decay tails of calibration plucks (plus an optional single hand-clap prompt), Choralim estimates effective room $RT_{60}$ and direct-to-reverberant ratio (DRR).
 - **Live Mic Readiness & SNR Meter**: Displayed pre-calibration and during tracking:
   - **Optimal (Green)**: Peak-to-noise `SNR >= 35 dB`, `RT60 < 0.40 s`, no clipping.
   - **Usable (Amber)**: `SNR 22–34 dB` or `RT60 0.40–0.75 s`. Prompts concrete mic placement tips (*"Aim condenser toward 12th fret at 15–25 cm, slightly off-axis from soundhole to reduce low-end boom"*).
@@ -464,7 +464,7 @@ Capturing an acoustic guitar through an air microphone introduces four physical 
 
 ### 6.2 Acoustic Body-Resonance Subtraction
 An acoustic guitar's Helmholtz air cavity resonance ($A_0 \approx 95\text{–}115\text{ Hz}$) and main top-plate mode ($T_1 \approx 180\text{–}220\text{ Hz}$) act as a fixed linear filter $H_{\text{body}}(f)$ coloring every string. Because $H_{\text{body}}(f)$ stays stationary in frequency while string partials move across the 6 calibrated open strings:
-1. During calibration, Intone aggregates all partial amplitudes across the 6 open strings against their expected smooth string-decay envelope.
+1. During calibration, Choralim aggregates all partial amplitudes across the 6 open strings against their expected smooth string-decay envelope.
 2. Fits a smooth 12th-order all-pole **LPC / Cepstral Body Envelope** $\hat{H}_{\text{body}}(f)$ over `70 Hz – 1200 Hz`.
 3. Applies a bounded minimum-phase inverse whitening filter $\hat{H}_{\text{body}}^{-1}(f)$ (capped to `±10 dB` to avoid noise amplification) on the analysis bus. This prevents body modes from masking fundamentals or skewing harmonic spectral tilt across strings.
 
@@ -511,7 +511,7 @@ flowchart LR
         RING -->|"Branch A"| VQT["VQT (36 bins/oct) + Causal HPSS"]
         RING -->|"Branch B"| STFT["High-Res Reassigned STFT (4096-pt, <0.1 Hz)"]
 
-        CAL["Per-String Calibration Engine (*.intone-profile.json)"] -->|"FiLM Conditioning Vector c"| NN["ONNX Runtime: IntoneNet-v1 (CoreML EP / DirectML EP / AVX2)"]
+        CAL["Per-String Calibration Engine (*.choralim-profile.json)"] -->|"FiLM Conditioning Vector c"| NN["ONNX Runtime: ChoralimNet-v1 (CoreML EP / DirectML EP / AVX2)"]
         VQT --> NN
 
         STFT --> FLETCHER["Fletcher B(s,k) IRLS Solver + Pickup Notch Extractor"]
@@ -520,7 +520,7 @@ flowchart LR
         FLETCHER -->|"Measured B_hat, Timbre v"| VITERBI
 
         VITERBI --> TECH["Stage 4: Bend/Slide/H-P/PM Classifier + Tempo Quantizer"]
-        TECH --> AST["Canonical Intone Tab AST"]
+        TECH --> AST["Canonical Choralim Tab AST"]
     end
 
     subgraph UI["UI Thread (JUCE 8 WebBrowserComponent / React + Canvas/WebGL2)"]
@@ -529,15 +529,15 @@ flowchart LR
     end
 ```
 
-### 7.2 Mode B: Intone as a Zero-Latency DAW Plugin
+### 7.2 Mode B: Choralim as a Zero-Latency DAW Plugin
 
 ```mermaid
 flowchart LR
-    DAWIN["DAW Track Input (Dry DI)"] --> SLOT1["Insert Slot 1: Intone Capture (VST3 / AU / CLAP / AAX)"]
+    DAWIN["DAW Track Input (Dry DI)"] --> SLOT1["Insert Slot 1: Choralim Capture (VST3 / AU / CLAP / AAX)"]
     SLOT1 -->|"Bit-Identical 0-Sample Passthrough"| SLOT2["Insert Slot 2: Neural DSP / Amp Sim"]
     SLOT2 --> MIX["DAW Mixer & Master Out"]
     DAWCLK["DAW AudioPlayHead (BPM, PPQ, TimeSig)"] --> SLOT1
-    SLOT1 -->|"Lock-Free SPSC Tap"| ENGINE["Intone Background DSP + ONNX + Viterbi Engine"]
+    SLOT1 -->|"Lock-Free SPSC Tap"| ENGINE["Choralim Background DSP + ONNX + Viterbi Engine"]
     ENGINE --> EXPORT["Drag & Drop MIDI / .gp / MusicXML to DAW"]
 ```
 
@@ -554,24 +554,24 @@ Target: **`< 6.0 ms` hardware round-trip** at `48 kHz` (`64-sample` pro buffer) 
 | Interface ADC + Anti-Aliasing Filter | `0.65 ms` | `0.65 ms` | Typical modern converter (ESS / AKM / Cirrus) |
 | USB / Thunderbolt Driver Input Buffer | `1.33 ms` | `2.67 ms` | 1 hardware input buffer (`64` / `128` samples) |
 | CoreAudio / ASIO Safety Offset | `0.50 ms` | `0.67 ms` | Driver-dependent (`~24–32` samples) |
-| Intone Split + Routing Overhead | **`0.02 ms`** | **`0.02 ms`** | Zero-copy float32 buffer copy + atomic push |
+| Choralim Split + Routing Overhead | **`0.02 ms`** | **`0.02 ms`** | Zero-copy float32 buffer copy + atomic push |
 | Hosted Plugin DSP (e.g., Neural DSP @ 1×/2× OS) | `0.67 ms` | `0.67 ms` | Typical `0–32` sample internal plugin latency |
 | USB / Thunderbolt Driver Output Buffer | `1.33 ms` | `2.67 ms` | 1 hardware output buffer |
 | Interface DAC + Reconstruction Filter | `0.65 ms` | `0.65 ms` | Converter output stage |
 | **Total Audio Monitoring Round-Trip** | **`5.15 ms`** | **`8.00 ms`** | **Meets `< 6 ms` target** (`5.15 ms ≈ 1.75 m` air distance from a guitar cab) |
 
-*(In Mode B DAW Plugin mode, Intone adds **`0.00 ms` / `0 samples`** to the DAW track's existing round-trip latency.)*
+*(In Mode B DAW Plugin mode, Choralim adds **`0.00 ms` / `0 samples`** to the DAW track's existing round-trip latency.)*
 
 ### 8.2 Live Streaming Transcription Display Latency Budget (Tap A)
 
-Human visual reading of live scrolling tablature tolerates `80–150 ms` comfortably (well below the tactile audio monitoring threshold). Intone separates **instantaneous pitch/note display** from **Viterbi string/fret commitment**:
+Human visual reading of live scrolling tablature tolerates `80–150 ms` comfortably (well below the tactile audio monitoring threshold). Choralim separates **instantaneous pitch/note display** from **Viterbi string/fret commitment**:
 
 | Stage | Latency Contribution | Engineering Mechanism |
 | :--- | :---: | :--- |
 | Input Buffer + SPSC Ring Transfer | `2.7 ms` | `128`-sample worst-case chunking into Worker |
 | VQT / STFT Analysis Window Center | `21.3 ms` | `4` hops (`256 × 4 = 1024 smp`) effective onset localization |
 | Causal HPSS + Neural Chunk Lookahead | `21.3 ms` | `4`-frame Conformer right-context lookahead |
-| ONNX Runtime Inference (`IntoneNet-v1`, 4-frame chunk) | `3.5 – 7.5 ms` | Apple Silicon ANE/CoreML (`~3.5 ms`); Windows DirectML (`~5.0 ms`); AVX2 CPU (`~7.5 ms`) |
+| ONNX Runtime Inference (`ChoralimNet-v1`, 4-frame chunk) | `3.5 – 7.5 ms` | Apple Silicon ANE/CoreML (`~3.5 ms`); Windows DirectML (`~5.0 ms`); AVX2 CPU (`~7.5 ms`) |
 | Fletcher $B$ IRLS Extraction + Incremental Viterbi Step | `1.5 ms` | Pure C++20 SIMD vector math (`< 50` active states/event) |
 | UI WebView Frame Commit (`60 Hz` / `120 Hz` vsync) | `8.3 – 16.7 ms` | Next display refresh interval |
 | **Total Audio-to-Tentative-Note Visual Latency** | **`58.6 – 71.0 ms`** | Instantaneous responsive live fretboard & scrolling tab |
@@ -581,7 +581,7 @@ Human visual reading of live scrolling tablature tolerates `80–150 ms` comfort
 
 | Resource Metric | macOS (Apple Silicon M1–M4) | Windows (`x64` Modern 6-Core + DX12 GPU) | Hard Ceiling / Guardrail |
 | :--- | :---: | :---: | :--- |
-| **RT Audio Thread CPU Load** *(Intone core only, excl. 3rd-party amp sim)* | `< 1.5%` of 1 audio core | `< 2.5%` of 1 audio core | Must remain `< 5%` at `64` samples |
+| **RT Audio Thread CPU Load** *(Choralim core only, excl. 3rd-party amp sim)* | `< 1.5%` of 1 audio core | `< 2.5%` of 1 audio core | Must remain `< 5%` at `64` samples |
 | **ML + DSP Worker Thread Load** *(Continuous Live Transcription)* | `< 8%` CPU + `< 12%` ANE | `< 12%` CPU + `< 10%` iGPU/dGPU (DirectML) | Never starve audio P-cores; throttled gracefully on battery |
 | **Offline Full-Take Refinement Speed** | `> 12×` real-time (`15 s` for 3-min song) | `> 8×` real-time (`22 s` for 3-min song) | Must beat `5×` real-time on CPU-only fallback |
 | **Resident RAM Footprint** *(Standalone + UI + Model, excl. 3rd-party plugins)* | `220 – 320 MB` | `260 – 380 MB` | Hard budget `< 512 MB` idle/tracking |

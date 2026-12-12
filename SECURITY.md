@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Intone follows Semantic Versioning (`MAJOR.MINOR.PATCH`). Security fixes are backported to the active release branches listed below:
+Choralim follows Semantic Versioning (`MAJOR.MINOR.PATCH`). Security fixes are backported to the active release branches listed below:
 
 | Version / Phase | Security Support Status |
 | :--- | :--- |
@@ -16,14 +16,14 @@ Intone follows Semantic Versioning (`MAJOR.MINOR.PATCH`). Security fixes are bac
 
 **Please do not report security vulnerabilities through public GitHub Issues or Discussions.**
 
-If you discover a potential security vulnerability in Intone (including memory corruption in DSP/file parsers, sandbox escape in the VST3/AU plugin host, auto-updater verification bypasses, or supply-chain issues), please report it privately via **GitHub Private Vulnerability Reporting**:
+If you discover a potential security vulnerability in Choralim (including memory corruption in DSP/file parsers, sandbox escape in the VST3/AU plugin host, auto-updater verification bypasses, or supply-chain issues), please report it privately via **GitHub Private Vulnerability Reporting**:
 
-- **Report URL:** `https://github.com/longseb/intone/security/advisories/new`
+- **Report URL:** `https://github.com/longseb/choralim/security/advisories/new`
 - **Maintainer:** Sebi Torres (`@longseb`)
 
 ### What to Include
 To help us triage and reproduce the issue quickly, please include:
-1. Affected Intone version / commit hash, OS, and CPU architecture (`arm64` / `x64`).
+1. Affected Choralim version / commit hash, OS, and CPU architecture (`arm64` / `x64`).
 2. Detailed description of the vulnerability and potential impact.
 3. Minimal proof-of-concept (e.g., crafted `.gp`/`.musicxml`/`.mid`/`.wav`/preset file, plugin-host reproduction steps, or WebView IPC payload).
 4. Any suggested remediation or patch if available.
@@ -37,12 +37,12 @@ To help us triage and reproduce the issue quickly, please include:
 
 ## Audio Plugin Hosting & Native Security Architecture Notes
 
-Desktop audio workstations face unique native security surfaces. Intone is architected with defense-in-depth across four explicit trust boundaries:
+Desktop audio workstations face unique native security surfaces. Choralim is architected with defense-in-depth across four explicit trust boundaries:
 
 ### 1. Out-of-Process VST3 / AU Plugin Isolation
 Third-party audio plugins (amp sims, reverbs, dynamics processors) are native binaries signed by external vendors and frequently incorporate complex graphics engines or DRM modules.
-- Intone isolates third-party VST3/AU plugins inside a dedicated **out-of-process worker (`IntonePluginHost`)** communicating over bounded shared-memory audio rings.
-- **macOS Hardened Runtime:** Only the isolated `IntonePluginHost` worker requests `com.apple.security.cs.disable-library-validation` when needed to load third-party signed plugins; the primary `Intone.app` process maintains full Hardened Runtime library validation.
+- Choralim isolates third-party VST3/AU plugins inside a dedicated **out-of-process worker (`ChoralimPluginHost`)** communicating over bounded shared-memory audio rings.
+- **macOS Hardened Runtime:** Only the isolated `ChoralimPluginHost` worker requests `com.apple.security.cs.disable-library-validation` when needed to load third-party signed plugins; the primary `Choralim.app` process maintains full Hardened Runtime library validation.
 - **Important Trust Boundary Note:** Process isolation protects session stability, prevents plugin crashes from corrupting the main application or losing recorded takes, and limits accidental memory corruption. However, because commercial third-party audio plugins require legitimate access to user preset folders, GPU rendering, and license managers (e.g., iLok / PACE), **installing a malicious audio plugin remains equivalent to executing untrusted local code**. Only install VST3/AU plugins from trusted vendors.
 
 ### 2. Untrusted File & Project Parsers
@@ -51,7 +51,7 @@ Importing external files (`.wav`, `.aiff`, `.flac`, `.gp` / `.gp5` / `.gpx`, `.m
 - Continuous fuzzing (`libFuzzer` / OSS-Fuzz target planned in Phase 1) covers audio decoders and notation importers.
 
 ### 3. WebView & Local IPC Boundary
-Where Intone renders studio UI via an embedded native WebView (WKWebView / WebView2):
+Where Choralim renders studio UI via an embedded native WebView (WKWebView / WebView2):
 - Strict Content Security Policy (`CSP`) disallows remote script execution and `eval`.
 - Native-to-JS bridge messages are strictly schema-validated; arbitrary shell execution or unrestricted filesystem traversal is never exposed to the UI context.
 

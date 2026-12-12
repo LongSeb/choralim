@@ -1,4 +1,4 @@
-name: Deploy Intone Site & Prototype to GitHub Pages
+name: Deploy Choralim Site & Prototype to GitHub Pages
 
 on:
   push:
@@ -36,11 +36,11 @@ jobs:
           <head>
             <meta charset="utf-8" />
             <meta http-equiv="refresh" content="0; url=docs/index.html" />
-            <title>Intone — Studio Guitar Transcription</title>
+            <title>Choralim — Studio Guitar Transcription</title>
             <style>body{background:#000;color:#F3F1EE;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0}a{color:#FF8F45}</style>
           </head>
           <body>
-            <p>Redirecting to <a href="docs/index.html">Intone Launch Page</a>…</p>
+            <p>Redirecting to <a href="docs/index.html">Choralim Launch Page</a>…</p>
           </body>
           </html>
           EOF

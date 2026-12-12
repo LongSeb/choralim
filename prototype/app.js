@@ -1,5 +1,5 @@
 /* ==========================================================================
-   INTONE STUDIO PROTOTYPE — Interactive Audio, Calibration, DSP & Tab Engine
+   CHORALIM STUDIO PROTOTYPE — Interactive Audio, Calibration, DSP & Tab Engine
    Zero build step · Pure Vanilla JS + Web Audio API + HTML5 Canvas
    ========================================================================== */
 
@@ -303,7 +303,7 @@
         id: 'slot_boost',
         type: 'pedal',
         slotTag: 'SLOT 01 · PRE-FX',
-        vendor: 'INTONE PEDALBOARD',
+        vendor: 'CHORALIM PEDALBOARD',
         name: 'Justa Boost',
         bypassed: false,
         removable: false,
@@ -324,7 +324,7 @@
         id: 'slot_plate',
         type: 'reverb',
         slotTag: 'SLOT 03 · POST-FX',
-        vendor: 'INTONE STUDIO FX',
+        vendor: 'CHORALIM STUDIO FX',
         name: 'Studio Plate Reverb',
         bypassed: false,
         removable: false,
@@ -352,7 +352,7 @@
   };
 
   /* -------------------- WEB AUDIO GUITAR & DSP ENGINE -------------------- */
-  class IntoneAudioEngine {
+  class ChoralimAudioEngine {
     constructor() {
       this.ctx = null;
       this.initialized = false;
@@ -763,7 +763,7 @@
     }
   }
 
-  const audio = new IntoneAudioEngine();
+  const audio = new ChoralimAudioEngine();
 
   /* -------------------- HELPERS -------------------- */
   let toastTimeout = null;
@@ -2179,7 +2179,7 @@
       ? 'Custom Tuning'
       : TUNING_PRESETS[state.tuningPreset].name;
     const header = [
-      `INTONE STUDIO — ACOUSTIC-AWARE GUITAR TABLATURE`,
+      `CHORALIM STUDIO — ACOUSTIC-AWARE GUITAR TABLATURE`,
       `Take:   ${DEMO_TAKES[state.currentTakeKey]?.title || 'Custom Recording'}`,
       `Tuning: ${presetName} (${state.stringCount}-String) | Tempo: ${state.bpm} BPM | 4/4`,
       ``
@@ -2208,10 +2208,10 @@
 
   function generateGp8Spec() {
     const payload = {
-      format: 'GuitarPro8-IntonePackage',
+      format: 'GuitarPro8-ChoralimPackage',
       version: '8.1.2',
       score: {
-        title: DEMO_TAKES[state.currentTakeKey]?.title || 'Intone Take',
+        title: DEMO_TAKES[state.currentTakeKey]?.title || 'Choralim Take',
         tempoBpm: state.bpm,
         timeSignature: '4/4',
         track: {
@@ -2297,7 +2297,7 @@ ${tuningXml}
     return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0">
-  <work><work-title>Intone Studio Transcription</work-title></work>
+  <work><work-title>Choralim Studio Transcription</work-title></work>
   <part-list>
     <score-part id="P1"><part-name>Electric Guitar (${state.stringCount}-String)</part-name></score-part>
   </part-list>
@@ -2398,7 +2398,7 @@ ${measuresXml}  </part>
   }
 
   function downloadCurrentExport() {
-    const baseName = `intone-${state.currentTakeKey}-${state.bpm}bpm`;
+    const baseName = `choralim-${state.currentTakeKey}-${state.bpm}bpm`;
     let blob;
     let filename;
 

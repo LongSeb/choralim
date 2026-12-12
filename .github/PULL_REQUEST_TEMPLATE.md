@@ -18,7 +18,7 @@ Closes #<!-- issue number if applicable -->
 *(Check N/A if this PR does not touch audio or transcription code.)*
 
 - [ ] **Real-Time Audio Thread Safe:** Verified zero heap allocations, zero blocking locks, zero syscalls, and zero exceptions on the audio callback thread (`processBlock` / `IOProc` / `bufferSwitch`).
-- [ ] **Offline Golden-WAV Metrics Checked:** Reported `Intone-Bench-Mini` delta below (no regressions beyond release gate tolerances).
+- [ ] **Offline Golden-WAV Metrics Checked:** Reported `Choralim-Bench-Mini` delta below (no regressions beyond release gate tolerances).
 - [ ] **N/A** — Non-audio / documentation / UI-only change.
 
 <!-- Optional benchmark table for DSP PRs:
@@ -33,7 +33,7 @@ Closes #<!-- issue number if applicable -->
 ---
 
 ## UI / UX Craft Checklist *(Required for UI Changes)*
-- [ ] Meets Intone's **Anti-Slop Studio UI Bar** (zero decorative AI gradients, crisp typography, WCAG AA studio contrast, keyboard-first ergonomics).
+- [ ] Meets Choralim's **Anti-Slop Studio UI Bar** (zero decorative AI gradients, crisp typography, WCAG AA studio contrast, keyboard-first ergonomics).
 - [ ] Attached before/after screenshots or screen recording verified at `1x` and HiDPI `2x`.
 - [ ] **N/A** — No visual or UI changes.
 

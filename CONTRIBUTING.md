@@ -1,8 +1,8 @@
-# Contributing to Intone
+# Contributing to Choralim
 
-Thank you for your interest in contributing to **Intone** (`https://github.com/longseb/intone`) — an open-source, studio-grade guitar-to-TAB transcription and calibration workstation built for working musicians, producers, and audio engineers.
+Thank you for your interest in contributing to **Choralim** (`https://github.com/longseb/choralim`) — an open-source, studio-grade guitar-to-TAB transcription and calibration workstation built for working musicians, producers, and audio engineers.
 
-We welcome contributions across DSP/MIR engineering, real-time audio & plugin hosting, studio-grade UI/UX, acoustic ground-truth datasets, and documentation. Because Intone targets commercial pro-audio reliability, every contribution is held to clear engineering and craft standards.
+We welcome contributions across DSP/MIR engineering, real-time audio & plugin hosting, studio-grade UI/UX, acoustic ground-truth datasets, and documentation. Because Choralim targets commercial pro-audio reliability, every contribution is held to clear engineering and craft standards.
 
 ---
 
@@ -32,10 +32,10 @@ All communication between the audio thread, transcription worker, and UI must pa
 ### 2. Acoustic Accuracy & Calibration Discipline
 Any pull request modifying transcription DSP, pitch tracking, calibration math, or fret assignment **must**:
 - Include unit tests (Catch2) covering edge cases (unison frets, low `A1`/`B1` extended range, palm-muted transients, bends).
-- Report before/after metrics on the offline golden-WAV suite (`Intone-Bench-Mini`), verifying zero regressions beyond CI tolerances (see [QA_AND_RELEASE_PLAN.md](docs/qa/QA_AND_RELEASE_PLAN.md)).
+- Report before/after metrics on the offline golden-WAV suite (`Choralim-Bench-Mini`), verifying zero regressions beyond CI tolerances (see [QA_AND_RELEASE_PLAN.md](docs/qa/QA_AND_RELEASE_PLAN.md)).
 
 ### 3. The Anti-Slop UI & Design Bar
-Intone's interface is modeled after precision studio hardware and reference audio tools (Neural DSP, FabFilter, Teenage Engineering, Logic Pro). Every UI pull request must meet this visual and ergonomic bar:
+Choralim's interface is modeled after precision studio hardware and reference audio tools (Neural DSP, FabFilter, Teenage Engineering, Logic Pro). Every UI pull request must meet this visual and ergonomic bar:
 - **Zero Generic Slop:** No gratuitous purple/neon AI gradients, no floating decorative glassmorphism cards, no bloated hero banners inside workspace views, and no unaligned spacing.
 - **Studio Legibility:** Crisp typography, deliberate contrast ratios (WCAG AA minimum) legible in dimly lit control rooms, clean tabular numerals for meters/BPM/frets, and 60/120 fps frame pacing.
 - **Musician Ergonomics:** Keyboard-first navigation, low visual noise during recording, and unmistakable visual state for dry DI tap vs. wet monitor bypass, calibration lock, and active record arm.
@@ -45,13 +45,13 @@ Intone's interface is modeled after precision studio hardware and reference audi
 
 ## Development Roadmap & Local Setup
 
-Intone is developed in structured phases so contributors can immediately engage with the current codebase while preparing for the native DSP engine:
+Choralim is developed in structured phases so contributors can immediately engage with the current codebase while preparing for the native DSP engine:
 
 ### Phase 0 — Interactive Prototype, Architecture & QA Spec *(Current)*
 - Clone the repository:
   ```bash
-  git clone https://github.com/longseb/intone.git
-  cd intone
+  git clone https://github.com/longseb/choralim.git
+  cd choralim
   ```
 - Inspect the interactive web prototype, architecture docs (`docs/`), and QA plan (`docs/qa/QA_AND_RELEASE_PLAN.md`).
 - Validate formatting, HTML/JS structure, and documentation links locally before opening a PR.
@@ -63,7 +63,7 @@ Intone is developed in structured phases so contributors can immediately engage 
   - **UI / Tests:** Node.js 20 LTS (Playwright UI tests & WebView bundle), Python 3.11+ (offline acoustic evaluation & `mir_eval` scoring scripts).
 - **Planned Build & Test Commands:**
   ```bash
-  cmake -B build -G Ninja -DINTONE_BUILD_TESTS=ON -DINTONE_ENABLE_SANITIZERS=ON
+  cmake -B build -G Ninja -DCHORALIM_BUILD_TESTS=ON -DCHORALIM_ENABLE_SANITIZERS=ON
   cmake --build build --parallel
   ctest --test-dir build --output-on-failure
   ```
@@ -86,7 +86,7 @@ Intone is developed in structured phases so contributors can immediately engage 
 
 ## Acoustic Dataset Contributions
 
-If you are contributing audio recordings or calibration sweeps to `Intone-Bench`:
+If you are contributing audio recordings or calibration sweeps to `Choralim-Bench`:
 - Recordings must be **your original performance** and clearly licensed under **CC-BY-4.0** or **CC0-1.0** (no copyrighted commercial stems or covers).
 - Do **not** commit large raw WAV files directly to Git history; open an issue tagged `dataset` so maintainers can coordinate Git LFS / external benchmark archive ingestion.
 - Include instrument metadata (guitar model, pickup position, string gauge, tuning, interface, sample rate/bit depth).
@@ -95,6 +95,6 @@ If you are contributing audio recordings or calibration sweeps to `Intone-Bench`
 
 ## Licensing & Code of Conduct
 
-- All contributions to Intone are licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE)) under the inbound=outbound model (Section 5 of Apache-2.0).
+- All contributions to Choralim are licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE)) under the inbound=outbound model (Section 5 of Apache-2.0).
 - By participating in this repository, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 - For security vulnerabilities, **never** open a public issue; follow [SECURITY.md](SECURITY.md).

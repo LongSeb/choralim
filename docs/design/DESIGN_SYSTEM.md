@@ -1,7 +1,7 @@
-# Intone — Design System & UX Specification
+# Choralim — Design System & UX Specification
 
 > **Document Status:** v1.0 · Flagship Specification  
-> **Product:** **Intone** — Commercial-Grade Open-Source Guitar Transcription & Tablature Studio (macOS & Windows)  
+> **Product:** **Choralim** — Commercial-Grade Open-Source Guitar Transcription & Tablature Studio (macOS & Windows)  
 > **Design Direction:** Obsidian Hairline Precision (*Constellation Space*) × Studio-Noir Tactile Hardware (*Neural DSP Archetype: John Mayer X*)  
 > **Audience:** Frontend/WebView Engineers, JUCE/C++ Audio UI Engineers, Interaction Designers, Brand Contributors
 
@@ -28,26 +28,26 @@
 
 ## 1. Brand Identity, Naming Rationale & Anti-Slop Manifesto
 
-### 1.1 Naming Rationale — Why **Intone**
+### 1.1 Naming Rationale — Why **Choralim**
 
-**Intone** sits comfortably on a studio dock alongside *Ableton*, *FabFilter*, *Valhalla*, *Melodyne*, and *Neural*. Its strength lies in its dual acoustic and musical etymology:
+**Choralim** sits comfortably on a studio dock alongside *Ableton*, *FabFilter*, *Valhalla*, *Melodyne*, and *Neural*. Its strength lies in its dual musical and cultural lineage:
 
-1. **Intonation (Acoustic Physics):** On a guitar, intonation is the exact mechanical and harmonic calibration of string length, fret placement, and string stiffness (inharmonicity $\beta$). Generic audio-to-MIDI tools fail guitarists because they ignore physical string behavior. **Intone** begins by listening to *your* specific instrument's physics.
-2. **To Intone (Musical Expression):** To voice, articulate, and render pitch into structured notation. Intone translates transient pick attack, left-hand phrasing, and polyphonic voicing into crisp, guitarist-idiomatic tablature.
+1. **Choral / Harmonic Voicing:** Guitar playing is inherently polyphonic—multiple strings ringing together as unified harmonic voices. Generic audio-to-MIDI tools flatten that geometry; **Choralim** begins by listening to *your* instrument's physical string acoustics (fundamental $f_0$, stiff-string inharmonicity $B$, and pickup comb notches) to separate every voice onto its exact string and fret.
+2. **Lune's Catalyst (*Clair Obscur: Expedition 33*):** Named after Lune's signature late-game weapon *Choralim* (obtained from *Chromatic Glissando*), evoking methodical scholarship, musical artistry, and quiet precision rather than generic tech branding.
 
 The name makes zero reference to "AI," "GPT," "Auto," "Magic," or "TabGen." Great studio instruments outlive hype cycles.
 
 ### 1.2 Brand Mark & Wordmark Architecture
 
-* **Wordmark:** Set in **Inter Tight SemiBold (`600`)**, title case `Intone`, tight optical tracking (`-0.035em`), rendered in Warm Off-White (`#F3F1EE`). Never stylized with gradients on the letters themselves.
+* **Wordmark:** Set in **Inter Tight SemiBold (`600`)**, title case `Choralim`, tight optical tracking (`-0.035em`), rendered in Warm Off-White (`#F3F1EE`). Never stylized with gradients on the letters themselves.
 * **Harmonic Node Emblem (`16×16` / `24×24` vector grid):** Two razor-sharp `1px` vertical hairline rules representing the 12th-fret harmonic node bisecting a subtle horizontal string axis, anchored by a single `3px` warm tube-amber (`#FF8F45`) resonance dot at center. Monochrome-capable for macOS menu bar and print headers.
 * **Product Sub-line (Splash / About / Docs only):** `GUITAR TRANSCRIPTION STUDIO` in `JetBrains Mono` `10px`, uppercase, `+0.14em` tracking, `#85817C`.
 
 ### 1.3 Brand Voice & Copywriting Standards
 
-Intone speaks like a calm, veteran mastering engineer—terse, exact, and deeply respectful of the player's time and ears.
+Choralim speaks like a calm, veteran mastering engineer—terse, exact, and deeply respectful of the player's time and ears.
 
-| Context | Anti-Slop Copy (Forbidden) | Intone Studio Copy (Required) |
+| Context | Anti-Slop Copy (Forbidden) | Choralim Studio Copy (Required) |
 | :--- | :--- | :--- |
 | Calibration prompt | *"Let's tune up and unlock AI magic! ✨"* | `Pluck String 6 (E2) open, then 12th-fret harmonic.` |
 | Processing audio | *"Our neural brain is decoding your epic riff..."* | `ANALYZING · 118.0 BPM · 4/4 · PASS 2/2` |
@@ -60,13 +60,13 @@ Intone speaks like a calm, veteran mastering engineer—terse, exact, and deeply
 
 Session guitarists, transcribers, and composers have an immediate, visceral allergy to "AI-slop" software. They recognize it within 500 milliseconds: violet-to-cyan neon glows, bubbly SaaS cards with heavy drop shadows, sparkle (`✨`) buttons, bloated onboarding modals, and fake confidence percentages cluttering the workspace.
 
-Intone rejects every convention of generic AI wrappers in favor of five studio-grade commitments:
+Choralim rejects every convention of generic AI wrappers in favor of five studio-grade commitments:
 
 1. **Obsidian Quietude Over Neon Noise:** Pure `#000000` / `#0C0C0F` darkrooms framed by razor-thin `1px` hairlines (`rgba(255,255,255,0.085)`). Color is never decorative; light appears only where electrical signal, tube warmth, or musical focus exists.
 2. **Acoustic Truth Over AI Theater:** No fake animated neural nets, no spinning sparkle loaders. Every visualizer displays real DSP telemetry—RMS/peak envelopes, harmonic partials, string inharmonicity $\beta$, and sample-accurate latency.
 3. **Tactile Instrumentality Where Hands Expect It:** Layout chrome stays austere and architectural (*Constellation Space*), while musical controls—rotary gain/macro knobs, ballistic VU meters, faceted jewel pilot lamps, and the ebony/rosewood fretboard—carry quiet, photorealistic studio hardware weight (*Neural DSP Archetype: John Mayer X*).
-4. **Humble Confidence:** Transcription software is a collaborator, not an oracle. Intone never pollutes a score with red/yellow/green traffic lights or `87%` badges. Clean notes stay silent `#F3F1EE`; only the 5–10% of ambiguous string/fret voicings carry a whispered `2px` amber underline so the player fixes them in seconds and moves on.
-5. **Zero-Friction Tone Integrity:** Guitarists play better when their tone feels alive. Intone lets players monitor through their real VST3/AU rigs (Neural DSP, UAD, Tone King, etc.) while silently tapping a pristine, uncolored Dry DI stream for transcription.
+4. **Humble Confidence:** Transcription software is a collaborator, not an oracle. Choralim never pollutes a score with red/yellow/green traffic lights or `87%` badges. Clean notes stay silent `#F3F1EE`; only the 5–10% of ambiguous string/fret voicings carry a whispered `2px` amber underline so the player fixes them in seconds and moves on.
+5. **Zero-Friction Tone Integrity:** Guitarists play better when their tone feels alive. Choralim lets players monitor through their real VST3/AU rigs (Neural DSP, UAD, Tone King, etc.) while silently tapping a pristine, uncolored Dry DI stream for transcription.
 
 ---
 
@@ -76,7 +76,7 @@ All UI layers (WebView / React / Svelte / Tauri / JUCE WebBrowserComponent) **mu
 
 ```css
 /* ==========================================================================
-   INTONE DESIGN SYSTEM — CORE TOKENS v1.0
+   CHORALIM DESIGN SYSTEM — CORE TOKENS v1.0
    Aesthetic: Constellation Space (Obsidian Hairlines) × Neural DSP (Studio-Noir)
    ========================================================================== */
 
@@ -265,7 +265,7 @@ All UI layers (WebView / React / Svelte / Tauri / JUCE WebBrowserComponent) **mu
 
 ## 4. Tactile vs. Minimalist Balance (The Studio-Noir Doctrine)
 
-The core tension—and magic—of Intone is balancing **Constellation Space's austere 1px architectural shell** with **Neural DSP's physical studio warmth**. We enforce this via the **"Obsidian Gallery Frame, Studio Hardware Core"** rule:
+The core tension—and magic—of Choralim is balancing **Constellation Space's austere 1px architectural shell** with **Neural DSP's physical studio warmth**. We enforce this via the **"Obsidian Gallery Frame, Studio Hardware Core"** rule:
 
 | Layer | Aesthetic Grammar | Implementation Rules |
 | :--- | :--- | :--- |
@@ -279,11 +279,11 @@ No single viewport should exceed **~20% tactile hardware surface area**. Tactile
 
 ## 5. Information Architecture & 4-Workspace Desktop Layout
 
-Intone is organized around the guitarist's exact chronological studio workflow (`01` → `04`), eliminating modal wizard traps while keeping every tool one keypress (`Cmd/Ctrl + 1–4`) away.
+Choralim is organized around the guitarist's exact chronological studio workflow (`01` → `04`), eliminating modal wizard traps while keeping every tool one keypress (`Cmd/Ctrl + 1–4`) away.
 
 ```text
 +======================================================================================+
-| [Intone] | 01 CALIBRATE  02 SIGNAL  03 RECORD  04 TABLATURE | [Transport] | [HW I/O] |  52px Top Bar
+| [Choralim] | 01 CALIBRATE  02 SIGNAL  03 RECORD  04 TABLATURE | [Transport] | [HW I/O] |  52px Top Bar
 +======================================================================================+
 |                                                                                      |
 |                       ACTIVE WORKSPACE STAGE (100% Viewport - 52px)                  |
@@ -305,7 +305,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 
 ```text
 +----------------------------------------------------------------------------------------------------------+
-| ● ● ● | [◈ Intone] | 01 CALIBRATE  02 SIGNAL  03 RECORD  04 TABLATURE |  |<  ▷  ◉  ⟳ | 004:02:18 | 118.0 |
+| ● ● ● | [◈ Choralim] | 01 CALIBRATE  02 SIGNAL  03 RECORD  04 TABLATURE |  |<  ▷  ◉  ⟳ | 004:02:18 | 118.0 |
 |                                                                         [Metronome]   [Strat '62 ▾] [==] |
 |                                                                              [48kHz · 128 · 5.3ms] [I/O] |
 +----------------------------------------------------------------------------------------------------------+
@@ -314,7 +314,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 #### Zone Breakdown (Left → Center → Right)
 
 1. **Brand & Workspace Navigation (Left):**
-   * Compact `Intone` mark (`16px` emblem + wordmark; hides wordmark below `1340px` width).
+   * Compact `Choralim` mark (`16px` emblem + wordmark; hides wordmark below `1340px` width).
    * 4 Workspace Tabs with `JetBrains Mono` index (`01`–`04`) in `--ink-muted` + `Inter` `12px` label:
      * Active tab displays `--ink-primary` text, `--accent-amber` index (`01`), and a `2px` bottom bar filled with `--accent-amber-ramp`.
      * Calibration status dot: subtle `5px` emerald dot (`#4FDC8B`) next to `01` once the active guitar profile is calibrated; amber dot (`#F5B942`) if tuning/calibration is unverified.
@@ -334,7 +334,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 
 ### 5.2 Workspace 01 — Calibration Studio
 
-**Purpose:** Measure the exact physical guitar—string count, tuning, intonation, and overtone stiffness ($\beta$)—so Intone's transcription engine distinguishes open vs. fretted same-pitch notes with studio precision.
+**Purpose:** Measure the exact physical guitar—string count, tuning, intonation, and overtone stiffness ($\beta$)—so Choralim's transcription engine distinguishes open vs. fretted same-pitch notes with studio precision.
 
 ```text
 +---------------------------------------------------------------------------------------------------+
@@ -375,7 +375,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 3. **Real-Time Harmonic & Inharmonicity Signature Trace (Bottom-Left Panel):**
    * Oscilloscope-grade `--surface-recessed` canvas with subtle `1px` hairline frequency/partial grid.
    * Plots measured harmonic overtones $f_1 \dots f_8$ as thin luminous `#7FB5FF` vertical stems against the theoretical pure-integer partial markers, overlaid with a smooth warm-amber (`#FF8F45`) dispersion curve displaying the live fitted inharmonicity coefficient ($\beta = 0.000182$).
-   * Gives players unmistakable visual proof that Intone is fingerprinting their actual strings and pickups.
+   * Gives players unmistakable visual proof that Choralim is fingerprinting their actual strings and pickups.
 
 4. **Per-String Lock Confirmation Rail (Right Column, `320px` fixed):**
    * Vertical list of strings (`6` to `1`, or `7` to `1`). Clicking any string jumps directly to re-calibrating it.
@@ -389,7 +389,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 
 ### 5.3 Workspace 02 — Signal Chain & Plugin Host
 
-**Purpose:** Deliver uncompromised studio guitar tone through external VST3/AU amp sims while feeding Intone's transcription engine an untainted, pre-FX Dry DI signal.
+**Purpose:** Deliver uncompromised studio guitar tone through external VST3/AU amp sims while feeding Choralim's transcription engine an untainted, pre-FX Dry DI signal.
 
 ```text
 +---------------------------------------------------------------------------------------------------+
@@ -397,7 +397,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 +---------------------------------------------------------------------------------------------------+
 |                                   VISUAL DRY DI SPLIT DIAGRAM                                     |
 |                                                                                                   |
-|   [ Ch 1 Hi-Z ]               ┌──── DRY DI TAP (#7FB5FF) ──────────────────────▶ [ INTONE ENGINE ]|
+|   [ Ch 1 Hi-Z ]               ┌──── DRY DI TAP (#7FB5FF) ──────────────────────▶ [ CHORALIM ENGINE ]|
 |   (O) Input Trim              │     Pre-FX · Uncolored · -12.1 dBFS · VERIFIED   (Pitch & Onsets) |
 |   [Ø] Phase [Gate] ───────────┤                                                                   |
 |                               └──── MONITOR & TONE BUS (#FF8F45) ──────────────▶ [ MONITOR OUT  ] |
@@ -423,7 +423,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
    * Crisp orthographic `2px` bus routing pipes—strictly right-angle architectural schematics (never droopy cartoon patch cables).
    * **Input Node (Left):** Interface channel selector (`Ch 1 Hi-Z`), brushed-aluminum **Input Trim Rotary Knob** (`-12` to `+24 dB`), Phase Invert (`Ø`) toggle, and subtle Noise Gate indicator (affects monitor bus only; Dry DI remains raw).
    * **Split Junction:** Clearly bifurcates into two illuminated buses with subtle directional signal-present luminosity proportional to input RMS:
-     * **Upper Bus (`#7FB5FF` Dry DI Tap):** Labeled `CLEAN DI → INTONE TRANSCRIPTION ENGINE` with a live mini RMS bar and a crisp `PRE-FX VERIFIED` badge. Reinforces confidence that high-gain fuzz or heavy reverb will never degrade tab accuracy.
+     * **Upper Bus (`#7FB5FF` Dry DI Tap):** Labeled `CLEAN DI → CHORALIM TRANSCRIPTION ENGINE` with a live mini RMS bar and a crisp `PRE-FX VERIFIED` badge. Reinforces confidence that high-gain fuzz or heavy reverb will never degrade tab accuracy.
      * **Lower Bus (`#FF8F45` Monitor & Tone Bus):** Feeds straight into the VST3/AU Plugin Rack below.
 
 2. **VST3 / AU Plugin Rack (Center-Left Horizontal Module Bay):**
@@ -558,7 +558,7 @@ Intone is organized around the guitarist's exact chronological studio workflow (
 
 ### 6.1 Motion Philosophy
 
-Motion in Intone behaves like precision milled audio hardware—weighted, swift, and dead-stop accurate. **Zero spring bounce. Zero elastic overshoot.**
+Motion in Choralim behaves like precision milled audio hardware—weighted, swift, and dead-stop accurate. **Zero spring bounce. Zero elastic overshoot.**
 
 | Interaction | Duration | Curve | Behavior |
 | :--- | :--- | :--- | :--- |
@@ -629,7 +629,7 @@ Modeled on **Guitar Pro** and modern DAW conventions so experienced transcribers
 
 ### 8.1 Verified WCAG 2.1 Contrast Matrix
 
-Every foreground/background pairing in Intone is mathematically verified against WCAG 2.1 AA (`≥ 4.5:1` normal text, `≥ 3.0:1` UI components) and AAA (`≥ 7.0:1`).
+Every foreground/background pairing in Choralim is mathematically verified against WCAG 2.1 AA (`≥ 4.5:1` normal text, `≥ 3.0:1` UI components) and AAA (`≥ 7.0:1`).
 
 | Foreground Token | Background Token | Measured Ratio | WCAG Rating | Usage Rule |
 | :--- | :--- | :---: | :---: | :--- |
@@ -650,7 +650,7 @@ Every foreground/background pairing in Intone is mathematically verified against
 
 ### 8.2 Colorblind-Safe Audio Telemetry (Protanopia, Deuteranopia, Tritanopia)
 
-Color **never** carries sole meaning anywhere in Intone:
+Color **never** carries sole meaning anywhere in Choralim:
 
 * **Tuner State:** Pairs hue with explicit spatial & glyph cues — Flat displays `◀ ♭` left of center, Locked displays solid center diamond `◆ LOCK`, Sharp displays `♯ ▶` right of center.
 * **Gain Staging & Clipping:** Nominal signal fills segmented bars; clipping triggers a high-contrast `! CLIP` mono badge and solid end-cap block (never a red-only color shift).
@@ -667,7 +667,7 @@ Color **never** carries sole meaning anywhere in Intone:
 
 ## 9. Anti-Slop Design Review Checklist (10 Mandatory PR Gates)
 
-Every UI pull request in Intone **must pass all 10 rules** before merge. A single violation blocks approval.
+Every UI pull request in Choralim **must pass all 10 rules** before merge. A single violation blocks approval.
 
 1. **Zero AI-Slop Color Pollution:** Are there any cheap neon purple-to-cyan SaaS gradients, glowing glassmorphism blurs, or rainbow badges anywhere in the diff? *(Must be NO. Note: intentional themes such as the Royal Purple Studio Theme in Section 10 use disciplined, muted royal-amethyst hardware tokens—never saturated neon or violet-cyan gradients.)*
 2. **Obsidian & Hairline Integrity:** Do all darkroom containers use exact `--bg-*` / `--surface-*` tokens and `1px solid var(--border-hairline)` borders instead of heavy drop shadows or bubbly `12px+` card radii? *(Must be YES.)*
@@ -688,7 +688,7 @@ While **Obsidian Amber** (`data-theme="obsidian-amber"`) ships as the default st
 
 ### 10.1 First-Class Theme: `royal-purple` (Stakeholder Favorite)
 
-Royal purple is easy to ruin if treated like cyberpunk neon. The Intone **Royal Purple Studio Theme** treats purple like a **custom-shop royal violet flame-maple PRS top under dim studio lighting**—deep plum-obsidian surfaces paired with understated imperial amethyst accents and crisp silver/warm-ivory ink:
+Royal purple is easy to ruin if treated like cyberpunk neon. The Choralim **Royal Purple Studio Theme** treats purple like a **custom-shop royal violet flame-maple PRS top under dim studio lighting**—deep plum-obsidian surfaces paired with understated imperial amethyst accents and crisp silver/warm-ivory ink:
 
 ```css
 :root[data-theme="royal-purple"] {
