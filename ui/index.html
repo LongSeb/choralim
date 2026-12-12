@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en" data-theme="obsidian-amber">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Choralim — Guitar Transcription Studio</title>
+  <script>
+    (function () {
+      try {
+        var saved = window.localStorage.getItem("choralim.theme");
+        if (saved === "obsidian-amber" || saved === "royal-purple") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {
+        /* localStorage unavailable in restricted contexts */
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/studio.css" />
+</head>
+<body>
+  <div class="studio-shell">
+
+    <!-- ====================================================================
+         52px PERSISTENT STUDIO TOP BAR
+         ==================================================================== -->
+    <header class="studio-topbar" role="banner">
+      <div class="topbar-left">
+        <div class="brand-lockup" aria-label="Choralim Guitar Transcription Studio">
+          <svg class="brand-emblem" width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <line class="brand-emblem-axis" x1="2" y1="10" x2="18" y2="10" stroke-width="1" />
+            <line class="brand-emblem-rule" x1="7.5" y1="3" x2="7.5" y2="17" stroke-width="1" />
+            <line class="brand-emblem-rule" x1="12.5" y1="3" x2="12.5" y2="17" stroke-width="1" />
+            <circle class="brand-emblem-node" cx="10" cy="10" r="1.65" />
+          </svg>
+          <span class="brand-wordmark">Choralim</span>
+        </div>
+
+        <div class="topbar-divider" aria-hidden="true"></div>
+
+        <nav class="workspace-nav" role="tablist" aria-label="Studio Workspaces">
+          <button
+            type="button"
+            class="ws-tab"
+            id="tab-calibrate"
+            role="tab"
+            aria-selected="false"
+            aria-controls="workspace-calibrate"
+            data-workspace="calibrate"
+            title="Calibration Studio (Ctrl+1 / Cmd+1)">
+            <span class="ws-tab-index mono">01</span>
+            <span class="ws-tab-label">Calibrate</span>
+            <span class="ws-cal-dot" id="calStatusDot" aria-hidden="true"></span>
+          </button>
+
+          <button
+            type="button"
+            class="ws-tab is-active"
+            id="tab-signal"
+            role="tab"
+            aria-selected="true"
+            aria-controls="workspace-signal"
+            data-workspace="signal"
+            title="Signal Routing &amp; Dry DI Split (Ctrl+2 / Cmd+2)">
+            <span class="ws-tab-index mono">02</span>
+            <span class="ws-tab-label">Signal</span>
+          </button>
+
+          <button
+            type="button"
+            class="ws-tab"
+            id="tab-record"
+            role="tab"
+            aria-selected="false"
+            aria-controls="workspace-record"
+            data-workspace="record"
+            title="Record &amp; Transcribe (Ctrl+3 / Cmd+3)">
+            <span class="ws-tab-index mono">03</span>
+            <span class="ws-tab-label">Record</span>
+          </button>
+
+          <button
+            type="button"
+            class="ws-tab"
+            id="tab-tablature"
+            role="tab"
+            aria-selected="false"
+            aria-controls="workspace-tablature"
+            data-workspace="tablature"
+            title="Tablature Editor (Ctrl+4 / Cmd+4)">
+            <span class="ws-tab-index mono">04</span>
+            <span class="ws-tab-label">Tablature</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <!-- Recessed Segmented Ballistic Gain-Staging Meter -->
+        <div class="topbar-meter-bay" id="topbarMeterBay" title="Peak: -inf dBFS · RMS: -inf dBFS">
+          <span class="meter-label mono" aria-hidden="true">IN</span>
+          <div class="meter-stack" aria-hidden="true">
+            <div class="meter-segments" id="meterSegments"></div>
+            <div class="meter-rms-track">
+              <div class="meter-rms-fill" id="meterRmsFill"></div>
+            </div>
+          </div>
+          <span class="meter-readout mono" id="meterPeakText" aria-hidden="true">-inf</span>
+          <button
+            type="button"
+            class="clip-latch-btn"
+            id="clipLatchBtn"
+            title="Click to reset clip hold"
+            aria-label="Input clip indicator. Clean.">
+            <span class="clip-latch-glyph" aria-hidden="true"></span>
+            <span class="clip-latch-text">CLIP</span>
+          </button>
+        </div>
+
+        <div class="topbar-divider" aria-hidden="true"></div>
+
+        <!-- Flush Audio Clock Readout -->
+        <div class="io-clock-strip" id="ioStatusPill" title="Sample Rate, Buffer Size, and Round-Trip Latency">
+          <span class="io-telemetry-text mono" id="ioTelemetryText">48.0 kHz · 128 smp · 5.3 ms</span>
+          <span class="io-mode-tag mono is-preview" id="ioModeBadge">PREVIEW</span>
+        </div>
+
+        <div class="topbar-divider" aria-hidden="true"></div>
+
+        <!-- Segmented Studio Theme Switcher -->
+        <div class="theme-switcher" role="radiogroup" aria-label="Studio Theme">
+          <button
+            type="button"
+            class="theme-btn is-active"
+            role="radio"
+            aria-checked="true"
+            data-theme-choice="obsidian-amber">
+            <span class="theme-swatch swatch-obsidian" aria-hidden="true"></span>
+            <span>Obsidian</span>
+          </button>
+          <button
+            type="button"
+            class="theme-btn"
+            role="radio"
+            aria-checked="false"
+            data-theme-choice="royal-purple">
+            <span class="theme-swatch swatch-royal-purple" aria-hidden="true"></span>
+            <span>Royal Purple</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ====================================================================
+         MAIN ARCHITECTURAL WORKSPACE STAGE
+         ==================================================================== -->
+    <main class="workspace-stage">
+
+      <!-- ==================================================================
+           WORKSPACE 01: CALIBRATION STUDIO
+           ================================================================== -->
+      <section
+        class="workspace-view"
+        id="workspace-calibrate"
+        role="tabpanel"
+        aria-labelledby="tab-calibrate"
+        hidden>
+        <div class="workspace-subbar">
+          <div class="subbar-left">
+            <h1 class="subbar-title">Calibration Studio</h1>
+            <span class="subbar-sep" aria-hidden="true"></span>
+            <span class="subbar-desc">Open fundamental f&#8320; &amp; string stiffness B profiling</span>
+          </div>
+          <div class="subbar-right">
+            <span class="subbar-meta mono" id="calActiveStringsBadge">6-STRING</span>
+            <span class="subbar-sep" aria-hidden="true"></span>
+            <span class="subbar-meta mono">A4 = 440.0 Hz</span>
+          </div>
+        </div>
+
+        <div class="calibrate-grid">
+          <div class="calibrate-presets-pane">
+            <div class="pane-section-head">
+              <h2 class="pane-section-title">Tuning Presets</h2>
+              <span class="pane-section-meta mono">6 &amp; 7-STRING</span>
+            </div>
+
+            <div class="preset-matrix" id="tuningPresetMatrix" role="radiogroup" aria-label="Guitar Tuning Presets">
+              <!-- Populated deterministically by bridge.js -->
+            </div>
+
+            <div class="physics-spec-footer">
+              <span class="physics-formula mono">f&#8345; = n &middot; f&#8320; &middot; &radic;(1 + B&middot;n&sup2;)</span>
+              <p class="physics-note">
+                Open pluck and 12th-fret harmonic measure string stiffness B and pickup comb notches per string.
+              </p>
+            </div>
+          </div>
+
+          <div class="calibrate-targets-pane">
+            <div class="pane-section-head">
+              <h2 class="pane-section-title" id="calPresetHeading">E Standard</h2>
+              <span class="pane-section-meta mono" id="calPresetNotesBadge">E2 A2 D3 G3 B3 E4</span>
+            </div>
+
+            <div class="string-table-head mono" aria-hidden="true">
+              <span>STR</span>
+              <span>NOTE</span>
+              <span>OPEN f&#8320;</span>
+              <span>GAUGE</span>
+              <span>STIFFNESS B</span>
+              <span>STATE</span>
+            </div>
+
+            <div class="string-table-body" id="calStringTableBody">
+              <!-- Populated deterministically by bridge.js -->
+            </div>
+
+            <div class="calibrate-sequence-rail">
+              <div class="sequence-item">
+                <span class="sequence-num mono">01</span>
+                <span class="sequence-label">Pluck string open</span>
+              </div>
+              <span class="sequence-arrow mono" aria-hidden="true">&rarr;</span>
+              <div class="sequence-item">
+                <span class="sequence-num mono">02</span>
+                <span class="sequence-label">Pluck 12th-fret harmonic</span>
+              </div>
+              <span class="sequence-arrow mono" aria-hidden="true">&rarr;</span>
+              <div class="sequence-item">
+                <span class="sequence-num mono">03</span>
+                <span class="sequence-label">Lock instrument profile</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           WORKSPACE 02: SIGNAL ROUTING & DRY DI SPLIT (DEFAULT ACTIVE)
+           ================================================================== -->
+      <section
+        class="workspace-view is-active"
+        id="workspace-signal"
+        role="tabpanel"
+        aria-labelledby="tab-signal">
+        <div class="workspace-subbar">
+          <div class="subbar-left">
+            <h1 class="subbar-title">Signal Routing</h1>
+            <span class="subbar-sep" aria-hidden="true"></span>
+            <span class="subbar-desc">Pre-FX Dry DI split &amp; direct monitor bus</span>
+          </div>
+          <div class="subbar-right">
+            <span class="runtime-status" id="runtimeBridgeBadge">
+              <span class="status-dot" id="runtimeBridgeDot" aria-hidden="true"></span>
+              <span class="runtime-status-text mono" id="runtimeBridgeText">NO AUDIO DEVICE</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="stage-canvas">
+          <!-- Full-Bleed Architectural Dual-Path Dry DI Split Stage -->
+          <div class="signal-schematic-band">
+
+            <!-- Column 1: HI-Z Input Conditioning Faceplate (Tactile Hardware Core) -->
+            <div class="input-stage-module">
+              <div class="faceplate-head">
+                <span class="faceplate-title mono">HI-Z INPUT</span>
+                <span class="faceplate-channel mono" id="inputChannelTag">CH 1 &middot; HI-Z</span>
+              </div>
+
+              <!-- Machined Brushed-Aluminum Rotary Input Trim Knob (-24.0 to +24.0 dB) -->
+              <div class="trim-control-deck">
+                <div
+                  class="rotary-assembly"
+                  id="inputTrimKnob"
+                  role="slider"
+                  tabindex="0"
+                  aria-label="Input Trim"
+                  aria-valuemin="-24"
+                  aria-valuemax="24"
+                  aria-valuenow="0"
+                  aria-valuetext="0.0 dB"
+                  title="Drag vertically to adjust Input Trim (-24 to +24 dB). Hold Shift for fine control. Double-click or Alt-click to reset to 0.0 dB.">
+                  <svg class="rotary-scale-svg" viewBox="0 0 176 176" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="trimArcGrad" x1="34" y1="142" x2="142" y2="34" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" class="svg-stop-start" />
+                        <stop offset="48%" class="svg-stop-mid" />
+                        <stop offset="100%" class="svg-stop-end" />
+                      </linearGradient>
+                    </defs>
+                    <g id="trimTickGroup"></g>
+                    <path class="rotary-track-arc" d="M 49.82 126.18 A 54 54 0 1 1 126.18 126.18" />
+                    <path class="rotary-value-arc" id="trimValueArc" d="" />
+                  </svg>
+                  <div class="rotary-socket">
+                    <div class="rotary-rim">
+                      <div class="rotary-cap" id="trimKnobCap">
+                        <span class="rotary-pointer" aria-hidden="true"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="trim-readout-block">
+                  <div class="trim-value-readout mono" id="trimValueReadout" title="Double-click knob to reset">0.0 dB</div>
+                  <span class="trim-control-name mono">INPUT TRIM</span>
+                </div>
+              </div>
+
+              <!-- 20 Hz DC HPF Flush Console Rocker Switch -->
+              <div class="hpf-control-row">
+                <div class="hpf-copy">
+                  <span class="hpf-title">20 Hz DC HPF</span>
+                  <span class="hpf-sub">Subsonic &amp; DC reject</span>
+                </div>
+                <button
+                  type="button"
+                  class="hw-toggle-btn"
+                  id="dcFilterToggle"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="20 Hz DC High-Pass Filter">
+                  <span class="hw-toggle-well" aria-hidden="true">
+                    <span class="hw-toggle-bat"></span>
+                  </span>
+                  <span class="hw-toggle-meta mono">
+                    <span class="hw-toggle-led" aria-hidden="true"></span>
+                    <span id="dcFilterStateText">ON</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Column 2: Silk-Screened Orthographic 1:1 Split Routing Schematic -->
+            <div class="schematic-fork-column" aria-hidden="true">
+              <svg class="schematic-fork-svg" viewBox="0 0 116 400" preserveAspectRatio="none">
+                <path class="bus-pipe-in" d="M 0 200 H 52" />
+                <path class="bus-pipe-di" id="busPipeDi" d="M 52 200 V 100 H 109" />
+                <path class="bus-pipe-monitor" id="busPipeMonitor" d="M 52 200 V 300 H 109" />
+              </svg>
+
+              <span class="bus-entry-terminal"></span>
+
+              <div class="bus-junction-node">
+                <span class="bus-junction-dot"></span>
+              </div>
+
+              <span class="fork-trace-label is-di mono">PRE-FX</span>
+              <span class="fork-trace-label is-monitor mono" id="forkMonitorLabel">MONITOR</span>
+              <span class="fork-split-legend mono">1:1 SPLIT</span>
+
+              <svg class="bus-terminal-arrow is-di" viewBox="0 0 8 10">
+                <polygon points="0,1 8,5 0,9" fill="currentColor" />
+              </svg>
+              <svg class="bus-terminal-arrow is-monitor" id="busArrowMonitor" viewBox="0 0 8 10">
+                <polygon points="0,1 8,5 0,9" fill="currentColor" />
+              </svg>
+            </div>
+
+            <!-- Column 3: Stacked Tap A (Dry DI) & Tap B (Monitor Bus) Lanes -->
+            <div class="tap-lanes-column">
+
+              <!-- Tap A: Pre-FX Dry DI -> Analysis Ring -->
+              <article class="tap-lane lane-di" aria-label="Tap A Pre-FX Dry DI Bus">
+                <div class="tap-header">
+                  <div class="tap-identity">
+                    <span class="tap-index mono is-di">TAP A</span>
+                    <h2 class="tap-route-title">Pre-FX Dry DI</h2>
+                    <span class="tap-route-dest mono">&rarr; Analysis Ring</span>
+                  </div>
+
+                  <div class="pilot-jewel-indicator" title="Pre-FX Dry DI bus capture integrity">
+                    <span class="pilot-bezel" aria-hidden="true">
+                      <span class="pilot-lens is-di-lit" id="tapAJewel"></span>
+                    </span>
+                    <span class="pilot-status-text mono" id="tapALockLabel">PRE-FX LOCKED</span>
+                  </div>
+                </div>
+
+                <!-- Hero Live Ballistic Bus Meter + Tabular Peak / RMS Readouts -->
+                <div class="tap-metering-stage">
+                  <div class="tap-readout-pair">
+                    <div class="tap-readout-item">
+                      <span class="tap-readout-label mono">PEAK</span>
+                      <span class="tap-readout-val mono is-di" id="tapAPeakVal">-inf dBFS</span>
+                    </div>
+                    <div class="tap-readout-divider" aria-hidden="true"></div>
+                    <div class="tap-readout-item">
+                      <span class="tap-readout-label mono">RMS</span>
+                      <span class="tap-readout-val mono" id="tapARmsVal">-inf dBFS</span>
+                    </div>
+                    <div class="tap-readout-divider" aria-hidden="true"></div>
+                    <div class="tap-readout-item">
+                      <span class="tap-readout-label mono">CAPTURE</span>
+                      <span class="tap-readout-state mono" id="tapAIntegrityVal">STANDBY</span>
+                    </div>
+                  </div>
+
+                  <div class="tap-bargraph-shell" aria-hidden="true">
+                    <div class="tap-bargraph-well">
+                      <div class="tap-bargraph-segments" id="tapAMeterSegments"></div>
+                      <div class="tap-bargraph-rms-track">
+                        <div class="tap-bargraph-rms-fill" id="tapABallisticRms"></div>
+                      </div>
+                    </div>
+                    <div class="tap-scale-ruler mono">
+                      <span class="scale-mark" data-pos="0">-60</span>
+                      <span class="scale-mark" data-pos="40">-36</span>
+                      <span class="scale-mark" data-pos="60">-24</span>
+                      <span class="scale-mark is-nominal" data-pos="70">-18</span>
+                      <span class="scale-mark is-nominal" data-pos="80">-12</span>
+                      <span class="scale-mark is-nominal" data-pos="90">-6</span>
+                      <span class="scale-mark is-warn" data-pos="95">-3</span>
+                      <span class="scale-mark is-clip" data-pos="100">0</span>
+                      <span class="scale-nominal-bracket"></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tap-ledger mono">
+                  <span class="ledger-item">32-BIT FLOAT</span>
+                  <span class="ledger-sep" aria-hidden="true">&middot;</span>
+                  <span class="ledger-item">UNCOLORED PRE-FX</span>
+                  <span class="ledger-sep" aria-hidden="true">&middot;</span>
+                  <span class="ledger-item is-good" id="tapADropsVal">0 DROPS</span>
+                </div>
+              </article>
+
+              <!-- Tap B: Low-Latency Monitor Bus -->
+              <article class="tap-lane lane-monitor" id="tapBLane" aria-label="Tap B Monitor Bus">
+                <div class="tap-header">
+                  <div class="tap-identity">
+                    <span class="tap-index mono is-monitor">TAP B</span>
+                    <h2 class="tap-route-title" id="tapBRouteTitle">Direct Monitor</h2>
+                    <span class="tap-route-dest mono" id="tapBRouteDest">&rarr; Hardware Out</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="pilot-jewel-btn"
+                    id="tapBMonitorBtn"
+                    aria-pressed="false"
+                    title="Toggle Tap B Direct Monitor output">
+                    <span class="pilot-bezel" aria-hidden="true">
+                      <span class="pilot-lens" id="tapBJewel"></span>
+                    </span>
+                    <span class="pilot-status-text mono" id="tapBStatusLabel">MUTED</span>
+                  </button>
+                </div>
+
+                <!-- Crisp Silk-Screened Console Signal Path Trace -->
+                <div class="monitor-bus-diagram">
+                  <div class="bus-endpoint">
+                    <span class="bus-port-dot" aria-hidden="true"></span>
+                    <span class="bus-endpoint-label mono">1:1 Split</span>
+                  </div>
+                  <span class="bus-wire" aria-hidden="true"></span>
+                  <div class="bus-stage-block">
+                    <span class="bus-stage-label mono" id="tapBModeVal">Direct Passthrough</span>
+                    <span class="bus-stage-pdc mono" id="tapBPdcVal">0 smp</span>
+                  </div>
+                  <span class="bus-wire is-arrowed" aria-hidden="true"></span>
+                  <div class="bus-endpoint is-dest">
+                    <span class="bus-endpoint-label mono" id="tapBModeSub">Hardware Output</span>
+                  </div>
+                </div>
+
+                <div class="tap-ledger mono">
+                  <span class="ledger-item" id="tapBPdcLedger">0.0 MS ADDED LATENCY</span>
+                  <span class="ledger-sep" aria-hidden="true">&middot;</span>
+                  <span class="ledger-item" id="tapBIsolationNote">ISOLATED FROM TAP A</span>
+                </div>
+              </article>
+
+            </div>
+          </div>
+
+          <!-- Quiet 36px Architectural Console Status Rail -->
+          <footer class="console-status-rail" aria-label="Session Context">
+            <button
+              type="button"
+              class="rail-profile-btn"
+              id="railProfileBtn"
+              title="Open Calibration Studio to change tuning preset">
+              <span class="rail-key mono">TUNING</span>
+              <span class="rail-val mono is-accent" id="diagActiveProfile">6-STR &middot; E STANDARD</span>
+              <span class="rail-notes mono" id="diagProfileNotes">E2 A2 D3 G3 B3 E4</span>
+            </button>
+
+            <div class="rail-right mono">
+              <span class="rail-meta" id="diagClockSub">Preview &middot; No Audio Device</span>
+              <span class="rail-sep" aria-hidden="true"></span>
+              <span class="rail-meta is-good" id="diagRingStatus">SPSC RING &middot; 0 DROPS</span>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           WORKSPACE 03: RECORD & TRANSCRIBE
+           ================================================================== -->
+      <section
+        class="workspace-view"
+        id="workspace-record"
+        role="tabpanel"
+        aria-labelledby="tab-record"
+        hidden>
+        <div class="workspace-subbar">
+          <div class="subbar-left">
+            <h1 class="subbar-title">Record &amp; Transcribe</h1>
+            <span class="subbar-sep" aria-hidden="true"></span>
+            <span class="subbar-desc">Dry DI capture &amp; take lanes</span>
+          </div>
+          <div class="subbar-right">
+            <span class="subbar-meta mono is-di" id="recordTapMirror">TAP A PEAK &middot; -inf dBFS</span>
+          </div>
+        </div>
+
+        <div class="readiness-stage">
+          <div class="waveform-frame">
+            <div class="bar-ruler mono" aria-hidden="true">
+              <span class="bar-ruler-cell">1</span>
+              <span class="bar-ruler-cell">2</span>
+              <span class="bar-ruler-cell">3</span>
+              <span class="bar-ruler-cell">4</span>
+              <span class="bar-ruler-cell">5</span>
+              <span class="bar-ruler-cell">6</span>
+              <span class="bar-ruler-cell">7</span>
+              <span class="bar-ruler-cell">8</span>
+            </div>
+
+            <div class="waveform-canvas-empty">
+              <div class="empty-stage-inline">
+                <h2 class="empty-stage-title">No takes recorded.</h2>
+                <p class="empty-stage-copy">
+                  Tap A Dry DI bus ready. Arm input or import WAV / FLAC.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <footer class="console-status-rail" aria-label="Transcription Signal Path">
+            <div class="rail-flow mono">
+              <span class="rail-flow-step is-di">TAP A DRY DI</span>
+              <span class="rail-flow-arrow" aria-hidden="true">&rarr;</span>
+              <span class="rail-flow-step">ONSET &amp; PITCH DETECTION</span>
+              <span class="rail-flow-arrow" aria-hidden="true">&rarr;</span>
+              <span class="rail-flow-step">FRETBOARD VOICING</span>
+            </div>
+            <div class="rail-right mono">
+              <span class="rail-meta">4/4 &middot; 8 BARS</span>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           WORKSPACE 04: TABLATURE EDITOR
+           ================================================================== -->
+      <section
+        class="workspace-view"
+        id="workspace-tablature"
+        role="tabpanel"
+        aria-labelledby="tab-tablature"
+        hidden>
+        <div class="workspace-subbar">
+          <div class="subbar-left">
+            <h1 class="subbar-title">Tablature Editor</h1>
+            <span class="subbar-sep" aria-hidden="true"></span>
+            <span class="subbar-desc" id="tabTuningChip">6-STR &middot; E STANDARD</span>
+          </div>
+          <div class="subbar-right">
+            <span class="subbar-meta mono">.GP &middot; .MUSICXML &middot; .MID &middot; .TXT</span>
+          </div>
+        </div>
+
+        <div class="readiness-stage">
+          <div class="tablature-engraving-stage">
+            <div class="tab-measure-headers mono" aria-hidden="true">
+              <span></span>
+              <div class="tab-measure-grid">
+                <span>1</span>
+                <span>2</span>
+                <span>3</span>
+                <span>4</span>
+              </div>
+            </div>
+
+            <div class="tab-staff-grid" id="tabStaffGrid" aria-label="Empty Tablature Staff">
+              <!-- Dynamically populated with 6 or 7 string lines matching active tuning preset -->
+            </div>
+
+            <div class="tab-empty-caption">
+              <span class="empty-stage-copy">No transcription loaded. Record a calibrated take or open a score.</span>
+              <span class="confidence-policy-note">
+                <span>Notes &ge; 85% remain silent; ambiguous voicings mark</span>
+                <span class="confidence-sample mono">9</span>
+                <span>only.</span>
+              </span>
+            </div>
+          </div>
+
+          <footer class="console-status-rail shortcut-rail" aria-label="Keyboard Shortcuts">
+            <div class="shortcut-inline">
+              <span class="kbd-combo mono">0&ndash;24</span>
+              <span class="shortcut-label">Fret</span>
+            </div>
+            <div class="shortcut-inline">
+              <span class="kbd-combo mono">Alt+&uarr;/&darr;</span>
+              <span class="shortcut-label">Alternate String</span>
+            </div>
+            <div class="shortcut-inline">
+              <span class="kbd-combo mono">[ / ]</span>
+              <span class="shortcut-label">Uncertain Note</span>
+            </div>
+            <div class="shortcut-inline">
+              <span class="kbd-combo mono">Shift+R</span>
+              <span class="shortcut-label">Punch Bar</span>
+            </div>
+            <div class="shortcut-inline">
+              <span class="kbd-combo mono">Ctrl/Cmd+E</span>
+              <span class="shortcut-label">Export</span>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+    </main>
+
+    <div class="sr-only" id="studioAnnouncer" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script src="src/bridge.js"></script>
+</body>
+</html>

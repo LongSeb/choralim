@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+juce_add_binary_data(ChoralimWebUI
+    HEADER_NAME "ChoralimWebUI.h"
+    NAMESPACE ChoralimWebUI
+    SOURCES
+        index.html
+        styles/tokens.css
+        styles/studio.css
+        src/bridge.js
+)
+
+set_target_properties(ChoralimWebUI PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+)

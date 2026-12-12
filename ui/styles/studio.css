@@ -1,0 +1,2297 @@
+/* ==========================================================================
+   CHORALIM STUDIO SHELL — PRODUCTION STYLESHEET
+   SPDX-License-Identifier: Apache-2.0
+
+   Aesthetic Doctrine:
+     Constellation Space (full-bleed 1px hairline partitions, obsidian quietude)
+     x Neural DSP / FabFilter (<= 20% tactile brushed-aluminum hardware craft)
+
+   Token Discipline: ZERO hardcoded hex or rgb/rgba color literals.
+   Every color, border, ink, accent, hardware finish, and telemetry value
+   resolves strictly through semantic CSS custom properties in tokens.css.
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--bg-void);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "zero" 1;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Custom Studio Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background-color: var(--bg-void);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--hw-scrollbar-thumb);
+  border-radius: var(--radius-xs);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--hw-scrollbar-thumb-hover);
+}
+
+/* SVG Theme-Reactive Gradient Stops */
+.svg-stop-start {
+  stop-color: var(--accent-stop-start);
+}
+
+.svg-stop-mid {
+  stop-color: var(--accent-stop-mid);
+}
+
+.svg-stop-end {
+  stop-color: var(--accent-stop-end);
+}
+
+/* ==========================================================================
+   APP SHELL LAYOUT
+   ========================================================================== */
+.studio-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 640px;
+  background-color: var(--bg-backdrop);
+  color: var(--ink-primary);
+  overflow: hidden;
+}
+
+/* ==========================================================================
+   52px PERSISTENT STUDIO TOP BAR
+   ========================================================================== */
+.studio-topbar {
+  height: var(--topbar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0 var(--space-5);
+  background-color: var(--surface-1);
+  border-bottom: 1px solid var(--border-hairline);
+  z-index: var(--z-topbar);
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+/* Choralim Harmonic Node Emblem + Wordmark */
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.brand-emblem {
+  width: 20px;
+  height: 20px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.brand-emblem-axis {
+  stroke: var(--ink-muted);
+}
+
+.brand-emblem-rule {
+  stroke: var(--ink-primary);
+}
+
+.brand-emblem-node {
+  fill: var(--accent-primary);
+}
+
+.brand-wordmark {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  color: var(--ink-primary);
+  line-height: 1;
+}
+
+.topbar-divider {
+  width: 1px;
+  height: 18px;
+  background-color: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+/* 4 Workspace Navigation Tabs (Mono Index + Clean Inter Label) */
+.workspace-nav {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  gap: 2px;
+}
+
+.ws-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 100%;
+  padding: 0 13px;
+  background-color: transparent;
+  border: none;
+  color: var(--ink-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-instant) var(--ease-snap),
+              background-color var(--dur-instant) var(--ease-snap);
+}
+
+.ws-tab:hover {
+  color: var(--ink-secondary);
+  background-color: var(--hw-hover-tint);
+}
+
+.ws-tab.is-active {
+  color: var(--ink-primary);
+}
+
+.ws-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent-primary-ramp);
+}
+
+.ws-tab-index {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  transition: color var(--dur-instant) var(--ease-snap);
+}
+
+.ws-tab.is-active .ws-tab-index {
+  color: var(--accent-primary);
+}
+
+.ws-tab-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+}
+
+.ws-cal-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-round);
+  background-color: var(--telemetry-warn);
+  flex-shrink: 0;
+}
+
+.ws-cal-dot.is-calibrated {
+  background-color: var(--telemetry-good);
+}
+
+/* Right Studio Telemetry & Preferences Rail */
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+/* Recessed Smoked-Glass Ballistic Input Gain-Staging Meter */
+.topbar-meter-bay {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  background-color: var(--surface-recessed);
+  background-image: var(--hw-meter-glare);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--hw-shadow-recess);
+}
+
+.meter-label {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+}
+
+.meter-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 96px;
+}
+
+.meter-segments {
+  display: grid;
+  grid-template-columns: repeat(20, 1fr);
+  gap: 1.5px;
+  height: 7px;
+}
+
+.meter-seg {
+  border-radius: 1px;
+  background-color: var(--telemetry-segment-good-off);
+  transition: background-color var(--dur-instant) var(--ease-thermal);
+}
+
+.meter-seg.zone-warn {
+  background-color: var(--telemetry-segment-warn-off);
+}
+
+.meter-seg.zone-clip {
+  background-color: var(--telemetry-segment-clip-off);
+}
+
+.meter-seg.is-lit.zone-good,
+.meter-seg.is-peak-hold.zone-good {
+  background-color: var(--telemetry-good);
+}
+
+.meter-seg.is-lit.zone-warn,
+.meter-seg.is-peak-hold.zone-warn {
+  background-color: var(--telemetry-warn);
+}
+
+.meter-seg.is-lit.zone-clip,
+.meter-seg.is-peak-hold.zone-clip {
+  background-color: var(--telemetry-clip);
+}
+
+.meter-rms-track {
+  position: relative;
+  height: 2px;
+  background-color: var(--telemetry-segment-off);
+  overflow: hidden;
+}
+
+.meter-rms-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 0%;
+  background-color: var(--telemetry-di);
+  transition: width var(--dur-instant) var(--ease-thermal);
+}
+
+.meter-readout {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  min-width: 34px;
+  text-align: right;
+}
+
+/* Colorblind-Safe Geometric Clip Latch (Zero Exclamation Marks) */
+.clip-latch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 5px;
+  background-color: var(--telemetry-clip-off);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: background-color var(--dur-instant) var(--ease-snap),
+              border-color var(--dur-instant) var(--ease-snap),
+              color var(--dur-instant) var(--ease-snap),
+              box-shadow var(--dur-instant) var(--ease-thermal);
+}
+
+.clip-latch-btn:hover {
+  border-color: var(--border-emphasis);
+  color: var(--ink-secondary);
+}
+
+.clip-latch-glyph {
+  display: none;
+  width: 5px;
+  height: 5px;
+  transform: rotate(45deg);
+  background-color: var(--ink-inverse);
+  flex-shrink: 0;
+}
+
+.clip-latch-btn.is-clipped {
+  background-color: var(--telemetry-clip);
+  border-color: var(--telemetry-clip);
+  color: var(--ink-inverse);
+  box-shadow: 0 0 8px var(--telemetry-clip-glow);
+}
+
+.clip-latch-btn.is-clipped .clip-latch-glyph {
+  display: inline-block;
+}
+
+/* Flush Audio Clock Readout */
+.io-clock-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.io-telemetry-text {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.io-mode-tag {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-emphasis);
+  background-color: var(--surface-2);
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+}
+
+.io-mode-tag.is-daw {
+  border-color: var(--border-hairline-accent);
+  background-color: var(--accent-primary-wash);
+  color: var(--accent-primary-soft);
+}
+
+.io-mode-tag.is-preview {
+  border-color: var(--border-hairline);
+  background-color: var(--surface-recessed);
+  color: var(--ink-muted);
+}
+
+/* Crisp Segmented Studio Theme Switcher */
+.theme-switcher {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 2px;
+  gap: 2px;
+  background-color: var(--surface-recessed);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+}
+
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-instant) var(--ease-snap),
+              border-color var(--dur-instant) var(--ease-snap),
+              color var(--dur-instant) var(--ease-snap);
+}
+
+.theme-btn:hover {
+  color: var(--ink-secondary);
+}
+
+.theme-btn.is-active {
+  background-color: var(--surface-4);
+  border-color: var(--border-hairline-accent);
+  color: var(--ink-primary);
+}
+
+.theme-swatch {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-round);
+  flex-shrink: 0;
+}
+
+.theme-swatch.swatch-obsidian {
+  background-color: var(--swatch-obsidian);
+}
+
+.theme-swatch.swatch-royal-purple {
+  background-color: var(--swatch-royal-purple);
+}
+
+/* ==========================================================================
+   MAIN ARCHITECTURAL WORKSPACE STAGE
+   ========================================================================== */
+.workspace-stage {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-backdrop);
+}
+
+.workspace-view {
+  display: none;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-view.is-active {
+  display: flex;
+}
+
+/* 36px Quiet Architectural Workspace Sub-Bar */
+.workspace-subbar {
+  height: var(--subbar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 0 var(--space-5);
+  background-color: var(--surface-1);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.subbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.subbar-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.subbar-sep {
+  width: 1px;
+  height: 12px;
+  background-color: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.subbar-desc {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.subbar-meta {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.subbar-meta.is-di {
+  color: var(--telemetry-di);
+}
+
+/* Flush Runtime Status (Zero Noisy Pill Box) */
+.runtime-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.runtime-status-text {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.runtime-status.is-good .runtime-status-text {
+  color: var(--ink-secondary);
+}
+
+.runtime-status.is-accent .runtime-status-text {
+  color: var(--accent-primary-soft);
+}
+
+.runtime-status.is-warn .runtime-status-text {
+  color: var(--telemetry-warn);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-round);
+  background-color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.status-dot.is-good {
+  background-color: var(--telemetry-good);
+  box-shadow: 0 0 6px var(--telemetry-good-glow);
+}
+
+.status-dot.is-accent {
+  background-color: var(--accent-primary);
+  box-shadow: 0 0 6px var(--accent-primary-glow);
+}
+
+.status-dot.is-warn {
+  background-color: var(--telemetry-warn);
+}
+
+/* Main Architectural Content Canvas */
+.stage-canvas {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ==========================================================================
+   WORKSPACE 02: DRY DI SPLIT SCHEMATIC & HARDWARE INPUT CORE
+   ========================================================================== */
+.signal-schematic-band {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 316px 116px minmax(0, 1fr);
+  align-items: stretch;
+  background-color: var(--surface-1);
+  min-height: 0;
+}
+
+/* Column 1: HI-Z Input Conditioning Faceplate (Satin Anodized Hardware Core) */
+.input-stage-module {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: var(--space-6);
+  background: var(--hw-faceplate-surface);
+  box-shadow: var(--hw-faceplate-highlight);
+  border-right: 1px solid var(--border-hairline);
+}
+
+.faceplate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.faceplate-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.faceplate-channel {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 168px;
+}
+
+/* Hero Machined Brushed-Aluminum Rotary Input Trim Assembly */
+.trim-control-deck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4) 0;
+  gap: var(--space-3);
+}
+
+.rotary-assembly {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+  border-radius: var(--radius-round);
+}
+
+.rotary-scale-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.rotary-track-arc {
+  fill: none;
+  stroke: var(--hw-knob-track);
+  stroke-width: 2.5;
+  stroke-linecap: butt;
+}
+
+.rotary-value-arc {
+  fill: none;
+  stroke: url(#trimArcGrad);
+  stroke-width: 2.5;
+  stroke-linecap: butt;
+}
+
+.rotary-tick {
+  stroke: var(--hw-knob-tick);
+  stroke-width: 1;
+}
+
+.rotary-tick.is-major {
+  stroke: var(--hw-knob-tick-major);
+  stroke-width: 1.25;
+}
+
+.rotary-tick.is-center {
+  stroke: var(--accent-primary);
+  stroke-width: 1.6;
+}
+
+.rotary-scale-label {
+  fill: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.rotary-scale-label.is-center {
+  fill: var(--ink-secondary);
+  font-weight: 600;
+}
+
+/* Deep Milled Socket Well */
+.rotary-socket {
+  width: 90px;
+  height: 90px;
+  border-radius: var(--radius-round);
+  background: var(--hw-knob-socket);
+  border: 1px solid var(--border-recess);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--hw-knob-socket-shadow);
+}
+
+/* Machined Knurled Aluminum Collar */
+.rotary-rim {
+  width: 78px;
+  height: 78px;
+  border-radius: var(--radius-round);
+  background: var(--hw-knob-knurl), var(--hw-knob-rim);
+  padding: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--hw-knob-shadow);
+  transition: transform var(--dur-instant) var(--ease-snap);
+}
+
+/* Lathe-Turned Anodized Aluminum Cap */
+.rotary-cap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-round);
+  background: var(--hw-knob-cap-sheen), var(--hw-knob-cap);
+  border: 1px solid var(--border-emphasis);
+  box-shadow: var(--hw-knob-cap-shadow);
+  transition: border-color var(--dur-instant) var(--ease-snap);
+}
+
+.rotary-assembly:hover .rotary-cap,
+.rotary-assembly.is-dragging .rotary-cap,
+.rotary-assembly:focus-visible .rotary-cap {
+  border-color: var(--accent-primary);
+}
+
+/* Sculpted Inlaid Indicator Flute */
+.rotary-pointer {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  width: 2.5px;
+  height: 15px;
+  margin-left: -1.25px;
+  background-color: var(--hw-knob-pointer);
+  border-radius: 1px;
+  box-shadow: var(--hw-knob-pointer-shadow);
+  transition: background-color var(--dur-instant) var(--ease-snap),
+              box-shadow var(--dur-instant) var(--ease-snap);
+}
+
+.rotary-assembly.is-dragging .rotary-pointer {
+  background-color: var(--accent-primary-soft);
+  box-shadow: 0 0 6px var(--accent-primary-glow-strong);
+}
+
+.trim-readout-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin-top: -6px;
+}
+
+.trim-value-readout {
+  min-width: 88px;
+  text-align: center;
+  padding: 5px 12px;
+  background-color: var(--surface-recessed);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--hw-shadow-recess);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+  transition: border-color var(--dur-instant) var(--ease-snap),
+              color var(--dur-instant) var(--ease-snap);
+}
+
+.trim-value-readout.is-active {
+  border-color: var(--border-hairline-accent);
+  color: var(--accent-primary-soft);
+}
+
+.trim-control-name {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+/* 20 Hz DC HPF Flush Console Rocker Switch */
+.hpf-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.hpf-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hpf-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.hpf-sub {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.hw-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 2px 4px 4px;
+  background-color: transparent;
+  border: none;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.hw-toggle-well {
+  position: relative;
+  width: 16px;
+  height: 28px;
+  background: var(--hw-switch-well);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--hw-shadow-recess);
+  transition: border-color var(--dur-instant) var(--ease-snap);
+}
+
+.hw-toggle-btn:hover .hw-toggle-well {
+  border-color: var(--border-bright);
+}
+
+.hw-toggle-btn[aria-checked="true"] .hw-toggle-well {
+  border-color: var(--border-hairline-accent);
+}
+
+.hw-toggle-bat {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  height: 12px;
+  top: 13px;
+  background: var(--hw-switch-bat);
+  border: 1px solid var(--border-emphasis);
+  border-radius: 1px;
+  box-shadow: var(--hw-switch-bat-shadow);
+  transition: top var(--dur-instant) var(--ease-snap),
+              background var(--dur-instant) var(--ease-snap),
+              border-color var(--dur-instant) var(--ease-snap);
+}
+
+.hw-toggle-btn[aria-checked="true"] .hw-toggle-bat {
+  top: 1px;
+  background: var(--hw-switch-bat-active);
+  border-color: var(--accent-primary);
+}
+
+.hw-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  color: var(--ink-muted);
+  min-width: 34px;
+}
+
+.hw-toggle-btn[aria-checked="true"] .hw-toggle-meta {
+  color: var(--ink-primary);
+}
+
+.hw-toggle-led {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-round);
+  background-color: var(--ink-disabled);
+  transition: background-color var(--dur-fast) var(--ease-thermal),
+              box-shadow var(--dur-fast) var(--ease-thermal);
+}
+
+.hw-toggle-btn[aria-checked="true"] .hw-toggle-led {
+  background-color: var(--accent-primary);
+  box-shadow: 0 0 6px var(--accent-primary-glow-strong);
+}
+
+/* Column 2: Silk-Screened Orthographic 1:1 Dry DI Bifurcation Schematic */
+.schematic-fork-column {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  background-color: var(--bg-backdrop);
+  border-right: 1px solid var(--border-hairline);
+}
+
+.schematic-fork-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.bus-pipe-in {
+  stroke: var(--ink-secondary);
+  stroke-width: 1.75;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.bus-pipe-di {
+  stroke: var(--telemetry-di);
+  stroke-width: 1.75;
+  fill: none;
+  opacity: 0.86;
+  vector-effect: non-scaling-stroke;
+  transition: opacity var(--dur-fast) var(--ease-thermal);
+}
+
+.bus-pipe-monitor {
+  stroke: var(--accent-primary);
+  stroke-width: 1.75;
+  fill: none;
+  opacity: 0.86;
+  vector-effect: non-scaling-stroke;
+  transition: stroke var(--dur-fast) var(--ease-thermal),
+              opacity var(--dur-fast) var(--ease-thermal);
+}
+
+.bus-pipe-monitor.is-muted {
+  stroke: var(--hw-bus-inactive);
+  opacity: 0.85;
+}
+
+/* Left Input Port Terminal on Hairline Boundary */
+.bus-entry-terminal {
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateY(-50%);
+  border-radius: var(--radius-round);
+  background-color: var(--ink-secondary);
+  border: 1px solid var(--surface-1);
+  pointer-events: none;
+}
+
+/* Precision Soldered 1:1 Split Node (52 / 116 = 44.83%) */
+.bus-junction-node {
+  position: absolute;
+  left: 44.83%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-round);
+  background-color: var(--bg-backdrop);
+  border: 1.5px solid var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.bus-junction-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-round);
+  background-color: var(--accent-primary);
+}
+
+.fork-trace-label {
+  position: absolute;
+  left: 54%;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.fork-trace-label.is-di {
+  top: calc(25% - 16px);
+  color: var(--telemetry-di);
+}
+
+.fork-trace-label.is-monitor {
+  top: calc(75% + 7px);
+  color: var(--accent-primary);
+  transition: color var(--dur-fast) var(--ease-thermal);
+}
+
+.fork-trace-label.is-monitor.is-muted {
+  color: var(--ink-muted);
+}
+
+.fork-split-legend {
+  position: absolute;
+  left: 44.83%;
+  top: calc(50% + 14px);
+  transform: translateX(-50%);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.bus-terminal-arrow {
+  position: absolute;
+  right: 1px;
+  width: 8px;
+  height: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  transition: color var(--dur-fast) var(--ease-thermal);
+}
+
+.bus-terminal-arrow.is-di {
+  top: 25%;
+  color: var(--telemetry-di);
+}
+
+.bus-terminal-arrow.is-monitor {
+  top: 75%;
+  color: var(--accent-primary);
+}
+
+.bus-terminal-arrow.is-monitor.is-muted {
+  color: var(--hw-bus-inactive);
+}
+
+/* Column 3: Stacked Tap A (Dry DI) & Tap B (Monitor Bus) Lanes */
+.tap-lanes-column {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  min-width: 0;
+}
+
+.tap-lane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-8);
+  background-color: var(--surface-1);
+}
+
+.tap-lane + .tap-lane {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.tap-lane::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 2px;
+  transition: opacity var(--dur-fast) var(--ease-thermal);
+}
+
+.tap-lane.lane-di::before {
+  background-color: var(--telemetry-di);
+}
+
+.tap-lane.lane-monitor::before {
+  background: var(--accent-primary-ramp-vertical);
+}
+
+.tap-lane.lane-monitor.is-muted::before {
+  opacity: 0.28;
+}
+
+.tap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.tap-identity {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.tap-index {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.tap-index.is-di {
+  color: var(--telemetry-di);
+}
+
+.tap-index.is-monitor {
+  color: var(--accent-primary);
+}
+
+.tap-route-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--ink-primary);
+}
+
+.tap-route-dest {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+/* Faceted Tube Pilot Jewel Lamps (Flush Indicator & Console Switch) */
+.pilot-jewel-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pilot-jewel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px 11px 5px 7px;
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: border-color var(--dur-instant) var(--ease-snap),
+              background-color var(--dur-instant) var(--ease-snap);
+}
+
+.pilot-jewel-btn:hover {
+  background-color: var(--surface-3);
+  border-color: var(--border-bright);
+}
+
+.pilot-jewel-btn[aria-pressed="true"] {
+  background-color: var(--accent-primary-wash-subtle);
+  border-color: var(--border-hairline-accent);
+}
+
+.pilot-jewel-btn:disabled {
+  cursor: default;
+  background-color: transparent;
+  border-color: var(--border-hairline);
+}
+
+.pilot-bezel {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-round);
+  padding: 2.5px;
+  background: var(--hw-jewel-bezel);
+  box-shadow: var(--hw-jewel-bezel-shadow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pilot-lens {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-round);
+  background: var(--hw-jewel-off);
+  box-shadow: var(--hw-jewel-specular);
+  overflow: hidden;
+  transition: background var(--dur-thermal) var(--ease-thermal),
+              box-shadow var(--dur-thermal) var(--ease-thermal);
+}
+
+/* Subtle Multi-Facet Glass Refraction */
+.pilot-lens::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-round);
+  background: var(--hw-jewel-facets);
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.pilot-lens.is-di-lit {
+  background: var(--hw-jewel-di);
+  box-shadow: var(--hw-jewel-specular), var(--hw-jewel-di-halo);
+}
+
+.pilot-lens.is-accent-lit {
+  background: var(--hw-jewel-accent);
+  box-shadow: var(--hw-jewel-specular), var(--hw-jewel-accent-halo);
+}
+
+.pilot-lens.is-ruby-lit {
+  background: var(--hw-jewel-ruby);
+  box-shadow: var(--hw-jewel-specular), var(--hw-jewel-ruby-halo);
+}
+
+.pilot-status-text {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+}
+
+.pilot-jewel-btn[aria-pressed="true"] .pilot-status-text {
+  color: var(--ink-primary);
+}
+
+/* Tap A: Hero Live Ballistic Metering Stage (Zero SaaS Stat Boxes) */
+.tap-metering-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.tap-readout-pair {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.tap-readout-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tap-readout-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  color: var(--ink-muted);
+}
+
+.tap-readout-val {
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  color: var(--ink-primary);
+  line-height: 1.15;
+}
+
+.tap-readout-val.is-di {
+  color: var(--telemetry-di);
+}
+
+.tap-readout-val.is-clip {
+  color: var(--telemetry-clip);
+}
+
+.tap-readout-state {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink-secondary);
+  line-height: 1.7;
+}
+
+.tap-readout-state.is-streaming {
+  color: var(--telemetry-good);
+}
+
+.tap-readout-divider {
+  width: 1px;
+  height: 28px;
+  background-color: var(--border-hairline);
+  align-self: center;
+}
+
+/* Studio-Grade 32-Segment Recessed Ballistic Bus Bargraph */
+.tap-bargraph-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tap-bargraph-well {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 6px;
+  background-color: var(--surface-recessed);
+  background-image: var(--hw-meter-glare);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--hw-shadow-recess);
+}
+
+.tap-bargraph-segments {
+  display: grid;
+  grid-template-columns: repeat(32, 1fr);
+  gap: 2px;
+  height: 11px;
+}
+
+.bus-seg {
+  border-radius: 1px;
+  background-color: var(--telemetry-segment-di-off);
+  transition: background-color var(--dur-instant) var(--ease-thermal);
+}
+
+.bus-seg.zone-warn {
+  background-color: var(--telemetry-segment-warn-off);
+}
+
+.bus-seg.zone-clip {
+  background-color: var(--telemetry-segment-clip-off);
+}
+
+.bus-seg.is-lit.zone-di {
+  background-color: var(--telemetry-di);
+}
+
+.bus-seg.is-peak-hold.zone-di {
+  background-color: var(--telemetry-di-soft);
+}
+
+.bus-seg.is-lit.zone-warn,
+.bus-seg.is-peak-hold.zone-warn {
+  background-color: var(--telemetry-warn);
+}
+
+.bus-seg.is-lit.zone-clip,
+.bus-seg.is-peak-hold.zone-clip {
+  background-color: var(--telemetry-clip);
+}
+
+.tap-bargraph-rms-track {
+  position: relative;
+  height: 2px;
+  background-color: var(--telemetry-segment-off);
+  overflow: hidden;
+}
+
+.tap-bargraph-rms-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 0%;
+  background-color: var(--telemetry-di);
+  opacity: 0.85;
+  transition: width var(--dur-instant) var(--ease-thermal);
+}
+
+/* Calibrated dBFS Silk-Screen Scale Ruler */
+.tap-scale-ruler {
+  position: relative;
+  height: 16px;
+  margin: 0 6px;
+}
+
+.scale-mark {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  font-size: 9px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.scale-mark[data-pos="0"] {
+  left: 0%;
+  transform: none;
+}
+
+.scale-mark[data-pos="40"] { left: 40%; }
+.scale-mark[data-pos="60"] { left: 60%; }
+.scale-mark[data-pos="70"] { left: 70%; }
+.scale-mark[data-pos="80"] { left: 80%; }
+.scale-mark[data-pos="90"] { left: 90%; }
+.scale-mark[data-pos="95"] { left: 95%; }
+
+.scale-mark[data-pos="100"] {
+  left: 100%;
+  transform: translateX(-100%);
+}
+
+.scale-mark.is-nominal {
+  color: var(--ink-secondary);
+}
+
+.scale-mark.is-warn {
+  color: var(--telemetry-warn);
+}
+
+.scale-mark.is-clip {
+  color: var(--telemetry-clip);
+}
+
+/* Nominal -18 to -6 dBFS Gain-Staging Zone Hairline Bracket */
+.scale-nominal-bracket {
+  position: absolute;
+  left: 70%;
+  width: 20%;
+  top: 0;
+  height: 1px;
+  background-color: var(--border-hairline-di);
+}
+
+/* Tap B: Silk-Screened Console Signal Path Trace (Zero Box-in-Box Nesting) */
+.monitor-bus-diagram {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: var(--space-4) 0;
+}
+
+.bus-endpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.bus-port-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-round);
+  background-color: var(--hw-bus-inactive);
+  transition: background-color var(--dur-fast) var(--ease-thermal);
+}
+
+.tap-lane.lane-monitor:not(.is-muted) .bus-port-dot {
+  background-color: var(--accent-primary);
+}
+
+.bus-endpoint-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.bus-endpoint.is-dest .bus-endpoint-label {
+  color: var(--ink-secondary);
+}
+
+.bus-stage-block {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 14px;
+  background-color: var(--surface-recessed);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  transition: border-color var(--dur-fast) var(--ease-thermal);
+}
+
+.tap-lane.lane-monitor:not(.is-muted) .bus-stage-block {
+  border-color: var(--border-hairline-accent);
+}
+
+.bus-stage-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--dur-fast) var(--ease-thermal);
+}
+
+.tap-lane.lane-monitor:not(.is-muted) .bus-stage-label {
+  color: var(--ink-primary);
+}
+
+.bus-stage-pdc {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.tap-lane.lane-monitor:not(.is-muted) .bus-stage-pdc {
+  color: var(--accent-primary-soft);
+}
+
+.bus-wire {
+  position: relative;
+  width: 32px;
+  height: 1px;
+  margin: 0 var(--space-2);
+  background-color: var(--hw-bus-inactive);
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-thermal);
+}
+
+.tap-lane.lane-monitor:not(.is-muted) .bus-wire {
+  background-color: var(--accent-primary);
+}
+
+.bus-wire.is-arrowed::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-top: 1.5px solid var(--hw-bus-inactive);
+  border-right: 1.5px solid var(--hw-bus-inactive);
+  transform: translateY(-50%) rotate(45deg);
+  transition: border-color var(--dur-fast) var(--ease-thermal);
+}
+
+.tap-lane.lane-monitor:not(.is-muted) .bus-wire.is-arrowed::after {
+  border-color: var(--accent-primary);
+}
+
+/* Quiet Inline Technical Ledger */
+.tap-ledger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.ledger-item.is-good {
+  color: var(--telemetry-good);
+}
+
+.ledger-item.is-clip {
+  color: var(--telemetry-clip);
+}
+
+.ledger-sep {
+  color: var(--ink-disabled);
+}
+
+/* ==========================================================================
+   QUIET 36px ARCHITECTURAL CONSOLE STATUS RAIL (REPLACES 5-COL KPI GRID)
+   ========================================================================== */
+.console-status-rail {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 0 var(--space-5);
+  background-color: var(--surface-1);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.rail-profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 24px;
+  padding: 0 6px;
+  margin-left: -6px;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: background-color var(--dur-instant) var(--ease-snap),
+              border-color var(--dur-instant) var(--ease-snap);
+}
+
+.rail-profile-btn:hover {
+  background-color: var(--hw-hover-tint);
+  border-color: var(--border-hairline);
+}
+
+.rail-key {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+}
+
+.rail-val {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-primary);
+}
+
+.rail-val.is-accent {
+  color: var(--accent-primary-soft);
+}
+
+.rail-notes {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  letter-spacing: 0.05em;
+}
+
+.rail-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.rail-meta {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-meta.is-good {
+  color: var(--telemetry-good);
+}
+
+.rail-meta.is-clip {
+  color: var(--telemetry-clip);
+}
+
+.rail-sep {
+  width: 1px;
+  height: 12px;
+  background-color: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   WORKSPACE 01: CALIBRATION STUDIO (6 & 7-STRING PRESETS)
+   ========================================================================== */
+.calibrate-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(340px, 432px) minmax(0, 1fr);
+  min-height: 0;
+  background-color: var(--surface-1);
+}
+
+.calibrate-presets-pane {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-hairline);
+  background-color: var(--surface-1);
+}
+
+.pane-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 13px var(--space-5);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pane-section-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+.pane-section-meta {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+.preset-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 14px 16px;
+  background-color: transparent;
+  border: none;
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-instant) var(--ease-snap),
+              color var(--dur-instant) var(--ease-snap);
+}
+
+.preset-btn:nth-child(2n) {
+  border-right: none;
+}
+
+.preset-btn:hover {
+  background-color: var(--hw-hover-tint);
+}
+
+.preset-btn.is-selected {
+  background-color: var(--accent-primary-wash);
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+
+.preset-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.preset-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.preset-strings-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+.preset-btn.is-selected .preset-strings-tag {
+  color: var(--accent-primary-soft);
+}
+
+.preset-notes {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  letter-spacing: 0.04em;
+}
+
+.preset-btn.is-selected .preset-notes {
+  color: var(--ink-secondary);
+}
+
+.physics-spec-footer {
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+  border-top: 1px solid var(--border-hairline);
+  background-color: var(--surface-recessed);
+}
+
+.physics-formula {
+  font-size: 11.5px;
+  color: var(--telemetry-di);
+}
+
+.physics-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+
+/* Right Column: Per-String Target Table */
+.calibrate-targets-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background-color: var(--surface-1);
+}
+
+.string-table-head,
+.string-table-row {
+  display: grid;
+  grid-template-columns: 64px 72px 92px 96px 1fr 132px;
+  align-items: center;
+  padding: 0 var(--space-5);
+  gap: var(--space-3);
+}
+
+.string-table-head {
+  height: 32px;
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--surface-recessed);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.string-table-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.string-table-row {
+  height: 46px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px;
+  transition: background-color var(--dur-instant) var(--ease-snap);
+}
+
+.string-table-row:hover {
+  background-color: var(--hw-hover-tint);
+}
+
+.str-index {
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.str-note {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.str-hz {
+  color: var(--ink-secondary);
+}
+
+.str-gauge {
+  color: var(--ink-muted);
+}
+
+.str-pending {
+  color: var(--ink-muted);
+}
+
+.str-state-tag {
+  justify-self: end;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  color: var(--ink-muted);
+}
+
+/* Clean Single-Row Calibration Sequence Footer Rail */
+.calibrate-sequence-rail {
+  margin-top: auto;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-5);
+  border-top: 1px solid var(--border-hairline);
+  background-color: var(--surface-recessed);
+}
+
+.sequence-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sequence-num {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--accent-primary);
+}
+
+.sequence-label {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.sequence-arrow {
+  font-size: 11px;
+  color: var(--ink-disabled);
+}
+
+/* ==========================================================================
+   WORKSPACE 03: RECORD & TRANSCRIBE
+   ========================================================================== */
+.readiness-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background-color: var(--surface-1);
+}
+
+.waveform-frame {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--surface-recessed);
+}
+
+.bar-ruler {
+  height: 26px;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--surface-1);
+}
+
+.bar-ruler-cell {
+  display: flex;
+  align-items: center;
+  padding-left: var(--space-3);
+  border-right: 1px solid var(--border-hairline);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.bar-ruler-cell:last-child {
+  border-right: none;
+}
+
+.waveform-canvas-empty {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-8);
+  background-image: linear-gradient(to right, var(--hw-grid-line) 1px, transparent 1px);
+  background-size: 12.5% 100%;
+}
+
+.waveform-canvas-empty::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background-color: var(--border-hairline-subtle);
+}
+
+/* Calm Floating Typography Directly Over Waveform Canvas (Zero Box-in-Box) */
+.empty-stage-inline {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: var(--space-3) var(--space-5);
+  background-color: var(--surface-recessed);
+  text-align: center;
+}
+
+.empty-stage-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.empty-stage-copy {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.rail-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.rail-flow-step.is-di {
+  color: var(--telemetry-di);
+}
+
+.rail-flow-arrow {
+  color: var(--ink-disabled);
+}
+
+/* ==========================================================================
+   WORKSPACE 04: TABLATURE EDITOR
+   ========================================================================== */
+.tablature-engraving-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--space-8) var(--space-10);
+  background-color: var(--surface-1);
+  gap: var(--space-4);
+}
+
+.tab-measure-headers {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.tab-measure-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.tab-measure-grid span {
+  padding-left: 6px;
+}
+
+.tab-staff-grid {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.tab-string-line {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  align-items: center;
+  height: 16px;
+}
+
+.tab-string-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.tab-string-rule {
+  position: relative;
+  height: 1px;
+  background-color: var(--hw-staff-line);
+}
+
+.tab-barlines {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 36px;
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  pointer-events: none;
+}
+
+.tab-barline-col {
+  border-left: 1px solid var(--border-emphasis);
+}
+
+.tab-barline-col:last-child {
+  border-right: 2px solid var(--border-emphasis);
+}
+
+.tab-empty-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline-subtle);
+  flex-wrap: wrap;
+}
+
+.confidence-policy-note {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.confidence-sample {
+  display: inline-block;
+  padding: 0 3px 2px;
+  color: var(--ink-primary);
+  border-bottom: 2px solid var(--telemetry-warn);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.shortcut-rail {
+  justify-content: flex-start;
+  gap: var(--space-6);
+  overflow-x: auto;
+}
+
+.shortcut-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.kbd-combo {
+  padding: 1px 6px;
+  background-color: var(--surface-3);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.shortcut-label {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* ==========================================================================
+   RESPONSIVE COMPACTION (1024px-1340px Narrow Plugin / Laptop Windows)
+   ========================================================================== */
+@media (max-width: 1320px) {
+  .brand-wordmark {
+    display: none;
+  }
+
+  .ws-tab {
+    padding: 0 10px;
+  }
+
+  .signal-schematic-band {
+    grid-template-columns: 276px 96px minmax(0, 1fr);
+  }
+
+  .tap-lane {
+    padding: var(--space-5) var(--space-6);
+  }
+}
+
+@media (max-width: 1080px) {
+  .studio-topbar {
+    padding: 0 var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .meter-stack {
+    width: 72px;
+  }
+
+  .signal-schematic-band {
+    grid-template-columns: 1fr;
+  }
+
+  .input-stage-module {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .schematic-fork-column {
+    display: none;
+  }
+
+  .monitor-bus-diagram {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+
+  .bus-stage-block {
+    width: 100%;
+  }
+
+  .bus-wire {
+    display: none;
+  }
+
+  .console-status-rail {
+    height: auto;
+    padding: var(--space-2) var(--space-4);
+    flex-wrap: wrap;
+  }
+
+  .calibrate-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .calibrate-presets-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+}
+
+/* ==========================================================================
+   REDUCED MOTION COMPLIANCE
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

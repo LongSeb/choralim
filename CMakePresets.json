@@ -1,0 +1,98 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 22, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "windows-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "architecture": { "value": "x64", "strategy": "external" },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "CHORALIM_ENABLE_WEBVIEW2": "ON"
+      }
+    },
+    {
+      "name": "macos-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": {
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0"
+      }
+    },
+    {
+      "name": "core-only-tests",
+      "displayName": "Core library + Catch2 tests only (no JUCE)",
+      "description": "Fast inner loop: builds libchoralim-core and tests without fetching JUCE. Run from a developer prompt on Windows.",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CHORALIM_BUILD_TESTS": "ON",
+        "CHORALIM_BUILD_APP": "OFF",
+        "CHORALIM_BUILD_PLUGIN": "OFF",
+        "CHORALIM_BUILD_HOST": "OFF"
+      }
+    },
+    {
+      "name": "windows-x64-debug",
+      "displayName": "Windows x64 Debug (MSVC + Ninja)",
+      "description": "Requires an x64 Visual Studio developer environment (vcvars64 / msvc-dev-cmd).",
+      "inherits": "windows-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "windows-x64-release",
+      "displayName": "Windows x64 Release (MSVC + Ninja)",
+      "description": "Requires an x64 Visual Studio developer environment (vcvars64 / msvc-dev-cmd).",
+      "inherits": "windows-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "macos-debug",
+      "displayName": "macOS Debug (host architecture)",
+      "inherits": "macos-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "macos-universal-release",
+      "displayName": "macOS Universal Release (arm64 + x86_64)",
+      "inherits": "macos-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "core-only-tests",         "configurePreset": "core-only-tests" },
+    { "name": "windows-x64-debug",       "configurePreset": "windows-x64-debug" },
+    { "name": "windows-x64-release",     "configurePreset": "windows-x64-release" },
+    { "name": "macos-debug",             "configurePreset": "macos-debug" },
+    { "name": "macos-universal-release", "configurePreset": "macos-universal-release" }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    { "name": "core-only-tests",         "inherits": "test-base", "configurePreset": "core-only-tests" },
+    { "name": "windows-x64-debug",       "inherits": "test-base", "configurePreset": "windows-x64-debug" },
+    { "name": "windows-x64-release",     "inherits": "test-base", "configurePreset": "windows-x64-release" },
+    { "name": "macos-debug",             "inherits": "test-base", "configurePreset": "macos-debug" },
+    { "name": "macos-universal-release", "inherits": "test-base", "configurePreset": "macos-universal-release" }
+  ]
+}

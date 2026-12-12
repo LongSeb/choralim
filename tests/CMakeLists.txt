@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Sebi Torres and the Choralim Contributors.
+#
+# Choralim — Catch2 v3 unit & real-time safety test suite (Milestone 1.1).
+#
+#   choralim-core-tests    Pure C++20 tests for libchoralim-core. ZERO JUCE dependency.
+#   choralim-plugin-tests  JUCE 8 plugin smoke tests (only when CHORALIM_BUILD_PLUGIN=ON).
+#
+# Both executables link rt_alloc_hook.cpp, which replaces the global operator new
+# family and reports every heap allocation to choralim::core so RTAllocGuard
+# scopes can prove processBlock() is allocation-free.
+#
+# Expectations on the parent project:
+#   * enable_testing() (or include(CTest)) is called at the root before add_subdirectory(tests).
+#   * Catch2 v3 is available (FetchContent `Catch2` or find_package(Catch2 3)).
+#   * add_subdirectory(plugin) happens before add_subdirectory(tests) when CHORALIM_BUILD_PLUGIN=ON.
+
+# --- Catch2 CMake integration (catch_discover_tests) -------------------------
+# include(Catch) lives in Catch2's `extras/` directory, which is not on the module
+# path by default when Catch2 comes from FetchContent.
+if(DEFINED catch2_SOURCE_DIR AND EXISTS "${catch2_SOURCE_DIR}/extras/Catch.cmake")
+    list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+elseif(DEFINED Catch2_DIR AND EXISTS "${Catch2_DIR}/Catch.cmake")
+    list(APPEND CMAKE_MODULE_PATH "${Catch2_DIR}")
+endif()
+include(Catch)
+
+find_package(Threads REQUIRED)
+
+# Applies the project-wide warning / sanitizer helpers when the root defines them.
+function(choralim_configure_test_target target)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    set_target_properties(${target} PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    if(COMMAND choralim_apply_compiler_warnings)
+        choralim_apply_compiler_warnings(${target})
+    endif()
+    if(COMMAND choralim_apply_rt_sanitizer)
+        choralim_apply_rt_sanitizer(${target})
+    endif()
+endfunction()
+
+# =============================================================================
+# choralim-core-tests — libchoralim-core only (no JUCE headers, no JUCE link)
+# =============================================================================
+add_executable(choralim-core-tests
+    rt_alloc_hook.cpp
+    test_spsc_ring_buffer.cpp
+    test_dual_path_router.cpp
+    test_tuning.cpp
+)
+
+target_link_libraries(choralim-core-tests
+    PRIVATE
+        choralim::core
+        Catch2::Catch2WithMain
+        Threads::Threads
+)
+
+choralim_configure_test_target(choralim-core-tests)
+
+# PRE_TEST discovery: listing happens at ctest time, so a build never fails just
+# because a freshly linked test binary cannot run on the build host.
+catch_discover_tests(choralim-core-tests
+    TEST_PREFIX "core."
+    DISCOVERY_MODE PRE_TEST
+)
+
+# =============================================================================
+# choralim-plugin-tests — JUCE 8 ChoralimPlugin shared-code smoke tests
+# =============================================================================
+if(CHORALIM_BUILD_PLUGIN)
+    if(NOT TARGET ChoralimPlugin)
+        message(FATAL_ERROR
+            "choralim-plugin-tests requires the ChoralimPlugin target. "
+            "Call add_subdirectory(plugin) before add_subdirectory(tests).")
+    endif()
+
+    add_executable(choralim-plugin-tests
+        rt_alloc_hook.cpp
+        test_plugin_processor.cpp
+    )
+
+    # ChoralimPlugin is the juce_add_plugin() shared-code static library. JUCE
+    # module targets are normally linked PRIVATE to it (linking them again would
+    # recompile JUCE's INTERFACE_SOURCES and duplicate every symbol), so their
+    # compile-time usage requirements are not propagated. Pull in the evaluated,
+    # transitive include directories and definitions (JuceHeader dir, module
+    # paths, JucePlugin_* / JUCE_MODULE_AVAILABLE_* macros) without the sources.
+    target_link_libraries(choralim-plugin-tests
+        PRIVATE
+            ChoralimPlugin
+            choralim::core
+            Catch2::Catch2WithMain
+            Threads::Threads
+    )
+
+    target_compile_definitions(choralim-plugin-tests
+        PRIVATE
+            "$<TARGET_PROPERTY:ChoralimPlugin,COMPILE_DEFINITIONS>"
+    )
+
+    choralim_configure_test_target(choralim-plugin-tests)
+
+    catch_discover_tests(choralim-plugin-tests
+        TEST_PREFIX "plugin."
+        DISCOVERY_MODE PRE_TEST
+    )
+endif()

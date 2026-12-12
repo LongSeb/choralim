@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Choralim Studio — standalone JUCE 8 desktop shell (target: Choralim).
+#
+# Owns the hardware audio device (CoreAudio / WASAPI Exclusive / opt-in ASIO), feeds the
+# Dry DI input into choralim::core::DualPathRouter on the RT callback, drains Tap A on a
+# background consumer thread, and hosts the ChoralimWebUI bundle inside a JUCE 8
+# WebBrowserComponent (WKWebView on macOS, statically linked Edge WebView2 on Windows).
+
+# ---- WebView backend selection --------------------------------------------------------------
+# cmake/Dependencies.cmake sets CHORALIM_HAS_WEBVIEW2 only once the WebView2 NuGet package is
+# actually available; NEEDS_WEBVIEW2 runs find_package(WebView2 REQUIRED), so gate on that result.
+set(_choralim_app_use_webview2 OFF)
+if(WIN32)
+    if(DEFINED CHORALIM_HAS_WEBVIEW2)
+        if(CHORALIM_HAS_WEBVIEW2)
+            set(_choralim_app_use_webview2 ON)
+        endif()
+    elseif(NOT DEFINED CHORALIM_ENABLE_WEBVIEW2 OR CHORALIM_ENABLE_WEBVIEW2)
+        set(_choralim_app_use_webview2 ON)
+    endif()
+endif()
+
+set(_choralim_app_extra_args "")
+if(_choralim_app_use_webview2)
+    # NEEDS_WEBVIEW2 makes JUCE run find_package(WebView2) and link juce::juce_webview2.
+    list(APPEND _choralim_app_extra_args NEEDS_WEBVIEW2 TRUE)
+endif()
+
+juce_add_gui_app(Choralim
+    PRODUCT_NAME "Choralim"
+    COMPANY_NAME "Choralim"
+    BUNDLE_ID "com.choralim.studio"
+    VERSION "${PROJECT_VERSION}"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "Choralim needs audio input access to capture the dry DI signal from your guitar for calibration and transcription."
+    NEEDS_WEB_BROWSER TRUE
+    NEEDS_CURL FALSE
+    ${_choralim_app_extra_args})
+
+target_sources(Choralim
+    PRIVATE
+        src/Main.cpp
+        src/AudioEngine.h
+        src/AudioEngine.cpp
+        src/MainComponent.h
+        src/MainComponent.cpp)
+
+target_include_directories(Choralim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+target_compile_definitions(Choralim
+    PRIVATE
+        JUCE_WEB_BROWSER=1
+        JUCE_USE_CURL=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_STRICT_REFCOUNTEDPOINTER=1
+        JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Choralim,JUCE_PRODUCT_NAME>"
+        JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Choralim,JUCE_VERSION>")
+
+if(_choralim_app_use_webview2)
+    target_compile_definitions(Choralim PRIVATE JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1)
+endif()
+
+target_link_libraries(Choralim
+    PRIVATE
+        ChoralimWebUI
+        choralim::core
+        juce::juce_audio_basics
+        juce::juce_audio_devices
+        juce::juce_audio_utils
+        juce::juce_gui_basics
+        juce::juce_gui_extra
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+if(COMMAND choralim_apply_compiler_warnings)
+    choralim_apply_compiler_warnings(Choralim)
+endif()
+
+if(COMMAND choralim_configure_asio)
+    choralim_configure_asio(Choralim)
+endif()
+
+unset(_choralim_app_use_webview2)
+unset(_choralim_app_extra_args)
