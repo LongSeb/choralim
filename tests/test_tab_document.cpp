@@ -493,7 +493,7 @@ TEST_CASE("Techniques validate tokens, mark edited, preserve inference and undo 
     CHECK(tab.canRedo());
 
     // Invalid tokens and note IDs throw without disturbing redo or note state.
-    for (const std::string& bad : {"pm", "H", "x", "bend", " h", "PM "})
+    for (const char* bad : {"pm", "H", "x", "bend", " h", "PM "})
         CHECK_THROWS_AS(tab.setTechnique(1, bad), std::invalid_argument);
     CHECK_THROWS_AS(tab.setTechnique(0, "h"), std::invalid_argument);
     CHECK_THROWS_AS(tab.setTechnique(99, "h"), std::invalid_argument);
