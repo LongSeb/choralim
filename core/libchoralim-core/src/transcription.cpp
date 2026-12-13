@@ -7,6 +7,7 @@
 #include <choralim/core/transcription_model.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -58,6 +59,179 @@ bool hasStringEvidence(std::span<const FeatureFrame> frames, const NoteObservati
     const bool stable = deviation <= observed * 0.004 || motion <= observed * 0.0015;
     const bool movingString = supported * 3 >= observed && motion <= observed * 0.007;
     return observed < 3 || stable || movingString;
+}
+
+// Compare the new harmonic energy with the sound already in the room.
+// An earlier open string can be louder than the next pluck for seconds.
+struct AttackSpectrum {
+    // Indexed by harmonic number. The fundamental is partial 1.
+    std::array<double, 11> rise{};
+    double prior = 0;
+    double strength = 0;
+    int harmonics = 0;
+};
+
+AttackSpectrum attackSpectrum(std::span<const FeatureFrame> frames, double time, double pitch)
+{
+    const auto average = [&](double start, double end, int h) {
+        const auto index = [&](double t) {
+            return std::min(frames.size(), static_cast<std::size_t>(
+                std::round(std::max(0.0, t) * kAnalysisRate / kAnalysisHop)));
+        };
+        const auto first = index(start), last = index(end);
+        const double hz = pitch * h;
+        const double bandwidth = hz * (0.013 + 0.00012 * h * h);
+        double sum = 0;
+        for (auto i = first; i < last; ++i) {
+            const auto& peaks = frames[i].peaks;
+            auto it = std::lower_bound(peaks.begin(), peaks.end(), hz - bandwidth,
+                [](const auto& peak, double lo) { return peak.hz < lo; });
+            double peak = 0;
+            for (; it != peaks.end() && it->hz <= hz + bandwidth; ++it)
+                peak = std::max(peak, it->magnitude);
+            sum += peak;
+        }
+        return last > first ? sum / static_cast<double>(last - first) : 0.0;
+    };
+    AttackSpectrum attack;
+    for (int h = 1; h <= 10; ++h) {
+        const double before = average(time - 0.105, time - 0.030, h);
+        if (h == 1)
+            attack.prior = before;
+        const double rise = std::max(0.0, average(time + 0.030, time + 0.125, h) - before);
+        attack.rise[h] = rise;
+        attack.strength += rise * rise;
+    }
+    attack.strength = std::sqrt(attack.strength);
+    for (int h = 2; h <= 9; ++h)
+        if (attack.rise[h] > 0.06 * attack.strength)
+            ++attack.harmonics;
+    return attack;
+}
+
+// Count only partials that the stronger voice could not itself have
+// supplied. A fifth, for example, shares every third partial of the bass.
+int independentHarmonics(const AttackSpectrum& attack, double ratio, double competingLevel)
+{
+    int independent = 0;
+    for (int h = 2; h <= 9; ++h) {
+        const double multiple = h * ratio;
+        if (attack.rise[h] > std::max(0.06 * attack.strength, 0.025 * competingLevel) &&
+            std::abs(multiple - std::round(multiple)) > 0.025 * multiple)
+            ++independent;
+    }
+    return independent;
+}
+
+bool explainedByAttack(const NoteObservation& note, const AttackSpectrum& attack,
+                       const NoteObservation& otherNote, const AttackSpectrum& other)
+{
+    if (other.harmonics < 2 || other.strength <= attack.strength)
+        return false;
+    const double ratio = note.pitchHz / otherNote.pitchHz;
+    if (std::abs(ratio - 1) < 0.03)
+        return false; // Repeated attacks can match their predecessor's level.
+
+    const int order = static_cast<int>(std::round(ratio));
+    if (order >= 2 && std::abs(ratio / order - 1) < 0.015) {
+        if (order > 4 || std::abs(otherNote.onsetSec - note.onsetSec) >= 0.04)
+            return false;
+        // Two strings an octave apart reinforce the even partials.
+        // Compare the upper harmonics against their neighbours.
+        // A single bright string excites both sets together.
+        double aligned = 0, neighbours = 0;
+        for (int h = order * 2; h < 10; h += order) {
+            aligned += other.rise[h];
+            neighbours += 0.5 * (other.rise[h - 1] + other.rise[h + 1]);
+        }
+        return other.prior > 0.3 * other.strength ||
+               (other.harmonics >= 5 && aligned < 1.35 * neighbours);
+    }
+
+    const int independent = independentHarmonics(attack, ratio, other.strength);
+    const bool ringing = attack.prior > attack.strength && attack.rise[1] < 0.1 * attack.prior;
+    if (ringing && independent == 0 && attack.strength < 0.15 * other.strength)
+        return true;
+    // A short note following a stronger pluck can be a distinct attack,
+    // even if its pitch was already present in the preceding sustain.
+    if (std::abs(note.onsetSec - otherNote.onsetSec) > 0.060 &&
+        (note.velocity > 0.65 * otherNote.velocity || attack.strength > 0.20 * other.strength))
+        return false;
+    return note.offsetSec - note.onsetSec < 0.21 && independent < 2 &&
+           (attack.strength < 0.45 * other.strength ||
+            (attack.rise[1] < 0.10 * other.strength && attack.strength < 0.55 * other.strength));
+}
+
+void reconcileAttacks(std::span<const FeatureFrame> frames, std::vector<NoteObservation>& notes,
+                      const GuitarProfile& profile)
+{
+    std::vector<AttackSpectrum> attacks;
+    attacks.reserve(notes.size());
+    for (auto& note : notes) {
+        auto attack = attackSpectrum(frames, note.onsetSec, note.pitchHz);
+        // A ringing lower string can mask the attack of its octave. The
+        // tracker then starts a track on partial 2 instead. Require both
+        // an existing fundamental and newly excited *odd* partials that
+        // cannot belong to that higher pitch.
+        if (attack.prior > 0.10 * attack.strength) {
+            const auto lower = attackSpectrum(frames, note.onsetSec, note.pitchHz / 2);
+            int odd = 0;
+            for (int h : {3, 5, 7, 9})
+                if (lower.rise[h] > 0.08 * lower.strength)
+                    ++odd;
+            // When the two fundamentals interfere destructively, insist
+            // on an extra odd partial in place of a rise in the first.
+            const int requiredOdd = lower.rise[1] > 0.08 * lower.strength ? 2 : 3;
+            if (lower.prior > 0.5 * lower.strength && lower.strength > attack.strength &&
+                odd >= requiredOdd &&
+                std::ranges::any_of(profile.strings, [&](const auto& string) {
+                    const double openHz = string.calibrated ? string.f0Hz : string.targetHz;
+                    const double fret = std::round(12 * std::log2(note.pitchHz / (2 * openHz)));
+                    return fret >= 0 && fret <= 24;
+                })) {
+                note.pitchHz /= 2;
+                attack = lower;
+            }
+        }
+        attacks.push_back(attack);
+    }
+
+    std::vector<NoteObservation> kept;
+    double recent = 0.0, previousTime = 0.0;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        const auto& note = notes[i];
+        const auto& attack = attacks[i];
+        // Decay the playing level continuously (two-second half-life).
+        recent *= std::exp2((previousTime - note.onsetSec) / 2);
+        previousTime = note.onsetSec;
+        // A very quiet, spectrally sparse release should not re-arm the
+        // detector once its original attack leaves the local peak window.
+        if (note.velocity * note.velocity < 0.15 * recent &&
+            (attack.harmonics < 2 || attack.rise[1] < 0.1 * attack.strength) &&
+            attack.strength < 0.03 * recent)
+            continue;
+        // Room modes often peak slightly later than the string. Also
+        // allow brief pre-attack peaks from the centred analysis window.
+        auto first = i;
+        while (first > 0 && note.onsetSec - notes[first - 1].onsetSec <= 0.14)
+            --first;
+        bool secondary = false;
+        for (auto j = first; j < notes.size() && notes[j].onsetSec - note.onsetSec <= 0.09; ++j) {
+            if (explainedByAttack(note, attack, notes[j], attacks[j])) {
+                secondary = true;
+                break;
+            }
+        }
+        // A recovered fundamental can coincide with an existing track.
+        for (auto it = kept.rbegin(); it != kept.rend() && note.onsetSec - it->onsetSec < 0.04; ++it)
+            if (std::abs(it->pitchHz / note.pitchHz - 1) < 0.02)
+                secondary = true;
+        if (!secondary) {
+            kept.push_back(note);
+            recent = std::max(recent, note.velocity * note.velocity);
+        }
+    }
+    notes = std::move(kept);
 }
 
 // When the player specifies one string, cross-check the detector's attack
@@ -166,9 +340,10 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             return result;
         }
         if (modelPath.empty()) {
-            result.rejectedCandidates += std::erase_if(notes, [&](const auto& note) {
-                return !hasStringEvidence(frames, note);
-            });
+            const auto before = notes.size();
+            std::erase_if(notes, [&](const auto& note) { return !hasStringEvidence(frames, note); });
+            reconcileAttacks(frames, notes, profile);
+            result.rejectedCandidates += before - notes.size();
         }
         measureNotePartials(frames, notes);
     } // Release the spectrogram before constructing the solver lattice.
@@ -199,6 +374,15 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             options.shiftWeight = 0.024;
             options.spanWeight = 2.0;
             options.restrikeBonus = 1.0;
+            if (profile.isFullyCalibrated()) {
+                // Partial fits and spectral tilt change with pick position,
+                // room resonances and ringing neighbours. Keep these as
+                // evidence, but require a clear match to justify a large shift.
+                options.style = PlayerStyle::OpenPosition;
+                options.inharmonicityWeight = 0.35;
+                options.timbreWeight = 0.12;
+                options.posteriorTemperature = 2.0;
+            }
         }
         if (modelPath.empty() && std::none_of(profile.strings.begin(), profile.strings.end(),
                                             [](const auto& s) { return s.calibrated; })) {

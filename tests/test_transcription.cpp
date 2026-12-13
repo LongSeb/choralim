@@ -7,11 +7,70 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace cc = choralim::core;
+namespace {
+
+constexpr double kTwoPi = 2.0 * std::numbers::pi;
+
+constexpr std::array<double, 12> kStandardPartials{
+    1.00, 0.50, 0.333, 0.25, 0.20, 0.167, 0.143, 0.125, 0.111, 0.10, 0.091, 0.083
+};
+
+constexpr std::array<double, 12> kBrightPartials{
+    1.00, 1.35, 1.05, 0.55, 0.50, 0.42, 0.36, 0.28, 0.24, 0.19, 0.15, 0.12
+};
+
+std::size_t toSamples(double seconds)
+{
+    return static_cast<std::size_t>(std::lround(seconds * cc::kAnalysisRate));
+}
+
+double centsDelta(double actualHz, double expectedHz)
+{
+    return 1200.0 * std::log2(actualHz / expectedHz);
+}
+
+void addStringPluck(std::span<float> audio, const cc::GuitarProfile& profile,
+                    std::uint8_t stringNumber, int fret, double onsetSec, double offsetSec,
+                    double amplitude, std::span<const double> partialWeights,
+                    bool addBodyResonances = false)
+{
+    const auto start = toSamples(onsetSec);
+    const auto stop = std::min(audio.size(), toSamples(offsetSec));
+    const double duration = std::max(0.0, offsetSec - onsetSec);
+    for (std::size_t i = start; i < stop; ++i) {
+        const double t = static_cast<double>(i - start) / cc::kAnalysisRate;
+        const double attack = 1.0 - std::exp(-1400.0 * t);
+        const double release = (duration > 0.015 && t > duration - 0.015)
+            ? std::max(0.0, (duration - t) / 0.015) : 1.0;
+        double value = 0.0;
+        for (std::size_t n = 1; n <= partialWeights.size(); ++n) {
+            const double hz = profile.predictPartialHz(stringNumber, fret, static_cast<int>(n));
+            const double decay = std::exp(-(1.8 + 0.14 * static_cast<double>(n)) * t);
+            value += partialWeights[n - 1] * decay * std::sin(kTwoPi * hz * t);
+        }
+        if (addBodyResonances) {
+            // Weak, quickly damped low-Q body resonances (~A0 and ~T1) with
+            // slight frequency spread so they do not form a locked string comb.
+            const double a0 = 0.16 * std::exp(-22.0 * t)
+                * (std::sin(kTwoPi * 102.5 * t) + 0.85 * std::sin(kTwoPi * 107.0 * t));
+            const double t1 = 0.13 * std::exp(-26.0 * t)
+                * (std::sin(kTwoPi * 181.5 * t) + 0.85 * std::sin(kTwoPi * 187.5 * t));
+            value += a0 + t1;
+        }
+        audio[i] += static_cast<float>(amplitude * attack * release * value);
+    }
+}
+
+} // namespace
 
 TEST_CASE("Offline E4 keeps alternate fingerings when overtone patterns overlap", "[transcription]")
 {
@@ -113,4 +172,131 @@ TEST_CASE("Offline Drop A pluck stays on string seven and ends inside the take",
     CHECK(event.position.confidence > 0);
     CHECK(event.position.confidence <= 1);
     CHECK(event.alternatives.empty());
+}
+
+TEST_CASE("Offline arpeggio across strings resists harmonics and body resonances with low fingering",
+          "[transcription]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    struct ArpeggioNote {
+        std::uint8_t stringNumber;
+        int fret;
+        double onsetSec;
+        double offsetSec;
+    };
+    // Original four-string open/low-position Dm7 arpeggio with overlapping sustain.
+    constexpr std::array<ArpeggioNote, 4> expected{{
+        {4, 0, 0.15, 1.45}, // D3
+        {3, 2, 0.38, 1.50}, // A3
+        {2, 1, 0.61, 1.55}, // C4
+        {1, 1, 0.84, 1.60}, // F4
+    }};
+
+    std::vector<float> audio(toSamples(1.80));
+    for (const auto& note : expected) {
+        addStringPluck(audio, profile, note.stringNumber, note.fret,
+                       note.onsetSec, note.offsetSec, 0.16, kBrightPartials, true);
+    }
+
+    const auto take = cc::transcribeGuitar(audio, profile);
+    CHECK(take.provider == "dsp");
+    REQUIRE(take.notes.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& actual = take.notes[i];
+        const double expectedHz = profile.predictPartialHz(expected[i].stringNumber, expected[i].fret, 1);
+        CAPTURE(i, actual.note.onsetSec, actual.note.offsetSec, actual.note.pitchHz,
+                actual.position.stringNumber, actual.position.fret);
+        CHECK(std::abs(centsDelta(actual.note.pitchHz, expectedHz)) < 30.0);
+        CHECK(std::abs(actual.note.onsetSec - expected[i].onsetSec) < 0.035);
+        CHECK(actual.note.offsetSec > actual.note.onsetSec + 0.20);
+        if (i + 1 < expected.size())
+            CHECK(actual.note.offsetSec > take.notes[i + 1].note.onsetSec);
+        CHECK(actual.position.stringNumber == expected[i].stringNumber);
+        CHECK(actual.position.fret == expected[i].fret);
+    }
+}
+
+TEST_CASE("A ringing bass does not push the next pluck an octave too high", "[transcription]")
+{
+    auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    for (auto& string : profile.strings)
+        string.calibrated = true;
+    constexpr std::array<double, 10> bright{0.6, 1.0, 0.42, 0.8, 0.12, 0.15, 0.48, 0.26, 0.16, 0.08};
+
+    // Change the phase of the new fundamental against the open string's
+    // second partial. In one case the fundamental actually gets quieter.
+    for (double delay : {0.35, 0.40}) {
+        CAPTURE(delay);
+        std::vector<float> audio(toSamples(1.4));
+        addStringPluck(audio, profile, 4, 0, 0.15, 1.32, 0.30, kStandardPartials);
+        addStringPluck(audio, profile, 2, 3, 0.15 + delay, 1.23, 0.12, bright);
+        const auto take = cc::transcribeGuitar(audio, profile);
+        REQUIRE(take.notes.size() == 2);
+        const auto& upper = take.notes.back();
+        CHECK(std::abs(upper.note.onsetSec - (0.15 + delay)) < 0.05);
+        CHECK(std::abs(centsDelta(upper.note.pitchHz, profile.predictPartialHz(2, 3, 1))) < 25);
+        CHECK(upper.position.stringNumber == 2);
+        CHECK(upper.position.fret == 3);
+        CHECK_FALSE(upper.alternatives.empty());
+    }
+}
+
+TEST_CASE("A softer staccato pluck can follow a louder note within 120 ms", "[transcription]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(0.65));
+    addStringPluck(audio, profile, 2, 1, 0.15, 0.26, 0.24, kStandardPartials);
+    // A damped note has little energy above the second partial.
+    constexpr std::array<double, 3> damped{1, 0.2, 0.02};
+    addStringPluck(audio, profile, 1, 1, 0.265, 0.38, 0.09, damped);
+    const auto take = cc::transcribeGuitar(audio, profile);
+    REQUIRE(take.notes.size() == 2);
+    CHECK(std::abs(take.notes[1].note.onsetSec - 0.265) < 0.035);
+    CHECK(std::abs(centsDelta(take.notes[1].note.pitchHz, profile.predictPartialHz(1, 1, 1))) < 25);
+}
+
+TEST_CASE("Offline transcription preserves simultaneous chords and octave intervals", "[transcription]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    struct VoicedNote {
+        std::uint8_t stringNumber;
+        int fret;
+        double onsetSec;
+        double amplitude;
+    };
+
+    const auto check = [&](std::span<const VoicedNote> expected) {
+        std::vector<float> audio(toSamples(1.25));
+        for (const auto& voice : expected) {
+            addStringPluck(audio, profile, voice.stringNumber, voice.fret,
+                           voice.onsetSec, 1.08, voice.amplitude, kStandardPartials);
+        }
+
+        auto take = cc::transcribeGuitar(audio, profile);
+        CHECK(take.provider == "dsp");
+        REQUIRE(take.notes.size() == expected.size());
+        std::sort(take.notes.begin(), take.notes.end(), [](const auto& a, const auto& b) {
+            return a.note.pitchHz < b.note.pitchHz;
+        });
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& actual = take.notes[i];
+            const double expectedHz = profile.predictPartialHz(expected[i].stringNumber, expected[i].fret, 1);
+            CAPTURE(i, actual.note.onsetSec, actual.note.offsetSec, actual.note.pitchHz,
+                    actual.position.stringNumber, actual.position.fret);
+            CHECK(std::abs(centsDelta(actual.note.pitchHz, expectedHz)) < 30.0);
+            CHECK(std::abs(actual.note.onsetSec - expected[i].onsetSec) < 0.04);
+            CHECK(actual.note.offsetSec > 0.90);
+            CHECK(actual.position.stringNumber == expected[i].stringNumber);
+            CHECK(actual.position.fret == expected[i].fret);
+        }
+    };
+
+    SECTION("C major across three strings")
+    {
+        check(std::array<VoicedNote, 3>{{{5, 3, 0.180, 0.22}, {4, 2, 0.188, 0.22}, {3, 0, 0.196, 0.22}}});
+    }
+    SECTION("D3 and D4 together")
+    {
+        check(std::array<VoicedNote, 2>{{{4, 0, 0.180, 0.22}, {2, 3, 0.186, 0.24}}});
+    }
 }

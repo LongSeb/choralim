@@ -77,6 +77,21 @@ The detector writes fewer extra notes at the cost of missing more real attacks. 
 
 For a line played entirely on one known string, the CLI also accepts `--string 3` (1 is the highest string). This restricts the range to frets 0–24 and checks each proposed note against the waveform period. It cannot represent chords. Keep this option out of the mixed-string benchmark.
 
+### Attack filtering on ringing strings
+
+These Windows x64 runs use the same GuitarSet recordings, E Standard, All strings and the DSP detector. Each row compares [the previous detector](https://github.com/LongSeb/choralim/commit/5841050167785e6993160392e4ac74c6f9358c9e) with the detector that measures the rise in each partial across an attack. Exact tab F1 requires the correct onset, pitch, string and fret.
+
+| Input and split | Extra notes | Missed notes | Pitch F1 | Exact tab F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Microphone, development | 916 → 618 | 456 → 482 | 60.23% → 64.81% | 41.16% → 47.66% |
+| Microphone, reserved | 1,182 → 869 | 1,045 → 1,070 | 55.11% → 58.06% | 26.97% → 28.25% |
+| Pickup, development | 385 → 263 | 323 → 366 | 76.80% → 78.21% | 49.02% → 53.48% |
+| Pickup, reserved | 489 → 322 | 740 → 817 | 73.12% → 73.69% | 33.59% → 35.02% |
+
+The new filter removes more false notes than true ones. On the reserved takes, the number of fully correct notes fell from 669 to 653 on microphone input and from 768 to 758 on pickup input, out of 2,412 in each run. All four comparisons pass the regression tolerances and fall short of the release thresholds. We checked the reserved set during development, so release validation still needs fresh recordings with measured profiles.
+
+The offline tests in [test_transcription.cpp](../test_transcription.cpp) cover an arpeggio with overlapping decays, an octave masked by a ringing string, a soft staccato note, a simultaneous octave and a triad. Real takes can stay outside Git and use the manifest below.
+
 ## Run a golden suite
 
 ```sh
