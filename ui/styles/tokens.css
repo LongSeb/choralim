@@ -89,6 +89,8 @@
   --telemetry-di: #7FB5FF;
   --telemetry-di-soft: #C6E0FF;
   --telemetry-di-wash: rgba(127, 181, 255, 0.12);
+  --timeline-wave-wash: rgba(127, 181, 255, 0.055);
+  --timeline-selection: rgba(255, 143, 69, 0.18);
   --telemetry-di-glow: rgba(127, 181, 255, 0.34);
 
   /* Smoked-Glass Unlit LED Segment Tints */
@@ -301,6 +303,7 @@
 
   /* Imperial Amethyst Accent Ramp */
   --accent-primary: #A879FF;
+  --timeline-selection: rgba(168, 121, 255, 0.22);
   --accent-primary-hover: #BA93FF;
   --accent-primary-soft: #E5D6FF;
   --accent-primary-deep: #6B3CE8;

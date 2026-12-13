@@ -25,7 +25,7 @@ An E4 can be the open high E, the fifth fret of the B string, or the ninth fret 
 
 The standalone app monitors your input while a separate worker analyzes the dry signal. In a DAW, put the Choralim insert before your amp sim. It passes audio through unchanged and reports zero samples of latency.
 
-The standalone app can record a short dry take and turn it into editable tablature. The command-line tool can transcribe existing WAVs. Check the [measured accuracy on recorded guitars](tests/bench/README.md#m13-dsp-regression-baselines) before relying on fingering suggestions. Third-party amp hosting remains on the [roadmap](docs/HANDOFF_T3_CODE.md).
+The standalone app can record a short dry take and turn it into editable tablature. The command-line tool can transcribe existing WAVs. Check the [measured accuracy on recorded guitars](tests/bench/README.md#m13-dsp-regression-baselines) before relying on fingering suggestions. The standalone monitor can run one VST3 effect in a separate process.
 
 ### Build and test
 
@@ -51,14 +51,23 @@ Select your interface or microphone input and open **Tuner & Calibrate**. Pluck 
 4. If you enabled the optional 12th-fret pass, press the string down at fret 12 for those prompts. A natural harmonic leaves the speaking length unchanged and won't measure the fretted string.
 5. Save the profile under a name you can recognize when you switch guitars, tunings or pickups.
 
+### Hear an amp while recording
+
+Select your interface and guitar channel, then open **Signal → Load VST3**. Choose an installed effect and open its editor to set the sound. Enable **Monitor** here or in **Record**. You can switch monitoring on or off during a take. Disable your interface's direct monitoring if you hear two copies. Use headphones when recording with a microphone.
+
+Try 64 samples at 48 kHz. Increase to 128 if the sound breaks up. The effect runs one buffer behind the input, plus its reported latency. Audio settings estimate the round trip with the active insert included. Bypass removes the insert delay. A late block can interrupt the wet sound. If the worker exits, monitoring returns to dry. Recording and transcription always get the input before the insert. Take playback is dry.
+
 ### Record and correct a take in the standalone app
 
 1. Open **Record** and check the input and tuning. Keep **All strings** for chords and lines that cross strings. For an exercise on a single string, select it before recording. For example, select string 3 for a line on the G string. Press **Record**, play up to two minutes and choose **Stop & transcribe**. The app keeps the profile and string choice in use when recording began. The DSP analysis runs locally after capture stops.
 2. Use **Play** or drag the playhead to hear the original audio. Open **Tablature** and select a note. Underlined notes have less than 85% fingering confidence. Review the others too, especially repeated strums and dense chords.
-3. Type a fret from 0 to 24, choose an alternate position, or use **Alt+Up/Down** to move a pitch between strings. Undo and redo apply to the tab. The recorded sound stays unchanged.
-4. Use **Save WAV** to keep the mono dry take at the input sample rate. The recording includes input trim and the optional DC filter. **Export MIDI** saves the edited notes on separate channels for each string. The file uses 120 BPM as a time base to reproduce the original timing. **Copy ASCII tab** gives a compact view of chord positions without rhythmic notation.
+3. Roll the mouse wheel over the waveform or tab to zoom around the pointer. Shift+wheel pans. **F** fits the take and **Follow** brings the playhead back into view. Both workspaces share a timeline.
+4. Type a fret from 0 to 24, choose an alternate position, or use **Alt+Up/Down** to move a pitch between strings. Fret corrections leave recorded sound unchanged.
+5. Pause and drag across the waveform to select a range. Cut, copy, paste, trim, delete or move the selection. **S** splits at the playhead. Double-click a clip to select it. Audio and notes move together. Joins have short fades and notes crossing a cut end at the join. Undo and redo cover both audio edits and fret corrections.
+6. **Save WAV** keeps the edited dry audio at the input sample rate, including input trim and the optional DC filter. MIDI preserves the performance timing with a separate channel for each string. **Copy ASCII tab** gives chord positions without rhythm.
+7. In **Tablature → Save PDF**, enter the title, artist, BPM and meter. Leave standard notation checked for a staff above TAB or clear it for TAB alone. The score starts on the first attack and rounds timing to sixteenths in 3/4 or 4/4. It uses one rhythm for the chord voices. Printing leaves playback and MIDI timing unchanged.
 
-The app holds one take in memory. Save the files you need before discarding it or quitting. There is no project reload yet. The DAW insert continues to provide calibration and passthrough. Recording and editing require the standalone app.
+The app holds one take in memory. Save the files you need before discarding it or quitting. There is no project reload yet. See the [multitrack plan](docs/architecture/MULTITRACK_PLAN.md) for overdubbing and separate parts. The DAW insert continues to provide calibration and passthrough. Recording and editing require the standalone app.
 
 ### Transcribe a dry recording from the command line
 

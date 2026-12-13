@@ -3439,18 +3439,52 @@ select.cal-trace-tag {
 
 /* Standalone take. The same controls and envelope remain mounted when
    moving from the recording lane to the compact editor overview. */
-#takeTransport,
-#tabEditor {
+#takeTransport {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 1 0 auto;
   background: var(--surface-1);
 }
 
-#workspace-tablature #takeTransport {
-  flex: none;
-  border-bottom: 1px solid var(--border-hairline);
+#tabEditor { flex: none; }
+
+#workspace-tablature .take-footer { display: none; }
+
+#workspace-record .workspace-subbar,
+#workspace-tablature .workspace-subbar {
+  height: auto;
+  min-height: 44px;
+  flex-wrap: wrap;
+  padding-block: 6px;
+  gap: var(--space-2);
 }
+
+#takeMonitor {
+  min-width: 104px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+#takeMonitor::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-round);
+  border: 1px solid var(--ink-muted-elevated);
+}
+
+#takeMonitor[aria-pressed="true"] {
+  background: var(--accent-primary-wash);
+  border-color: var(--border-hairline-accent);
+  color: var(--accent-primary-soft);
+}
+
+#takeMonitor[aria-pressed="true"]::before {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+#takeMonitor[aria-pressed="true"]:hover:enabled { border-color: var(--accent-primary); }
 
 .take-controls,
 .take-footer,
@@ -3475,18 +3509,12 @@ select.cal-trace-tag {
   min-height: 52px;
 }
 
-.take-label,
 .take-phase,
 #takeLive {
   text-transform: uppercase;
   letter-spacing: .08em;
   font-weight: 600;
   font-size: 10.5px;
-}
-
-.take-label {
-  color: var(--telemetry-di);
-  margin-right: var(--space-2);
 }
 
 .take-phase {
@@ -3501,6 +3529,10 @@ select.cal-trace-tag {
 }
 
 #takePlay { min-width: 82px; }
+#takePlay svg { color: var(--accent-primary); }
+#takeTransport .btn-hairline, #tabTools button { font-size: 12px; }
+#takeClear { background: transparent; color: var(--ink-secondary); }
+#takeClear:hover:enabled, #clipDelete:hover:enabled, #tabDelete:hover:enabled { color: var(--telemetry-clip); }
 .take-clock {
   display: flex;
   align-items: baseline;
@@ -3524,31 +3556,188 @@ select.cal-trace-tag {
   color: var(--ink-secondary);
 }
 
+#takeSingleString:disabled {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  opacity: 1;
+}
+
 #takeStringHint {
   color: var(--ink-muted);
   font-size: 11.5px;
 }
 
-.take-lane {
-  flex: 1;
+.timeline-tools,
+.tool-group,
+.tool-group button,
+#timelineHint {
+  display: flex;
+  align-items: center;
+}
+
+.timeline-tools,
+#timelineHint {
+  padding: 5px var(--space-5);
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.tool-group { gap: 2px; }
+
+#clipTools {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-emphasis);
+}
+
+.tool-group button {
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  height: 28px;
+  padding-inline: 8px;
+  background: transparent;
+  color: var(--ink-primary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tool-group svg {
+  stroke-width: 1.5;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.tool-group button:disabled { color: var(--ink-muted); cursor: default; }
+.tool-group button:hover:enabled { background: var(--surface-4); }
+.tool-group [aria-pressed="true"]:enabled {
+  background: var(--accent-primary-wash);
+  border-color: var(--border-hairline-accent);
+  color: var(--accent-primary-soft);
+}
+
+.timeline-zoom, .timeline-gestures { margin-left: auto; }
+#takeFollow { margin-right: 8px; }
+#zoomLevel { min-width: 6ch; text-align: center; font-size: 12px; }
+#zoomFit { border-color: var(--border-emphasis); }
+
+.timeline-stage {
+  --row: clamp(26px, 4vh, 40px);
+  --ruler: 28px;
+  flex: 1 0 260px;
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--surface-recessed);
+  isolation: isolate;
+}
+
+#scoreScroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 76px 20px;
+}
+
+#scoreScroll::-webkit-scrollbar { height: 10px; }
+#scoreScroll::-webkit-scrollbar-thumb { background: var(--border-bright); }
+#scoreScroll::-webkit-scrollbar-thumb:hover { background: var(--ink-muted); }
+
+.timeline-gutter,
+#scoreTrack {
+  flex: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-gutter {
+  width: 58px;
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-emphasis);
+  text-align: center;
+  color: var(--ink-secondary);
+}
+
+.timeline-gutter > span {
   display: grid;
   place-items: center;
-  min-height: 260px;
-  margin: 0 var(--space-5);
-  background:
-    linear-gradient(var(--border-hairline), var(--border-hairline)) center / 100% 1px no-repeat,
-    linear-gradient(to right, var(--hw-grid-line) 1px, transparent 1px) left / 12.5% 100%,
-    var(--surface-recessed);
+  color: var(--telemetry-di);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
 }
 
-#workspace-tablature .take-lane {
-  min-height: 0;
-  flex: none;
-  height: clamp(52px, 10vh, 118px);
+.timeline-gutter .time-unit { color: var(--ink-muted); font-size: 10px; }
+
+#scoreTrack {
+  flex: 1 0 auto;
+  margin-inline: 18px;
+  min-width: 0;
+  background-image: linear-gradient(to right, var(--border-hairline) 1px, transparent 1px);
+  background-size: var(--tick, 12.5%) 100%;
+  touch-action: none;
 }
 
+#scoreTrack:focus-visible { outline: none; }
+#scoreTrack:focus-visible #scoreRuler { box-shadow: inset 0 1px var(--border-hairline-accent); }
+.timeline-stage:has(#takeSeek:focus-visible) {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+[data-phase="ready"] #scoreTrack { cursor: crosshair; }
+[data-phase="ready"] #scoreRuler { cursor: ew-resize; }
+[data-phase="ready"] #scoreTrack.panning,
+[data-phase="ready"] #scoreTrack.panning #scoreRuler { cursor: grabbing; }
+
+.wave-height { flex: 1; }
+.take-lane {
+  position: relative;
+  background: linear-gradient(var(--border-emphasis), var(--border-emphasis)) center / 100% 1px no-repeat;
+}
+
+[data-phase="ready"] .take-lane {
+  background-color: var(--timeline-wave-wash);
+  box-shadow: inset 0 1px var(--border-hairline-di), inset 0 -1px var(--border-hairline-di);
+}
+
+#workspace-tablature .timeline-stage {
+  flex-basis: calc(7 * var(--row) + 156px);
+}
+#workspace-tablature .wave-height { flex: 0 0 clamp(76px, 17vh, 200px); }
+#workspace-record .score-band { display: none; }
+
+#timelineHint {
+  min-height: 34px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  border-top: 1px solid var(--border-hairline);
+}
+
+#rangeHint.mono { color: var(--accent-primary-soft); }
+.timeline-gestures { color: var(--ink-muted); }
 #takePrompt {
+  z-index: 4;
+  align-self: center;
+  margin-left: 58px;
+  max-width: calc(100% - 72px);
   gap: var(--space-3);
   padding: var(--space-6);
 }
@@ -3584,47 +3773,91 @@ select.cal-trace-tag {
   border-radius: var(--radius-xs);
 }
 
-.take-wave,
-#takeSeek {
+.take-wave {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  margin: 0;
+  pointer-events: none;
 }
 
-#takeEnvelope { fill: var(--telemetry-di); opacity: .72; }
+#takeEnvelope { fill: var(--telemetry-di); opacity: .82; }
 #takeOnsets {
   stroke: var(--accent-primary);
   vector-effect: non-scaling-stroke;
 }
 
-#takeSeek {
-  cursor: ew-resize;
-  opacity: 0;
-}
-
-#takeSeek:disabled { pointer-events: none; }
-.take-lane:has(#takeSeek:focus-visible) {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
-}
-
-.take-playhead {
+.take-playhead,
+#moveTarget {
   position: absolute;
   inset-block: 0;
   width: 1px;
   color: var(--accent-primary);
   background: currentColor;
   pointer-events: none;
+  z-index: 3;
 }
 
-.take-playhead::before {
+/* Keep both flags below the timecode and the playhead behind fret digits. */
+#takeHead { top: -10px; }
+#scoreHead { z-index: auto; }
+#takeHead::before,
+#moveTarget::before {
   content: "";
   position: absolute;
+  left: -5px;
+  width: 11px;
+  height: 10px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+}
+
+#moveTarget { top: calc(var(--ruler) - 10px); color: var(--ink-primary); }
+
+#clipMarkers i, #clipRange {
+  position: absolute;
+  inset-block: var(--ruler) 0;
+  pointer-events: none;
+}
+
+#clipMarkers i {
+  border-left: 1px dashed var(--ink-secondary);
+  box-shadow: 1px 0 var(--surface-recessed);
+}
+
+#clipMarkers i::before {
+  content: "";
+  position: absolute;
+  border: 4px solid transparent;
+  border-top-color: var(--ink-secondary);
   left: -4px;
-  border-inline: 4.5px solid transparent;
-  border-top: 6px solid currentColor;
+}
+
+#clipRange {
+  background: var(--timeline-selection);
+  border-inline: 1px solid var(--accent-primary);
+  min-width: 2px;
+  z-index: 2;
+}
+
+#clipRange i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 10px;
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+
+#clipRange [data-edge="start"] { left: -5px; }
+#clipRange [data-edge="end"] { right: -5px; }
+#clipRange i::before {
+  content: "";
+  display: block;
+  margin: 0 auto;
+  width: 6px;
+  height: 14px;
+  background: var(--accent-primary);
 }
 
 [data-phase="recording"] .take-playhead { color: var(--telemetry-clip); }
@@ -3672,57 +3905,47 @@ select.cal-trace-tag {
 #tabTools button { height: 26px; }
 #tabTools #tabReview { color: var(--telemetry-warn); }
 
-.score-stage {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--space-2);
-  padding: var(--space-4) var(--space-5);
+#pdfForm {
+  display: grid;
+  gap: var(--space-4);
+  width: min(340px, 70vw);
 }
 
-#scoreScroll {
-  --row: 28px;
-  display: flex;
-  align-items: flex-end;
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 26px 0 20px;
-  scroll-padding-inline: 76px 20px;
-}
+#pdfForm label { display: grid; gap: 6px; color: var(--ink-secondary); }
+#pdfForm .studio-input, #pdfForm .studio-select { height: 34px; font-size: 13px; }
+#pdfForm .pdf-staff { display: flex; align-items: center; }
+.pdf-staff input { accent-color: var(--accent-primary); margin: 0 3px 0 0; }
+.pdf-meter { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.pdf-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
-#scoreLabels {
-  flex: none;
-  position: sticky;
-  left: 0;
-  z-index: 2;
-  width: 48px;
-  font-size: 12px;
-  color: var(--ink-secondary);
-  background: var(--surface-1);
-  border-right: 1px solid var(--border-emphasis);
-}
-
-#scoreTrack {
-  flex: 1 0 auto;
-  position: relative;
-  margin: 0 24px;
-}
-
+#scoreRuler, .time-unit { flex: 0 0 var(--ruler); }
 #scoreRuler {
-  position: absolute;
-  inset: -20px 0 0;
-  pointer-events: none;
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(to right, var(--border-bright) 1px, transparent 1px)
+    left bottom / calc(var(--tick, 12.5%) / 5) 5px repeat-x;
 }
 
 #scoreRuler span {
   position: absolute;
   height: 100%;
-  border-left: 1px solid var(--border-hairline);
-  padding-left: 5px;
-  font-size: 10px;
-  color: var(--ink-muted);
+  border-left: 1px solid var(--border-emphasis);
+  padding: 2px 0 0 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ink-secondary);
 }
+
+.score-band {
+  flex: 1;
+  display: grid;
+  align-items: center;
+  position: relative;
+}
+
+#scoreNotes { position: relative; }
+#scoreLabels { font-size: 12px; }
+#scoreEmpty { text-align: center; padding-block: var(--space-4); }
 
 #scoreLabels > div,
 #scoreNotes > div {
@@ -3731,7 +3954,7 @@ select.cal-trace-tag {
 }
 
 #scoreNotes > div {
-  margin-inline: -24px;
+  margin-inline: -18px;
   background: linear-gradient(var(--hw-staff-line), var(--hw-staff-line)) center / 100% 1px no-repeat;
 }
 
@@ -3741,9 +3964,10 @@ select.cal-trace-tag {
   z-index: 1;
   width: 27px;
   height: 22px;
-  padding: 0;
+  /* Preserve a wide target while leaving staff lines between adjacent frets. */
+  padding: 0 3px;
   cursor: pointer;
-  background: var(--surface-1);
+  background: var(--surface-recessed) content-box;
   border: 0;
   border-radius: var(--radius-xs);
   color: var(--ink-primary);
@@ -3753,8 +3977,18 @@ select.cal-trace-tag {
   letter-spacing: -.035em;
 }
 
-#scoreNotes button:hover { background: var(--surface-4); }
+#scoreNotes button.dense:not([aria-pressed="true"], :hover, :focus-visible) {
+  width: 5px;
+  height: 12px;
+  padding: 0;
+  font-size: 0;
+  background: var(--ink-secondary);
+  border-radius: var(--radius-xs);
+}
+#scoreNotes button.dense.uncertain::after { inset-inline: 0; }
+#scoreNotes button:hover { background: var(--surface-4); z-index: 4; }
 #scoreNotes button[aria-pressed="true"] {
+  z-index: 4;
   color: var(--ink-inverse);
   background: var(--accent-primary);
 }
@@ -3805,6 +4039,22 @@ select.cal-trace-tag {
 
 #tabAlternatives button { font-family: var(--font-mono); }
 #tabKeys { font-size: 11px; color: var(--ink-muted); }
+
+@media (max-height: 740px), (max-width: 1050px) {
+  #takeTransport .take-controls, #tabInspector { padding-block: 8px; }
+  .tab-voicing { margin-block: 6px; }
+  .tool-group button { padding-inline: 6px; }
+  .timeline-tools, #timelineHint { gap: 8px; }
+  .timeline-gestures { font-size: 11px; }
+}
+
+@media (max-width: 860px) {
+  #takeTransport .take-controls, .timeline-tools, #timelineHint { padding-inline: 12px; }
+  #takeFollow { margin-right: 0; }
+  .take-phase { padding: 0; }
+  .take-strings { margin-left: 0; flex-wrap: wrap; }
+  #tabTools { flex-wrap: wrap; flex-shrink: 1; }
+}
 
 /* ==========================================================================
    RESPONSIVE COMPACTION (1024px-1340px Narrow Plugin / Laptop Windows)
@@ -3902,14 +4152,45 @@ select.cal-trace-tag {
   }
 }
 
+/* Keep the workspace controls reachable beside the fixed-width meter. */
+@media (max-width: 1240px) {
+  .topbar-left, .topbar-right { gap: 8px; }
+  .ws-tab-index, .topbar-divider { display: none; }
+  .ws-tab { padding-inline: 8px; }
+  .meter-stack { width: 72px; }
+}
+
+@media (max-width: 1090px) {
+  .theme-btn span:last-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .theme-swatch { width: 9px; height: 9px; }
+}
+
+@media (max-width: 960px) {
+  .io-mode-tag, .meter-label { display: none; }
+  .topbar-meter-bay { gap: 4px; }
+  .ws-tab { padding-inline: 6px; }
+}
+
+@media (max-width: 820px) {
+  .topbar-left .brand-lockup, .meter-readout { display: none; }
+  .io-telemetry-text { max-width: 85px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-height: 675px) {
+  #workspace-tablature .timeline-stage { flex-basis: calc(7 * var(--row) + 132px); }
+  #workspace-tablature .wave-height { flex-basis: 76px; }
+}
+
 @media (max-width: 1080px) {
   .studio-topbar {
     padding: 0 var(--space-3);
     gap: var(--space-2);
-  }
-
-  .meter-stack {
-    width: 72px;
   }
 
   .signal-schematic-band {
@@ -3976,7 +4257,8 @@ select.cal-trace-tag {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Even a sub-frame transition delays track sizing past wheel anchoring. */
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }

@@ -3244,7 +3244,27 @@
     const fretField = byId("tabFret");
     const confirm = byId("takeConfirm");
     const textDialog = byId("tabTextDialog");
+    const pdfDialog = byId("pdfDialog");
+    const gutter = byId("timelineGutter");
+    const ruler = byId("scoreRuler");
+    const rangeBox = byId("clipRange");
     const maxSeconds = 120;
+    const inset = 18; // Keep the first and last fret clear of the viewport edges.
+    let timelineWidth = 0;
+    let viewWidth = 0;
+    let zoom = 1;
+    let firstScoreView = true;
+    let follow = true;
+    let selection = null;
+    let drag = null;
+    let moving = false;
+    let destination = 0;
+    let scrollPosition = 0;
+    let rulerStep = 0;
+    const supportsClips = () => Array.isArray(take.splits);
+    const secondsAt = clientX => clamp((clientX - track.getBoundingClientRect().left) /
+      timelineWidth, 0, 1) * take.durationSec;
+    const cursor = () => scrubbing ? Number(seek.value) : take.positionSec;
     let take = initial;
     let nextString = 0;
     let notes = [];
@@ -3287,6 +3307,11 @@
           const result = await bridge.invoke("takeCommand", requests[0]);
           if (!result?.phase) throw new Error("Missing take state");
           fault = "";
+          const completed = requests[0].action;
+          if (!result.error && ["cut", "trim", "deleteRange", "move", "paste", "undo", "redo"].includes(completed)) {
+            selection = null;
+            moving = false;
+          }
           update(result, true);
           requests.shift();
         } catch {
@@ -3302,12 +3327,25 @@
       const previous = take;
       take = { ...take, ...delta };
       const changed = previous.revision !== take.revision || previous.phase !== take.phase;
+      if (previous.phase !== take.phase || (ready() && previous.durationSec !== take.durationSec)) {
+        selection = drag = null;
+        moving = scrubbing = false;
+        if (!ready()) {
+          zoom = 1;
+          firstScoreView = true;
+          scrollPosition = 0;
+          setFollow(true);
+          byId("pdfForm").reset();
+          if (pdfDialog.open) pdfDialog.close();
+        }
+      }
       if (changed) {
         exportMessage = "";
         buildScore();
       }
       if (changed || fromCommand || previous.playing !== take.playing || previous.error !== take.error ||
-          previous.canUndo !== take.canUndo || previous.canRedo !== take.canRedo) {
+          previous.canUndo !== take.canUndo || previous.canRedo !== take.canRedo ||
+          previous.clipboardSeconds !== take.clipboardSeconds) {
         refresh();
         renderCalibrationTunerReadouts();
         if (state.audioIo.open) renderAudioIoPopover();
@@ -3324,12 +3362,167 @@
       byId("takeHead").style.left = recording ? seconds / maxSeconds * 100 + "%" : percent(seconds);
       if (!ready()) return;
       byId("scoreHead").style.left = percent(seconds);
-      if (state.activeWorkspace !== "tablature") return;
-      const x = track.offsetWidth * seconds / (take.durationSec || 1);
-      const width = scroll.clientWidth - byId("scoreLabels").offsetWidth;
-      if (x < scroll.scrollLeft || x > scroll.scrollLeft + width - 12) {
-        scroll.scrollLeft = Math.max(0, x - width / 5);
+      if (!drag && (scrubbing || (take.playing && follow))) reveal(seconds);
+    }
+
+    // The DI, ruler and score occupy one physical track. All pointer, keyboard
+    // and transport positions are in native take seconds, even after a pan.
+    function panTo(x) {
+      scrollPosition = clamp(x, 0, Math.max(0, timelineWidth - viewWidth));
+      scroll.scrollLeft = scrollPosition;
+    }
+
+    function inView(seconds) {
+      if (!viewWidth || !take.durationSec || !scroll.clientWidth) return true;
+      const x = seconds / take.durationSec * timelineWidth;
+      return x >= scroll.scrollLeft && x <= scroll.scrollLeft + viewWidth;
+    }
+
+    function reveal(seconds) {
+      if (!viewWidth || !take.durationSec || !scroll.clientWidth) return;
+      const x = seconds / take.durationSec * timelineWidth;
+      if (x < scroll.scrollLeft || x > scroll.scrollLeft + viewWidth) panTo(x - viewWidth * 0.18);
+    }
+
+    function setFollow(enabled) {
+      follow = enabled;
+      byId("takeFollow").setAttribute("aria-pressed", String(follow));
+    }
+
+    function panBy(delta) {
+      if (take.playing) setFollow(false);
+      panTo(scroll.scrollLeft + delta);
+    }
+
+    function drawRuler(duration, width) {
+      const pixelsPerSecond = width / duration;
+      const step = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120]
+        .find(s => s * pixelsPerSecond >= 80) || 120;
+      if (rulerStep !== step) {
+        rulerStep = step;
+        ruler.replaceChildren();
+        for (let n = 0; n * step < duration; n++) {
+          const mark = document.createElement("span");
+          mark.style.left = n * step / duration * 100 + "%";
+          mark.textContent = takeTime(n * step).slice(0, step >= 1 ? 5 : 8);
+          ruler.append(mark);
+        }
       }
+      track.style.setProperty("--tick", (step * pixelsPerSecond) + "px");
+    }
+
+    function layoutTimeline(factor, anchor) {
+      if (!scroll.clientWidth) return;
+      const width = Math.max(1, scroll.clientWidth - gutter.offsetWidth - 2 * inset);
+      if (!ready() || !take.durationSec) {
+        drawRuler(maxSeconds, width);
+        return;
+      }
+      // Start a dense score at a readable scale once. An explicit zoom or Fit
+      // in either workspace always wins and persists across workspace changes.
+      if (factor !== undefined) firstScoreView = false;
+      const openingScore = firstScoreView && state.activeWorkspace === "tablature";
+      if (openingScore) {
+        firstScoreView = false;
+        // Ignore near-simultaneous strings in a chord. A fast flourish alone
+        // should not force the whole song to open at maximum magnification.
+        const gaps = notes.slice(1).map((n, i) => n.onsetSec - notes[i].onsetSec)
+          .filter(gap => gap > 0.05).sort((a, b) => a - b);
+        const gap = gaps[Math.floor(gaps.length / 4)];
+        if (gap > 0) factor = Math.max(1, Math.min(380, 32 / gap) * take.durationSec / width);
+      }
+      const focusX = cursor() / take.durationSec * timelineWidth - scrollPosition;
+      const pivot = anchor ?? (focusX >= 0 && focusX <= viewWidth ? focusX : viewWidth / 2);
+      const point = timelineWidth ? (scrollPosition + pivot) / timelineWidth : cursor() / take.durationSec;
+      const maxZoom = Math.max(1, take.durationSec * 2400 / width);
+      zoom = clamp(factor ?? zoom, 1, maxZoom);
+      const next = Math.round(width * zoom);
+      const nextPivot = viewWidth && !openingScore ? pivot * width / viewWidth : width * 0.18;
+      viewWidth = width;
+      if (timelineWidth !== next || !rulerStep) {
+        timelineWidth = next;
+        track.style.width = next + "px";
+        const pixelsPerSecond = next / take.durationSec;
+        drawRuler(take.durationSec, next);
+        // At overview scale clustered frets become onset marks. The selected
+        // fret stays legible and all notes remain reachable with the arrows.
+        for (const button of staff.querySelectorAll("button")) {
+          button.classList.toggle("dense", Number(button.dataset.gap) * pixelsPerSecond < 28);
+        }
+        byId("zoomLevel").textContent = Number(zoom.toFixed(1)) + "×";
+        byId("zoomOut").disabled = zoom === 1;
+        byId("zoomIn").disabled = zoom === maxZoom;
+        panTo(point * timelineWidth - nextPivot);
+      } else if (scroll.scrollLeft !== scrollPosition) panTo(scrollPosition);
+    }
+
+    function rangeBounds() {
+      if (!selection) return null;
+      const { anchor, end } = selection;
+      return { startSec: Math.min(anchor, end), endSec: Math.max(anchor, end) };
+    }
+
+    function renderRange() {
+      const bounds = rangeBounds();
+      rangeBox.hidden = !bounds;
+      if (bounds) {
+        rangeBox.style.left = percent(bounds.startSec);
+        rangeBox.style.width = percent(bounds.endSec - bounds.startSec);
+      }
+      byId("clipTools").hidden = !supportsClips();
+      const locked = take.playing || !ready() || !supportsClips();
+      byId("tabUndo").disabled = !take.canUndo || (supportsClips() && take.playing);
+      byId("tabRedo").disabled = !take.canRedo || (supportsClips() && take.playing);
+      const hasRange = bounds && bounds.endSec > bounds.startSec;
+      const whole = hasRange && bounds.startSec === 0 && bounds.endSec === take.durationSec;
+      byId("clipSplit").disabled = locked || !cursor() || cursor() >= take.durationSec ||
+        take.splits.some(s => Math.abs(s - cursor()) < 0.0001);
+      byId("clipPaste").disabled = locked || !(take.clipboardSeconds > 0);
+      byId("clipCopy").disabled = locked || !hasRange;
+      for (const id of ["clipCut", "clipTrim", "clipMove", "clipDelete"]) {
+        byId(id).disabled = locked || !hasRange || whole;
+      }
+      byId("clipMove").setAttribute("aria-pressed", String(moving));
+      byId("moveTarget").hidden = !moving;
+      byId("moveTarget").style.left = percent(destination);
+      byId("rangeClear").hidden = !bounds;
+      byId("rangeClear").textContent = moving ? "Cancel move" : "Clear selection";
+      const hint = byId("rangeHint");
+      hint.classList.toggle("mono", !!bounds && !moving);
+      hint.textContent = moving ? "Click to place, or use arrows and Enter · " + takeTime(destination) :
+        bounds ? takeTime(bounds.startSec) + " – " + takeTime(bounds.endSec) + "  ·  " +
+          takeTime(bounds.endSec - bounds.startSec) :
+          supportsClips() ? "Drag to select · Double-click a clip · Shift + arrows to extend" : "Click to seek";
+    }
+
+    function setRange(anchor, end) {
+      selection = anchor === end ? null : { anchor, end };
+      moving = false;
+      renderRange();
+    }
+
+    function clearRange() {
+      if (moving) moving = false;
+      else selection = null;
+      renderRange();
+    }
+
+    function placeClip(seconds) {
+      const { startSec, endSec } = rangeBounds();
+      if (seconds >= startSec && seconds <= endSec) {
+        announce("Choose a destination outside the selection.");
+        return;
+      }
+      moving = false;
+      renderRange();
+      // Native move expects the drop time before the source has been removed.
+      command("move", { startSec, endSec, seconds });
+    }
+
+    function seekTo(seconds) {
+      seconds = clamp(seconds, 0, take.durationSec);
+      reveal(seconds);
+      command("seek", { seconds });
     }
 
     function refreshStrings(empty, editing, pitches) {
@@ -3399,12 +3592,16 @@
       byId("takeHead").hidden = !ready() && !recording;
       seek.disabled = !ready() || !take.durationSec;
       seek.max = empty || recording ? maxSeconds : take.durationSec;
-      byId("tabUndo").disabled = !take.canUndo;
-      byId("tabRedo").disabled = !take.canRedo;
       byId("tabCopy").disabled = !take.ascii;
       byId("takeWav").hidden = !(ready() || failed) || !take.durationSec;
       byId("takeWav").disabled = exporting;
-      byId("tabMidi").disabled = exporting || !notes.length;
+      byId("tabPdf").disabled = byId("tabMidi").disabled = exporting || !notes.length;
+      byId("timelineTools").hidden = byId("timelineHint").hidden = !ready();
+      layoutTimeline();
+      if (ready()) {
+        if (take.playing) moving = false;
+        renderRange();
+      }
       const message = fault || take.error || (ready() && !state.deviceOpen ? "Open Audio I/O to enable playback." : "");
       byId("takeNotice").hidden = !message && !exportMessage;
       const errorText = [message, exportMessage].filter(Boolean).join(" ");
@@ -3415,7 +3612,8 @@
 
     function buildScore() {
       // Play, pause and seek also advance the native revision.
-      const key = JSON.stringify([take.phase, take.strings, take.notes, take.waveform]);
+      const key = JSON.stringify([take.phase, take.strings, take.notes, take.waveform,
+        take.splits, ready() && take.durationSec]);
       if (key === scoreKey) return;
       scoreKey = key;
       cancelDigits();
@@ -3432,50 +3630,53 @@
       byId("takeOnsets").setAttribute("d", notes.map(n => "M" + (1000 * n.onsetSec / take.durationSec) + ",94v6").join(""));
       staff.replaceChildren();
       byId("scoreLabels").replaceChildren();
-      byId("scoreRuler").replaceChildren();
+      byId("clipMarkers").replaceChildren();
       if (!ready()) {
-        scroll.scrollLeft = 0;
+        ruler.replaceChildren();
+        rulerStep = timelineWidth = viewWidth = 0;
+        track.style.removeProperty("width");
+        track.style.removeProperty("--tick");
+        rangeBox.hidden = byId("moveTarget").hidden = true;
         return;
       }
 
-      // Preserve proportional timing, expanding dense runs so two-digit frets
-      // stay selectable. Simultaneous notes share an x coordinate.
-      let scale = 190;
-      const last = new Map();
-      for (const note of notes) {
-        const gap = note.onsetSec - last.get(note.stringNumber);
-        if (gap > 0) scale = Math.max(scale, 32 / gap);
-        last.set(note.stringNumber, note.onsetSec);
+      for (const second of take.splits || []) {
+        const marker = document.createElement("i");
+        marker.style.left = percent(second);
+        byId("clipMarkers").append(marker);
       }
-      track.style.minWidth = Math.ceil(take.durationSec * Math.min(scale, 1600)) + "px";
+      rulerStep = 0;
       for (const string of strings) {
         const row = document.createElement("div");
         row.textContent = midiToNoteName(string.midiNote);
         byId("scoreLabels").append(row);
         staff.append(document.createElement("div"));
       }
-      for (let second = 0; second < take.durationSec; second++) {
-        const mark = document.createElement("span");
-        mark.style.left = percent(second);
-        mark.textContent = takeTime(second).slice(0, 5);
-        byId("scoreRuler").append(mark);
-      }
+      const last = new Map();
       for (const note of notes) {
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = note.fret;
+        const previous = last.get(note.stringNumber);
+        const gap = previous ? note.onsetSec - previous.onsetSec : Infinity;
+        if (previous) previous.button.dataset.gap = Math.min(gap, previous.button.dataset.gap);
+        button.dataset.gap = gap;
+        last.set(note.stringNumber, { button, onsetSec: note.onsetSec });
         button.classList.toggle("uncertain", uncertain(note));
         button.setAttribute("aria-label", label(note));
         button.setAttribute("aria-pressed", String(note === selected));
         button.tabIndex = note === selected ? 0 : -1;
         button.style.left = percent(note.onsetSec);
         button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
-        button.addEventListener("click", () => selectNote(note));
+        button.addEventListener("click", () => {
+          if (moving) placeClip(note.onsetSec);
+          else selectNote(note);
+        });
         staff.append(button);
       }
       const count = notes.filter(uncertain).length;
       byId("tabReview").hidden = !count;
-      byId("tabReview").textContent = "Review underlined (" + count + ")";
+      byId("tabReview").textContent = "Review " + count + (count === 1 ? " note" : " notes");
       byId("scoreEmpty").hidden = !!notes.length;
       inspectNote();
       if (focusNote) (staff.querySelector('[aria-pressed="true"]') || byId("tabUndo")).focus({ preventScroll: true });
@@ -3521,6 +3722,7 @@
 
     function selectNote(note) {
       if (!note) return;
+      if (selection) setRange(0, 0);
       if (digitTimer) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
       const previous = staff.querySelector('[aria-pressed="true"]');
       if (previous) {
@@ -3532,7 +3734,10 @@
       button.setAttribute("aria-pressed", "true");
       button.tabIndex = 0;
       button.focus({ preventScroll: true });
-      button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      if (button.classList.contains("dense") && viewWidth) {
+        layoutTimeline(Math.max(zoom, 32 / Math.max(0.001, Number(button.dataset.gap)) * take.durationSec / viewWidth));
+      }
+      reveal(note.onsetSec);
       inspectNote();
       announce(label(note));
       if (!take.playing) command("seek", { seconds: note.onsetSec });
@@ -3571,13 +3776,13 @@
       else commit();
     }
 
-    async function save(format) {
+    async function saveTake(format, options = {}) {
       if (exporting) return;
       exporting = true;
       exportMessage = "";
       refresh();
       try {
-        const result = await bridge.invoke("exportTake", { format });
+        const result = await bridge.invoke("exportTake", { format, ...options });
         if (result?.cancelled) return;
         if (!result?.ok) throw new Error(result?.error);
         announce(format.toUpperCase() + " saved.");
@@ -3611,8 +3816,133 @@
       copyTimer = setTimeout(() => { byId("tabCopy").textContent = "Copy ASCII tab"; }, 1800);
     }
 
+    const zoomBy = factor => layoutTimeline(zoom * factor);
+    byId("zoomIn").addEventListener("click", () => zoomBy(1.5));
+    byId("zoomOut").addEventListener("click", () => zoomBy(1 / 1.5));
+    byId("zoomFit").addEventListener("click", () => layoutTimeline(1));
+    byId("takeFollow").addEventListener("click", () => {
+      setFollow(!follow);
+      if (follow) reveal(cursor());
+    });
+    if (window.ResizeObserver) new ResizeObserver(() => layoutTimeline()).observe(scroll);
+    scroll.addEventListener("scroll", () => {
+      if (!scroll.clientWidth || Math.abs(scrollPosition - scroll.scrollLeft) < 1) return;
+      // Native scrollbar drag, including accessibility scrolling.
+      scrollPosition = scroll.scrollLeft;
+      if (take.playing) setFollow(false);
+    });
+    scroll.addEventListener("wheel", event => {
+      if (!ready() || !viewWidth || drag) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewWidth : 1;
+      if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        panBy((event.deltaX || event.deltaY) * unit);
+      } else {
+        const anchor = clamp(event.clientX - scroll.getBoundingClientRect().left - gutter.offsetWidth - inset, 0, viewWidth);
+        layoutTimeline(zoom * Math.exp(clamp(-event.deltaY * unit * 0.003, -1, 1)), anchor);
+        if (take.playing && follow && !inView(cursor())) setFollow(false);
+      }
+    }, { passive: false });
+
+    track.addEventListener("pointerdown", event => {
+      const pan = event.button === 1 || (event.button === 0 && event.altKey);
+      if (!ready() || !timelineWidth || drag || (!pan && (event.button !== 0 || event.target.closest("button")))) return;
+      event.preventDefault();
+      track.setPointerCapture?.(event.pointerId);
+      track.focus({ preventScroll: true });
+      const at = secondsAt(event.clientX);
+      const edge = event.target.dataset.edge;
+      const scrub = !pan && !moving && !event.shiftKey && ruler.contains(event.target);
+      const anchor = edge ? rangeBounds()[edge === "start" ? "endSec" : "startSec"] :
+        event.shiftKey ? selection?.anchor ?? cursor() : at;
+      drag = { id: event.pointerId, x: event.clientX, pan, scrub, anchor, before: selection,
+        selecting: !moving && supportsClips() && (edge || event.shiftKey) };
+      if (pan) track.classList.add("panning");
+      if (scrub) {
+        scrubbing = true;
+        seek.value = at;
+        moveHeads();
+      }
+    });
+
+    track.addEventListener("pointermove", event => {
+      if (moving && !drag?.pan) {
+        destination = secondsAt(event.clientX);
+        renderRange();
+      }
+      if (!drag || drag.id !== event.pointerId) return;
+      if (drag.scrub) {
+        seek.value = secondsAt(event.clientX);
+        moveHeads();
+      } else if (drag.pan) {
+        panBy(drag.x - event.clientX);
+        drag.x = event.clientX;
+      } else if (!moving && supportsClips() && (drag.selecting || Math.abs(drag.x - event.clientX) >= 3)) {
+        drag.selecting = true;
+        const rect = scroll.getBoundingClientRect();
+        if (event.clientX < rect.left + gutter.offsetWidth) panBy(-16);
+        else if (event.clientX > rect.right) panBy(16);
+        setRange(drag.anchor, secondsAt(event.clientX));
+      }
+    });
+
+    track.addEventListener("pointerup", event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      const { pan, scrub, selecting, anchor, x } = drag;
+      drag = null;
+      track.classList.remove("panning");
+      if (pan) return;
+      const at = secondsAt(event.clientX);
+      if (moving) return placeClip(at);
+      if (scrub) {
+        scrubbing = false;
+        seekTo(at);
+        return;
+      }
+      if (selecting || (supportsClips() && Math.abs(x - event.clientX) >= 3)) {
+        setRange(anchor, at);
+        announce(byId("rangeHint").textContent);
+      } else {
+        setRange(0, 0);
+        seekTo(at);
+      }
+    });
+    track.addEventListener("lostpointercapture", () => {
+      if (!drag) return;
+      selection = drag.before;
+      if (drag.scrub) {
+        scrubbing = false;
+        moveHeads();
+      }
+      drag = null;
+      track.classList.remove("panning");
+      renderRange();
+    });
+    track.addEventListener("dblclick", event => {
+      if (!ready() || !supportsClips() || !timelineWidth || event.target.closest("button") || ruler.contains(event.target)) return;
+      const at = secondsAt(event.clientX);
+      const boundaries = [0, ...take.splits, take.durationSec];
+      const end = boundaries.findIndex(s => s > at);
+      if (end > 0) setRange(boundaries[end - 1], boundaries[end]);
+    });
+    byId("rangeClear").addEventListener("click", clearRange);
+    byId("clipMove").addEventListener("click", () => {
+      moving = !moving;
+      destination = cursor();
+      renderRange();
+      if (moving) {
+        track.focus({ preventScroll: true });
+        announce(byId("rangeHint").textContent);
+      }
+    });
+    for (const [id, action] of Object.entries({ clipCut: "cut", clipCopy: "copy", clipTrim: "trim", clipDelete: "deleteRange" })) {
+      byId(id).addEventListener("click", () => command(action, rangeBounds()));
+    }
+    byId("clipSplit").addEventListener("click", () => command("split", { seconds: cursor() }));
+    byId("clipPaste").addEventListener("click", () => command("paste", { seconds: cursor() }));
+
     function shortcuts(event) {
-      if (event.defaultPrevented || event.isComposing || state.audioIo.open || confirm.open || textDialog.open) return;
+      if (event.defaultPrevented || event.isComposing || state.audioIo.open || confirm.open || textDialog.open || pdfDialog.open) return;
       const editing = event.target.closest?.("input, select, textarea, [contenteditable], [role=spinbutton]");
       if (editing && !(event.target === seek && event.key === " ")) return;
       const tab = state.activeWorkspace === "tablature";
@@ -3620,17 +3950,51 @@
       const key = event.key;
       const modifier = event.metaKey || event.ctrlKey;
       const plain = !modifier && !event.shiftKey && !event.altKey;
-      const onButton = event.target.closest?.("button:not([role=tab])") && !staff.contains(event.target);
+      const onButton = event.target.closest?.("button:not([role=tab])") && !staff.contains(event.target) &&
+        event.target.matches(":focus-visible");
+      const direction = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
+      const step = direction * (event.altKey ? 0.01 : 0.1);
+      const letter = key.toLowerCase();
       let run;
-      if (plain && key.toLowerCase() === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {
+      if (plain && letter === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {
         run = () => byId("takeRecord").click();
       } else if (!ready()) return;
       else if (plain && key === " " && !onButton) run = () => byId("takePlay").click();
-      else if (plain && key === "Home") run = () => byId("takeStart").click();
-      else if (!tab) return;
-      else if (modifier && !event.altKey && key.toLowerCase() === "z") {
+      else if (!modifier && !event.altKey && ["+", "=", "-"].includes(key)) run = () => zoomBy(key === "-" ? 1 / 1.5 : 1.5);
+      else if (plain && letter === "f") run = () => layoutTimeline(1);
+      else if (plain && key === "Escape" && selection) run = clearRange;
+      else if (moving && plain && key === "Enter") run = () => placeClip(destination);
+      else if (moving && !modifier && (direction || key === "Home" || key === "End")) {
+        run = () => {
+          destination = direction ? clamp(destination + step, 0, take.durationSec) : key === "Home" ? 0 : take.durationSec;
+          reveal(destination);
+          renderRange();
+          announce(byId("rangeHint").textContent);
+        };
+      } else if (plain && key === "Home") run = () => byId("takeStart").click();
+      else if (plain && key === "End") run = () => seekTo(take.durationSec);
+      else if (plain && (key === "PageUp" || key === "PageDown")) run = () => panBy(viewWidth * (key === "PageUp" ? -0.8 : 0.8));
+      else if (modifier && !event.altKey && letter === "z") {
         run = () => byId(event.shiftKey ? "tabRedo" : "tabUndo").click();
-      } else if (modifier && !event.altKey && key.toLowerCase() === "y") run = () => byId("tabRedo").click();
+      } else if (modifier && !event.altKey && letter === "y") run = () => byId("tabRedo").click();
+      else if (supportsClips() && !modifier && event.shiftKey && direction) {
+        run = () => {
+          const end = clamp((selection?.end ?? cursor()) + step, 0, take.durationSec);
+          setRange(selection?.anchor ?? cursor(), end);
+          reveal(end);
+          announce(byId("rangeHint").textContent);
+        };
+      } else if (supportsClips() && plain && letter === "s") run = () => byId("clipSplit").click();
+      else if (supportsClips() && modifier && !event.altKey && !event.shiftKey && ["c", "x", "v", "a"].includes(letter)) {
+        run = () => {
+          if (letter === "a") setRange(0, take.durationSec);
+          else byId({ c: "clipCopy", x: "clipCut", v: "clipPaste" }[letter]).click();
+        };
+      } else if (selection && plain && (key === "Delete" || key === "Backspace")) run = () => byId("clipDelete").click();
+      else if (direction && !event.shiftKey && !modifier && (!tab || !selected || event.altKey || event.target === track)) {
+        run = () => seekTo(cursor() + step);
+      } else if (!tab) return;
+      else if (selection && !direction && !["[", "]"].includes(key)) return;
       else if (!selected) return;
       else if (plain && (key === "[" || key === "]")) run = () => review(key === "]" ? 1 : -1);
       else if (plain && (key === "ArrowLeft" || key === "ArrowRight")) {
@@ -3667,7 +4031,7 @@
       } else if (take.phase === "recording") command("stop");
     });
     byId("takePlay").addEventListener("click", () => command(take.playing ? "pause" : "play"));
-    byId("takeStart").addEventListener("click", () => command("seek", { seconds: 0 }));
+    byId("takeStart").addEventListener("click", () => seekTo(0));
     byId("takeRefresh").addEventListener("click", () => command("get"));
     byId("takeRetry").addEventListener("click", () => command("retry"));
     byId("takeClear").addEventListener("click", () => confirm.showModal());
@@ -3676,14 +4040,30 @@
       confirm.close();
       command("clear");
     });
-    byId("takeWav").addEventListener("click", () => save("wav"));
-    byId("tabMidi").addEventListener("click", () => save("midi"));
+    byId("takeWav").addEventListener("click", () => saveTake("wav"));
+    byId("tabMidi").addEventListener("click", () => saveTake("midi"));
+    byId("tabPdf").addEventListener("click", () => pdfDialog.showModal());
+    byId("pdfCancel").addEventListener("click", () => pdfDialog.close());
+    byId("pdfForm").addEventListener("submit", event => {
+      event.preventDefault();
+      if (!event.currentTarget.reportValidity() || byId("tabPdf").disabled) return;
+      pdfDialog.close();
+      saveTake("pdf", {
+        title: byId("pdfTitle").value.trim() || "Untitled",
+        artist: byId("pdfArtist").value.trim(),
+        bpm: Number(byId("pdfBpm").value),
+        beatsPerBar: Number(byId("pdfBeats").value),
+        showStaff: byId("pdfStaff").checked
+      });
+    });
     byId("tabCopy").addEventListener("click", copyTab);
     byId("tabTextClose").addEventListener("click", () => textDialog.close());
     byId("tabRecord").addEventListener("click", () => setWorkspace("record"));
     byId("takeOpen").addEventListener("click", () => {
       setWorkspace("tablature");
-      (staff.querySelector('[aria-pressed="true"]') || byId("takePlay")).focus();
+      const focus = selected && inView(selected.onsetSec) && !selection
+        ? staff.querySelector('[aria-pressed="true"]') : track;
+      (focus || track).focus({ preventScroll: true });
     });
     seek.addEventListener("input", () => {
       scrubbing = true;

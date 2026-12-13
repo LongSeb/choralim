@@ -630,6 +630,213 @@ function lastRequest(calls) {
   return JSON.parse(JSON.stringify(calls.filter(c => c.name === "takeCommand").at(-1).params[0]));
 }
 
+// jsdom doesn't lay out the fixed gutter or the timeline. Model a 1000px
+// usable window so pointer coordinates can be compared with host seconds.
+function timelineFixture({ id, doc }) {
+  const scroll = id("scoreScroll");
+  const track = id("scoreTrack");
+  Object.defineProperty(scroll, "clientWidth", { value: 1094 });
+  Object.defineProperty(id("timelineGutter"), "offsetWidth", { value: 58 });
+  scroll.getBoundingClientRect = () => ({ left: 0, right: 1094 });
+  track.getBoundingClientRect = () => ({ left: 76 - scroll.scrollLeft });
+  const pointer = (type, x, options = {}) => track.dispatchEvent(new doc.defaultView.MouseEvent(type,
+    { clientX: x + 76, bubbles: true, cancelable: true, ...options }));
+  const wheel = (x, deltaY, options = {}) => track.dispatchEvent(new doc.defaultView.WheelEvent("wheel",
+    { clientX: x + 76, deltaY, bubbles: true, cancelable: true, ...options }));
+  id("tab-record").click();
+  return { scroll, track, pointer, wheel };
+}
+
+test("one pointer-anchored viewport follows playback across Record and Tab, with manual pan and fit", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, splits: [] }));
+  const { id, doc, takeEvent } = studio;
+  const { scroll, track, wheel } = timelineFixture(studio);
+  assert.equal(track.style.width, "1000px");
+  assert.equal(wheel(350, -200), false);
+  const width = parseFloat(track.style.width);
+  assert.ok(width > 1000);
+  assert.ok(Math.abs((scroll.scrollLeft + 350) / width - 0.35) < 0.001);
+  const offset = scroll.scrollLeft;
+  id("tab-tablature").click();
+  assert.equal(scroll.scrollLeft, offset);
+  assert.ok(track.contains(id("scoreNotes")) && track.contains(id("takeEnvelope")));
+  takeEvent({ revision: 4, playing: true, positionSec: 9.7 });
+  assert.ok(scroll.scrollLeft > offset);
+  assert.equal(id("takeHead").style.left, "97%");
+  assert.equal(id("scoreHead").style.left, "97%");
+  wheel(400, -180, { shiftKey: true });
+  assert.equal(id("takeFollow").getAttribute("aria-pressed"), "false");
+  const panned = scroll.scrollLeft;
+  takeEvent({ revision: 4, playing: true, positionSec: 0.5 });
+  assert.equal(scroll.scrollLeft, panned);
+  id("tab-record").click();
+  id("takeFollow").click();
+  assert.equal(scroll.scrollLeft, 0);
+  takeEvent({ revision: 4, playing: true, positionSec: 9.8 });
+  assert.ok(scroll.scrollLeft > 0);
+  keyDown(doc.body, "f");
+  assert.equal(track.style.width, "1000px");
+  assert.equal(scroll.scrollLeft, 0);
+  keyDown(doc.body, "+", { shiftKey: true });
+  assert.equal(track.style.width, "1500px");
+  keyDown(doc.body, "-");
+  assert.equal(track.style.width, "1000px");
+});
+
+test("wheel zoom away from playback keeps the pointer anchor and skips offscreen note focus", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, splits: [] }));
+  const { id, doc, takeEvent } = studio;
+  const { scroll, track, wheel } = timelineFixture(studio);
+  takeEvent({ revision: 4, playing: true, positionSec: 0.5 });
+  wheel(900, -300);
+  const offset = scroll.scrollLeft;
+  assert.ok(offset > 1000);
+  assert.equal(id("takeFollow").getAttribute("aria-pressed"), "false");
+  takeEvent({ revision: 4, playing: true, positionSec: 0.6 });
+  assert.equal(scroll.scrollLeft, offset);
+  id("takeOpen").click();
+  assert.equal(doc.activeElement, track);
+  assert.equal(scroll.scrollLeft, offset);
+});
+
+test("range edits use ordered native seconds, preserve selection on copy and use the original move destination", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({
+    durationSec: 10, positionSec: 1, splits: [2, 6], clipboardSeconds: 0
+  }));
+  const { id, doc, replies, calls } = studio;
+  const { pointer } = timelineFixture(studio);
+  assert.equal(id("clipMarkers").children.length, 2);
+  assert.equal(id("clipPaste").disabled, true);
+  assert.equal(id("clipCut").disabled, true);
+  let revision = 4;
+  const expect = async (run, expected, result = {}) => {
+    replies.takeCommand = { phase: "ready", revision: ++revision, ...result };
+    const count = calls.length;
+    run();
+    await settle();
+    assert.ok(calls.length > count);
+    assert.deepEqual(lastRequest(calls), expected);
+  };
+  await expect(() => keyDown(doc.body, "s"), { action: "split", seconds: 1 }, { splits: [1, 2, 6], canUndo: true });
+  assert.equal(id("clipMarkers").children.length, 3);
+  pointer("pointerdown", 600);
+  pointer("pointermove", 200);
+  pointer("pointerup", 200);
+  const bounds = { startSec: 2, endSec: 6 };
+  assert.equal(id("clipRange").style.left, "20%");
+  assert.equal(id("clipRange").style.width, "40%");
+  await expect(() => keyDown(doc.body, "c", { ctrlKey: true }), { action: "copy", ...bounds }, { clipboardSeconds: 4 });
+  assert.equal(id("clipRange").hidden, false);
+  id("tab-tablature").click();
+  id("clipMove").click();
+  await expect(() => { pointer("pointerdown", 900); pointer("pointerup", 900); }, { action: "move", ...bounds, seconds: 9 });
+  assert.equal(id("clipRange").hidden, true);
+  await expect(() => keyDown(doc.body, "v", { metaKey: true }), { action: "paste", seconds: 1 });
+  for (const [button, action] of [["clipCut", "cut"], ["clipTrim", "trim"], ["clipDelete", "deleteRange"]]) {
+    pointer("dblclick", 400);
+    await expect(() => button === "clipDelete" ? keyDown(doc.body, "Delete") : id(button).click(), { action, ...bounds });
+  }
+  id("tab-record").click();
+  await expect(() => keyDown(doc.body, "z", { ctrlKey: true }), { action: "undo" }, { canRedo: true });
+  await expect(() => id("tabRedo").click(), { action: "redo" });
+  await expect(() => { pointer("pointerdown", 350); pointer("pointerup", 350); }, { action: "seek", seconds: 3.5 });
+});
+
+test("scrubbing the ruler previews both heads, preserves the range, and commits one seek on release", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, splits: [4] }));
+  const { id, doc, calls, replies, takeEvent } = studio;
+  const { pointer } = timelineFixture(studio);
+  pointer("dblclick", 300);
+  id("scoreRuler").dispatchEvent(new doc.defaultView.MouseEvent("pointerdown",
+    { bubbles: true, cancelable: true, clientX: 176 }));
+  pointer("pointermove", 650);
+  takeEvent({ revision: 4, positionSec: 1.5 });
+  assert.equal(id("takeHead").style.left, "65%");
+  assert.equal(id("scoreHead").style.left, "65%");
+  assert.equal(id("takePosition").textContent, "00:06.50");
+  assert.equal(calls.filter(c => c.name === "takeCommand").length, 0);
+  replies.takeCommand = { phase: "ready", revision: 5, positionSec: 7.5 };
+  pointer("pointerup", 750);
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "seek", seconds: 7.5 });
+  assert.equal(id("clipRange").style.width, "40%");
+  assert.equal(id("clipRange").hidden, false);
+});
+
+test("a dense score opens legibly, then respects explicit Fit across both workspaces", async t => {
+  const notes = Array.from({ length: 80 }, (_, i) => ({
+    ...readyTake().notes[0], id: i, onsetSec: i * 0.125, offsetSec: i * 0.125 + 0.1
+  }));
+  const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, notes }));
+  const { id } = studio;
+  const { track } = timelineFixture(studio);
+  id("tab-tablature").click();
+  assert.equal(track.style.width, "2560px");
+  assert.equal(id("scoreNotes").querySelectorAll(".dense").length, 0);
+  id("zoomFit").click();
+  id("tab-record").click();
+  id("tab-tablature").click();
+  assert.equal(track.style.width, "1000px");
+  assert.equal(id("scoreNotes").querySelectorAll(".dense").length, 80);
+});
+
+test("keyboard selection, cancellation and host errors keep audio edits separate from fret edits", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({ splits: [], positionSec: 1 }));
+  const { id, doc, calls, replies, takeEvent } = studio;
+  timelineFixture(studio);
+  id("tab-tablature").click();
+  keyDown(doc.body, "ArrowLeft", { shiftKey: true });
+  replies.takeCommand = { phase: "ready", revision: 4, error: "Cannot edit." };
+  keyDown(doc.body, "x", { ctrlKey: true });
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "cut", startSec: 0.9, endSec: 1 });
+  assert.equal(id("clipRange").hidden, false);
+  assert.equal(id("takeError").textContent, "Cannot edit.");
+  id("clipMove").click();
+  keyDown(doc.body, "Escape");
+  assert.equal(id("moveTarget").hidden, true);
+  assert.equal(id("clipRange").hidden, false);
+  takeEvent({ revision: 5, playing: true });
+  assert.equal(id("clipCut").disabled, true);
+  keyDown(doc.body, "Escape");
+  assert.equal(id("clipRange").hidden, true);
+  takeEvent(takeState({ revision: 6 }));
+  assert.equal(id("timelineTools").hidden, true);
+  assert.equal(id("clipMarkers").children.length, 0);
+});
+
+test("PDF form validates tempo, isolates shortcuts and sends typed engraving settings through exportTake", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  id("tabPdf").click();
+  assert.ok(id("pdfDialog").open);
+  const count = calls.length;
+  keyDown(doc.body, "Delete");
+  keyDown(doc.body, " ");
+  id("pdfBpm").value = "0";
+  id("pdfForm").requestSubmit();
+  assert.equal(calls.length, count);
+  assert.ok(id("pdfDialog").open);
+  id("pdfArtist").value = "  Lune  ";
+  id("pdfTitle").value = "  Nocturne  ";
+  id("pdfBpm").value = "96";
+  id("pdfBeats").value = "3";
+  id("pdfStaff").checked = false;
+  replies.exportTake = { cancelled: true };
+  id("pdfForm").requestSubmit();
+  assert.equal(id("tabPdf").disabled, true);
+  await settle();
+  assert.equal(id("pdfDialog").open, false);
+  assert.equal(calls.at(-1).name, "exportTake");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).params[0])),
+    { format: "pdf", title: "Nocturne", artist: "Lune", bpm: 96, beatsPerBar: 3, showStaff: false });
+  assert.equal(id("tabPdf").disabled, false);
+  id("tabPdf").click();
+  assert.equal(id("pdfBpm").value, "96");
+  id("pdfCancel").click();
+  assert.equal(id("pdfDialog").open, false);
+});
+
 test("the browser, plug-in and older standalone hosts expose no take shortcuts", async t => {
   for (const mode of ["preview", "plugin", "standalone"]) {
     const { id, calls, doc } = await openStudio(t, mode, false, mode === "plugin" ? readyTake() : undefined);

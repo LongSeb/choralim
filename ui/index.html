@@ -254,7 +254,7 @@
             type="button"
             class="theme-btn is-active"
             aria-pressed="true"
-            data-theme-choice="obsidian-amber">
+            data-theme-choice="obsidian-amber" title="Obsidian">
             <span class="theme-swatch swatch-obsidian" aria-hidden="true"></span>
             <span>Obsidian</span>
           </button>
@@ -262,7 +262,7 @@
             type="button"
             class="theme-btn"
             aria-pressed="false"
-            data-theme-choice="royal-purple">
+            data-theme-choice="royal-purple" title="Royal Purple">
             <span class="theme-swatch swatch-royal-purple" aria-hidden="true"></span>
             <span>Royal Purple</span>
           </button>
@@ -873,14 +873,13 @@
         <!-- A single transport follows the take into the editor. -->
         <div id="takeTransport" hidden>
           <div class="take-controls">
-            <span class="take-label mono">Dry DI</span>
             <button class="btn-hairline" id="takeStart" type="button" title="Return to start (Home)"
               aria-label="Return to start" aria-keyshortcuts="Home" hidden>
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="currentColor">
                 <path d="M1 1h1.5v10H1zM11 1v10L4 6z"/>
               </svg>
             </button>
-            <button class="btn-hairline" id="takePlay" type="button" aria-keyshortcuts="Space" hidden>
+            <button class="btn-hairline" id="takePlay" type="button" title="Play or pause (Space)" aria-keyshortcuts="Space" hidden>
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="currentColor">
                 <path id="takePlayIcon" d="M2 1v10l9-5z"/>
               </svg>
@@ -899,13 +898,65 @@
             <button class="btn-hairline" id="takeWav" type="button" hidden>Save WAV</button>
             <button class="btn-hairline" id="takeClear" type="button" hidden>Discard take</button>
           </div>
-          <div class="take-lane">
-            <svg class="take-wave" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-              <path id="takeEnvelope"/>
-              <path id="takeOnsets"/>
-            </svg>
-            <div class="take-playhead" id="takeHead" aria-hidden="true"></div>
-            <input type="range" min="0" max="120" value="0" step="0.01" id="takeSeek" aria-label="Playback position" disabled>
+          <div class="timeline-tools" id="timelineTools" hidden>
+            <div class="tool-group" role="group" aria-label="History">
+              <button type="button" id="tabUndo" aria-label="Undo" title="Undo (Ctrl / Cmd + Z)" aria-keyshortcuts="Control+z Meta+z">
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3 2 7l4 4M2 7h7a5 5 0 0 1 5 5"/></svg>
+              </button>
+              <button type="button" id="tabRedo" aria-label="Redo" title="Redo (Ctrl / Cmd + Shift + Z)" aria-keyshortcuts="Control+y Control+Shift+z Meta+Shift+z">
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3 4 4-4 4m4-4H7a5 5 0 0 0-5 5"/></svg>
+              </button>
+            </div>
+            <div class="tool-group" id="clipTools" role="group" aria-label="Edit audio and tab together" hidden>
+              <button type="button" id="clipSplit" title="Split at the playhead (S)" aria-keyshortcuts="S">Split</button>
+              <button type="button" id="clipCut" title="Cut selection (Ctrl / Cmd + X)" aria-keyshortcuts="Control+x Meta+x">Cut</button>
+              <button type="button" id="clipCopy" title="Copy selection (Ctrl / Cmd + C)" aria-keyshortcuts="Control+c Meta+c">Copy</button>
+              <button type="button" id="clipPaste" title="Paste at the playhead (Ctrl / Cmd + V)" aria-keyshortcuts="Control+v Meta+v">Paste</button>
+              <button type="button" id="clipTrim" title="Keep only the selection">Trim</button>
+              <button type="button" id="clipMove" title="Choose a destination on the timeline" aria-pressed="false">Move</button>
+              <button type="button" id="clipDelete" title="Delete selected audio and notes (Delete)" aria-keyshortcuts="Delete Backspace">Delete</button>
+            </div>
+            <div class="tool-group timeline-zoom" role="group" aria-label="Timeline view">
+              <button type="button" id="takeFollow" aria-pressed="true" title="Keep the playhead in view during playback">
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M1 8h5M10 8h5m-3-3 3 3-3 3"/></svg>Follow
+              </button>
+              <button type="button" id="zoomOut" aria-label="Zoom out" aria-keyshortcuts="-" title="Zoom out (-)">
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10"/></svg>
+              </button>
+              <span class="mono" id="zoomLevel" role="status" aria-label="Timeline zoom" title="Use the wheel over the timeline to zoom at the pointer"></span>
+              <button type="button" id="zoomIn" aria-label="Zoom in" aria-keyshortcuts="= Shift+=" title="Zoom in (+)">
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10M7 2v10"/></svg>
+              </button>
+              <button type="button" id="zoomFit" title="Fit entire take (F)" aria-keyshortcuts="F">Fit</button>
+            </div>
+          </div>
+          <div class="timeline-stage">
+            <input class="sr-only" type="range" min="0" max="120" value="0" step="0.01" id="takeSeek"
+              aria-label="Playback position" aria-describedby="timelineHint" disabled>
+            <div id="scoreScroll" role="group" aria-label="Take timeline" aria-describedby="timelineHint">
+              <div class="timeline-gutter mono" id="timelineGutter" aria-hidden="true">
+                <span class="time-unit">TIME</span>
+                <span class="wave-height">DRY DI</span>
+                <div class="score-band"><div id="scoreLabels"></div></div>
+              </div>
+              <div id="scoreTrack" tabindex="-1" role="group" aria-label="Time ruler and tracks">
+                <div id="scoreRuler" class="mono" aria-hidden="true" title="Drag to scrub the playhead"></div>
+                <div class="take-lane wave-height">
+                  <svg class="take-wave" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+                    <path id="takeEnvelope"/>
+                    <path id="takeOnsets"/>
+                  </svg>
+                  <div class="take-playhead" id="takeHead" aria-hidden="true"></div>
+                </div>
+                <div class="score-band">
+                  <div id="scoreNotes" class="mono" role="group" aria-label="Tablature notes" aria-describedby="tabKeys"></div>
+                  <div id="scoreHead" class="take-playhead" aria-hidden="true"></div>
+                </div>
+                <div id="clipMarkers" aria-hidden="true"></div>
+                <div id="clipRange" aria-hidden="true" hidden><i data-edge="start"></i><i data-edge="end"></i></div>
+                <div id="moveTarget" aria-hidden="true" hidden></div>
+              </div>
+            </div>
             <div id="takePrompt" class="empty-stage-inline">
               <h2 id="takeTitle" class="empty-stage-title"></h2>
               <p id="takeHint" class="empty-stage-copy"></p>
@@ -916,12 +967,17 @@
               <button type="button" class="btn-hairline" id="takeRetry" hidden>Retry transcription</button>
             </div>
           </div>
+          <div id="timelineHint" hidden>
+            <span id="rangeHint"></span>
+            <button type="button" class="btn-ghost-xs" id="rangeClear" aria-keyshortcuts="Escape" hidden>Clear selection</button>
+            <span class="timeline-gestures">Wheel to zoom &nbsp; &middot; &nbsp; Shift + wheel to pan</span>
+          </div>
           <div class="take-notice" id="takeNotice" hidden>
             <span id="takeError" role="alert"></span>
             <button type="button" id="takeRefresh" class="btn-hairline" hidden>Refresh take</button>
           </div>
           <div class="take-footer">
-            <span>Closing Choralim clears this take. Save the audio and tab separately to keep them.</span>
+            <span>Save audio and tab separately before closing Choralim.</span>
             <button class="btn-primary-accent" id="takeOpen" type="button" hidden>Open tablature</button>
           </div>
         </div>
@@ -940,14 +996,13 @@
           <div class="subbar-left">
             <h1 class="subbar-title" id="tabTitle">Tab preview</h1>
             <span class="subbar-sep" aria-hidden="true"></span>
-            <span class="subbar-desc" id="tabTuningChip">6-STR &middot; E STANDARD</span>
+            <span class="subbar-desc mono" id="tabTuningChip">6-STR &middot; E STANDARD</span>
           </div>
           <div class="subbar-right" id="tabTools" hidden>
             <button type="button" class="btn-hairline is-muted" id="tabReview" title="Review previous or next underlined note ([ / ])" hidden></button>
-            <button type="button" class="btn-hairline" id="tabUndo" aria-keyshortcuts="Control+z Meta+z">Undo</button>
-            <button type="button" class="btn-hairline" id="tabRedo" aria-keyshortcuts="Control+y Meta+Shift+z">Redo</button>
+            <button type="button" class="btn-hairline" id="tabCopy">Copy ASCII tab</button>
             <button type="button" class="btn-hairline" id="tabMidi">Save MIDI</button>
-            <button type="button" class="btn-primary-accent" id="tabCopy">Copy ASCII tab</button>
+            <button type="button" class="btn-primary-accent" id="tabPdf">Save PDF</button>
           </div>
         </div>
 
@@ -974,17 +1029,7 @@
           </div>
         </div>
         <div id="tabEditor" hidden>
-          <div class="score-stage">
-            <div id="scoreScroll">
-              <div id="scoreLabels" class="mono" aria-hidden="true"></div>
-              <div id="scoreTrack">
-                <div id="scoreRuler" class="mono" aria-hidden="true"></div>
-                <div id="scoreNotes" class="mono" role="group" aria-label="Tablature notes" aria-describedby="tabKeys"></div>
-                <div id="scoreHead" class="take-playhead" aria-hidden="true"></div>
-              </div>
-            </div>
-            <p id="scoreEmpty" class="empty-stage-copy" hidden>No notes in this take.</p>
-          </div>
+          <p id="scoreEmpty" class="empty-stage-copy" hidden>No notes in this take.</p>
           <div id="tabInspector" hidden>
             <div class="tab-selection">
               <strong id="tabPitch" class="mono"></strong>
@@ -1004,6 +1049,25 @@
 
     </main>
 
+    <dialog class="take-dialog" id="pdfDialog" aria-labelledby="pdfHeading">
+      <form id="pdfForm">
+        <h2 class="empty-stage-title" id="pdfHeading">Save tablature as PDF</h2>
+        <label>Title<input class="studio-input" type="text" id="pdfTitle" maxlength="120" placeholder="Untitled" autofocus></label>
+        <label>Artist<input class="studio-input" type="text" id="pdfArtist" maxlength="120" placeholder="Optional"></label>
+        <div class="pdf-meter">
+          <label>Tempo (BPM)<input class="studio-input mono" type="number" id="pdfBpm" min="20" max="400" value="120" required></label>
+          <label>Time signature<select class="studio-select mono" id="pdfBeats">
+            <option value="3">3/4</option>
+            <option value="4" selected>4/4</option>
+          </select></label>
+        </div>
+        <label class="pdf-staff"><input type="checkbox" id="pdfStaff" checked>Include standard notation above TAB</label>
+        <div class="pdf-actions">
+          <button type="button" class="btn-hairline" id="pdfCancel">Cancel</button>
+          <button type="submit" class="btn-primary-accent">Save PDF</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="take-dialog" id="takeConfirm" aria-labelledby="discardTitle" aria-describedby="discardText">
       <h2 class="empty-stage-title" id="discardTitle">Discard this take?</h2>
       <p id="discardText">The recording and all tab edits will be lost. This cannot be undone.</p>
