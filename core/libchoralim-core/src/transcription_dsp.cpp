@@ -1207,7 +1207,14 @@ std::vector<NoteObservation> splitSustainedRestrikes(std::span<const FeatureFram
                         partialBlocked[static_cast<std::size_t>(k)] = true;
                 }
             }
-            if (anyOtherAttack && f0Jump < 1.90)
+            // A fresh bass note should not mask a repeated upper string
+            // when its own fundamental and at least two overtones can be
+            // measured separately from that bass.
+            const int stftMaxPart = std::min(partialCount, 4);
+            const auto freeOvertones = std::count(partialBlocked.begin() + 2,
+                                                  partialBlocked.begin() + 1 + stftMaxPart, false);
+            const bool crowded = anyOtherAttack && (lowerHarmonicAttack || freeOvertones < 2);
+            if (crowded && f0Jump < 1.90)
                 continue;
 
             // Guard 4: narrow-band reassigned STFT fundamental & comb-subtracted activity
@@ -1229,17 +1236,16 @@ std::vector<NoteObservation> splitSustainedRestrikes(std::span<const FeatureFram
             if (localPeak > 0 && stftPost < (anyOtherAttack ? 0.18 : 0.14) * localPeak)
                 continue;
             const bool strongImpulse = percFracPeak >= 0.45 && (percJump >= 1.40 || hfFluxPeak >= 0.22);
-            const double minStftValJump = anyOtherAttack ? 1.75 : (strongImpulse ? 1.25 : 1.40);
+            const double minStftValJump = crowded ? 1.75 : (strongImpulse ? 1.25 : 1.40);
             if (stftValJump < minStftValJump)
                 continue;
-            if (anyOtherAttack && stftPreJump < 1.25 && stftVal > 0.45 * stftPost)
+            if (crowded && stftPreJump < 1.25 && stftVal > 0.45 * stftPost)
                 continue;
 
             // Narrow-band reassigned STFT clean partial comb jump (k = 1..4).
             double stftCombPre = 0, stftCombPost = 0;
             int stftPartRise = 0;
             int stftCleanParts = 0;
-            const int stftMaxPart = std::min(partialCount, 4);
             for (int k = 1; k <= stftMaxPart; ++k) {
                 if (k >= 2 && partialBlocked[static_cast<std::size_t>(k)])
                     continue;
@@ -1259,7 +1265,7 @@ std::vector<NoteObservation> splitSustainedRestrikes(std::span<const FeatureFram
             }
             const double stftCombJump = stftCombPre > 0
                 ? stftCombPost / stftCombPre : (stftCombPost > 0 ? 9.0 : 1.0);
-            const double minStftCombJump = anyOtherAttack ? 1.50 : (strongImpulse ? 1.16 : 1.28);
+            const double minStftCombJump = crowded ? 1.50 : (strongImpulse ? 1.16 : 1.28);
             if (stftCombJump < minStftCombJump)
                 continue;
             if (anyOtherAttack && stftCleanParts >= 2 && stftPartRise < 2)

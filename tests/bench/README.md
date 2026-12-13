@@ -92,6 +92,19 @@ The new filter removes more false notes than true ones. On the reserved takes, t
 
 The offline tests in [test_transcription.cpp](../test_transcription.cpp) cover an arpeggio with overlapping decays, an octave masked by a ringing string, a soft staccato note, a simultaneous octave and a triad. Real takes can stay outside Git and use the manifest below.
 
+### Repeated notes over alternating bass
+
+The [previous detector](https://github.com/LongSeb/choralim/commit/d8e6556e6c18550b1ebb85f5a65fe79597a32dc9) sometimes discarded a second pluck when it matched the first in volume. The new detector checks whether the upper string has distinct partials during a bass attack. It can also reconnect a fading note briefly hidden by a bass harmonic. The [CLI tests](test_cli.py) compare repeated and sustained upper notes against the same alternating bass.
+
+| GuitarSet input and split | Extra notes | Missed notes | Pitch F1 | Exact tab F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Microphone, development | 618 → 631 | 482 → 472 | 64.81% → 64.97% | 47.66% → 48.14% |
+| Microphone, reserved | 869 → 876 | 1,070 → 1,054 | 58.06% → 58.46% | 28.25% → 28.15% |
+| Pickup, development | 263 → 269 | 366 → 349 | 78.21% → 78.76% | 53.48% → 55.67% |
+| Pickup, reserved | 322 → 325 | 817 → 788 | 73.69% → 74.48% | 35.02% → 35.08% |
+
+On the 2,412 reserved notes, fully correct positions rose from 653 to 654 for microphone and from 758 to 765 for pickup. The extra microphone predictions lowered exact tab F1 slightly. All four runs pass the relative regression checks and fail the absolute release thresholds. The two inputs capture the same performances. We used the reserved recordings to check revisions, so these comparisons measure regression on known material.
+
 ## Run a golden suite
 
 ```sh

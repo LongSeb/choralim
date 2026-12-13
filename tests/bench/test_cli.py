@@ -90,6 +90,49 @@ class CliTests(unittest.TestCase):
                     self.assertEqual((note["stringNumber"], note["fret"]), (6, 0))
                     self.assertAlmostEqual(note["onsetSec"], 0.2 + interval * i, delta=0.05)
 
+    def test_repeated_and_sustained_upper_string_over_alternating_bass(self):
+        # Only the bass is new on beats two and four. The upper string
+        # either repeats at its original level or rings uninterrupted.
+        rate = 48000
+
+        def stroke(hz, amplitude, frames):
+            for i in range(frames):
+                t = i / rate
+                value = sum(math.sin(math.tau * hz * k * t) *
+                            math.exp(-(4 + 1.5 * k) * t) / k for k in range(1, 11))
+                yield amplitude * min(1, t / 0.001) * value
+
+        def check(bass, upper, interval, repeat):
+            frames = round(rate * interval)
+            high = list(stroke(upper, 0.14, frames)) * 4 if repeat else list(stroke(upper, 0.14, 4 * frames))
+            low = ([0.0] * frames + list(stroke(bass, 0.20, frames))) * 2
+            pcm = array.array("h", [0]) * round(0.15 * rate)
+            pcm.extend(round(32767 * (h + b)) for h, b in zip(high, low))
+            pcm.extend(array.array("h", [0]) * (rate // 5))
+            if sys.byteorder != "little":
+                pcm.byteswap()
+            with wave.open(str(self.wav), "wb") as out:
+                out.setparams((1, 2, rate, 0, "NONE", ""))
+                out.writeframes(pcm.tobytes())
+            notes = self.transcribe()["notes"]
+            self.assertEqual(len(notes), 6 if repeat else 3)
+            for hz, beats in ((upper, range(4) if repeat else (0,)), (bass, (1, 3))):
+                hits = [n for n in notes if abs(n["pitchHz"] - hz) < 4]
+                self.assertEqual(len(hits), len(beats))
+                for note, beat in zip(hits, beats):
+                    self.assertAlmostEqual(note["onsetSec"], 0.15 + interval * beat, delta=0.03)
+
+        for bass, upper in ((147, 247), (196, 330)):
+            for interval in (0.120, 0.160):
+                with self.subTest(upper=upper, interval=interval):
+                    check(bass, upper, interval, True)
+                    check(bass, upper, interval, False)
+        # A bass partial coincides with the upper string. When the bass
+        # stops, the returning upper pitch must not trigger a new note.
+        check(110, 330, 0.120, True)
+        check(110, 330, 0.120, False)
+        check(147, 294, 0.120, False)
+
     def test_two_g_string_attacks_with_ringing_body_modes(self):
         # Controlled reproduction of a microphone take. G#4 can be played
         # at several positions. Give string 3 distinct measured stiffness.

@@ -69,6 +69,7 @@ struct AttackSpectrum {
     double prior = 0;
     double strength = 0;
     int harmonics = 0;
+    int sustainedPartials = 0;
 };
 
 AttackSpectrum attackSpectrum(std::span<const FeatureFrame> frames, double time, double pitch)
@@ -94,11 +95,17 @@ AttackSpectrum attackSpectrum(std::span<const FeatureFrame> frames, double time,
         return last > first ? sum / static_cast<double>(last - first) : 0.0;
     };
     AttackSpectrum attack;
+    double fundamental = 0;
     for (int h = 1; h <= 10; ++h) {
         const double before = average(time - 0.105, time - 0.030, h);
-        if (h == 1)
+        const double after = average(time + 0.030, time + 0.125, h);
+        if (h == 1) {
             attack.prior = before;
-        const double rise = std::max(0.0, average(time + 0.030, time + 0.125, h) - before);
+            fundamental = after;
+        } else if (h <= 6 && fundamental > 0 && after > 0.08 * fundamental) {
+            ++attack.sustainedPartials;
+        }
+        const double rise = std::max(0.0, after - before);
         attack.rise[h] = rise;
         attack.strength += rise * rise;
     }
@@ -124,7 +131,7 @@ int independentHarmonics(const AttackSpectrum& attack, double ratio, double comp
 }
 
 bool explainedByAttack(const NoteObservation& note, const AttackSpectrum& attack,
-                       const NoteObservation& otherNote, const AttackSpectrum& other)
+                       const NoteObservation& otherNote, const AttackSpectrum& other, bool repeated)
 {
     if (other.harmonics < 2 || other.strength <= attack.strength)
         return false;
@@ -133,7 +140,13 @@ bool explainedByAttack(const NoteObservation& note, const AttackSpectrum& attack
         return false; // Repeated attacks can match their predecessor's level.
 
     const int order = static_cast<int>(std::round(ratio));
+    const bool distinctRepeat = repeated && attack.sustainedPartials >= 2 &&
+                                note.velocity > 0.65 * otherNote.velocity;
     if (order >= 2 && std::abs(ratio / order - 1) < 0.015) {
+        // The upper pitch must already be present at a level comparable
+        // to the new bass to override the shared-partial test.
+        if (distinctRepeat && attack.prior > 0.5 * other.strength)
+            return false;
         if (order > 4 || std::abs(otherNote.onsetSec - note.onsetSec) >= 0.04)
             return false;
         // Two strings an octave apart reinforce the even partials.
@@ -147,6 +160,12 @@ bool explainedByAttack(const NoteObservation& note, const AttackSpectrum& attack
         return other.prior > 0.3 * other.strength ||
                (other.harmonics >= 5 && aligned < 1.35 * neighbours);
     }
+
+    // A repeated pluck often restores the preceding level instead of
+    // exceeding it. Retain a clear string spectrum against a new voice,
+    // while still applying the overtone checks above.
+    if (distinctRepeat)
+        return false;
 
     const int independent = independentHarmonics(attack, ratio, other.strength);
     const bool ringing = attack.prior > attack.strength && attack.rise[1] < 0.1 * attack.prior;
@@ -215,9 +234,36 @@ void reconcileAttacks(std::span<const FeatureFrame> frames, std::vector<NoteObse
         auto first = i;
         while (first > 0 && note.onsetSec - notes[first - 1].onsetSec <= 0.14)
             --first;
+        // A lower string can briefly hide the upper note. When the
+        // lower string stops, a fading upper partial becomes visible
+        // again without a fresh attack. Join the two parts of the sustain.
+        NoteObservation* previous = nullptr;
+        for (auto it = kept.rbegin(); it != kept.rend() && note.onsetSec - it->onsetSec < 0.65; ++it) {
+            if (std::abs(it->pitchHz / note.pitchHz - 1) < 0.028) {
+                previous = &*it;
+                break;
+            }
+        }
+        const double gap = previous ? note.onsetSec - previous->offsetSec : 0.0;
+        const bool repeated = previous && std::abs(gap) < 0.045;
+        if (previous && gap >= 0.045 && gap < 0.25 && note.velocity < 0.80 * previous->velocity &&
+            attack.strength < 0.10 * attack.prior) {
+            const auto start = std::lower_bound(kept.begin(), kept.end(), previous->offsetSec - 0.04,
+                [](const auto& earlier, double time) { return earlier.onsetSec < time; });
+            const bool masked = std::any_of(start, kept.end(), [&](const auto& bass) {
+                const double ratio = note.pitchHz / bass.pitchHz;
+                return bass.onsetSec < previous->offsetSec + 0.04 &&
+                    std::abs(bass.offsetSec - note.onsetSec) < 0.04 &&
+                    ratio > 1.9 && ratio < 4.1 && std::abs(ratio / std::round(ratio) - 1) < 0.02;
+            });
+            if (masked) {
+                previous->offsetSec = note.offsetSec;
+                continue;
+            }
+        }
         bool secondary = false;
         for (auto j = first; j < notes.size() && notes[j].onsetSec - note.onsetSec <= 0.09; ++j) {
-            if (explainedByAttack(note, attack, notes[j], attacks[j])) {
+            if (explainedByAttack(note, attack, notes[j], attacks[j], repeated)) {
                 secondary = true;
                 break;
             }
@@ -395,6 +441,11 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             // Without a measured profile, prefer a stable hand and repeated
             // attacks at the same position over small acoustic fluctuations.
             options.shiftWeight = 0.035;
+            // Resonance can outlast the finger on a fret. With no measured
+            // decay model, favour a nearby re-strike over a jump up the
+            // neck just to let the old pitch ring. The solver still ends
+            // the earlier note before reusing the string.
+            options.sustainConflictPenalty = 3.0;
             // With no measured string evidence the preferred hand position
             // can dominate the posterior. Temperature scaling preserves the
             // Viterbi path while exposing plausible alternatives for review.
