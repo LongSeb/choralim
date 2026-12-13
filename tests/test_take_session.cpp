@@ -420,3 +420,84 @@ TEST_CASE("Timeline edits keep audio, waveform, playhead, notes and exports in s
     CHECK(state["splits"].size() == 0);
     CHECK_FALSE(static_cast<bool>(state["canUndo"]));
 }
+
+TEST_CASE("Blank takes accept new guitar notes, recompute voicings and export the edited score")
+{
+    constexpr int rate = 48000;
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    auto send = [&](const juce::var& r) { return session.command(r, snapshot, rate, true); };
+    auto rhythm = request("rhythm");
+    rhythm.getDynamicObject()->setProperty("bpm", 137);
+    rhythm.getDynamicObject()->setProperty("enabled", true);
+    rhythm.getDynamicObject()->setProperty("beatsPerBar", 3);
+    CHECK(session.command(rhythm, snapshot, rate, false)["error"].toString().isNotEmpty());
+    CHECK_FALSE(transport.metronomeEnabled());
+    REQUIRE(send(request("record"))["phase"].toString() == "recording");
+    CHECK(static_cast<bool>(send(rhythm)["metronome"]));
+    std::vector<float> silence(rate);
+    transport.processCapture(silence.data(), silence.size(), rate);
+    send(request("stop"));
+    const auto ready = finishAnalysis(session);
+    REQUIRE(ready["phase"].toString() == "ready");
+    REQUIRE(ready["notes"].size() == 0);
+
+    auto add = request("insert");
+    add.getDynamicObject()->setProperty("onsetSec", 0.25);
+    add.getDynamicObject()->setProperty("offsetSec", 0.375);
+    add.getDynamicObject()->setProperty("stringNumber", 2);
+    add.getDynamicObject()->setProperty("fret", 5);
+    const auto first = send(add);
+    REQUIRE(first["notes"].size() == 1);
+    REQUIRE(first["insertedId"] == first["notes"][0]["id"]);
+    CHECK(static_cast<bool>(first["notes"][0]["inserted"]));
+    const auto checkOptions = [&](const juce::var& row, int midi, int count) {
+        const auto alternatives = row["alternatives"];
+        REQUIRE(alternatives.size() == count);
+        for (int i = 0; i < count; ++i) {
+            const auto number = static_cast<int>(alternatives[i]["stringNumber"]);
+            const auto fret = static_cast<int>(alternatives[i]["fret"]);
+            CHECK(number != 2);
+            REQUIRE(number >= 1);
+            REQUIRE(number <= 6);
+            CHECK(fret + snapshot.profile.findString(static_cast<std::uint8_t>(number))->midiNote == midi);
+        }
+    };
+    checkOptions(first["notes"][0], 64, 5);
+    auto change = request("edit");
+    change.getDynamicObject()->setProperty("id", first["insertedId"]);
+    change.getDynamicObject()->setProperty("stringNumber", 2);
+    change.getDynamicObject()->setProperty("fret", 8);
+    const auto edited = send(change);
+    checkOptions(edited["notes"][0], 67, 4);
+    checkOptions(send(request("undo"))["notes"][0], 64, 5);
+    checkOptions(send(request("redo"))["notes"][0], 67, 4);
+
+    auto mark = request("technique");
+    mark.getDynamicObject()->setProperty("id", first["insertedId"]);
+    mark.getDynamicObject()->setProperty("technique", "h");
+    const auto annotated = send(mark);
+    CHECK(annotated["ascii"].toString().contains("8h"));
+    CHECK(annotated["ascii"].toString().contains("137 BPM | 3/4"));
+    mark.getDynamicObject()->setProperty("technique", "invalid");
+    CHECK(send(mark)["error"].toString().isNotEmpty());
+    CHECK(send(request("undo"))["notes"][0]["technique"].toString().isEmpty());
+    CHECK(send(request("redo"))["notes"][0]["technique"].toString() == "h");
+    const auto pdf = session.snapshotForExport("pdf");
+    REQUIRE(pdf.score);
+    CHECK(pdf.score->bpm == 137);
+    CHECK(pdf.score->beatsPerBar == 3);
+    REQUIRE(pdf.score->notes.size() == 1);
+    CHECK(pdf.score->notes.front().technique == "h");
+
+    add.getDynamicObject()->setProperty("stringNumber", 1);
+    const auto chord = send(add);
+    REQUIRE(chord["notes"].size() == 2);
+    const auto row = chord["notes"][0]["id"] == first["insertedId"] ? chord["notes"][0] : chord["notes"][1];
+    checkOptions(row, 67, 3);
+    for (int i = 0; i < 3; ++i)
+        CHECK(static_cast<int>(row["alternatives"][i]["stringNumber"]) != 1);
+    CHECK(transport.copySamples() == silence);
+}

@@ -12,6 +12,7 @@
 #include <iterator>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <utility>
@@ -69,6 +70,8 @@ TakeExport TakeSession::snapshotForExport(const juce::String& format) const
                 [](const auto& n) { return n.position.has_value(); })) {
             TakeExport snapshot;
             auto& score = snapshot.score.emplace();
+            score.bpm = transport_.bpm();
+            score.beatsPerBar = transport_.beatsPerBar();
             score.notes = result_->tab.notes();
             for (std::uint8_t i = 1; i <= profile_.instrument.stringCount; ++i)
                 score.openMidi.push_back(profile_.findString(i)->midiNote);
@@ -78,7 +81,7 @@ TakeExport TakeSession::snapshotForExport(const juce::String& format) const
             return {transport_.copySamples(), transport_.sampleRate(), {}};
         if (format == "midi" && result_ && std::ranges::any_of(result_->tab.notes(),
                 [](const auto& n) { return n.position.has_value(); }))
-            return {{}, 0, result_->tab.midi(profile_)};
+            return {{}, 0, result_->tab.midi(profile_, transport_.bpm(), transport_.beatsPerBar())};
     }
     throw std::logic_error("No take available for this export.");
 }
@@ -173,25 +176,39 @@ juce::var TakeSession::command(const juce::var& request, const core::Calibration
 {
     advance();
     try {
-        apply(request, calibration, inputRate, outputAvailable);
+        const int inserted = apply(request, calibration, inputRate, outputAvailable);
         // The command response includes the complete current document.
         publishedRevision_ = revision_;
         wasPlaying_ = transport_.isPlaying();
+        auto response = state();
+        if (inserted > 0)
+            response.getDynamicObject()->setProperty("insertedId", inserted);
+        return response;
     } catch (const std::exception& e) {
         auto response = state();
         response.getDynamicObject()->setProperty("error", juce::String::fromUTF8(e.what()));
         return response;
     }
-    return state();
 }
 
-void TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
+// The command response identifies a new note without tying selection to array order.
+int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
                          double inputRate, bool outputAvailable)
 {
     const auto action = request.getProperty("action", {}).toString();
     if (action == "get")
-        return;
-    if (action == "record") {
+        return 0;
+    int inserted = 0;
+    if (action == "rhythm") {
+        const int tempo = integer(request.getProperty("bpm", {}));
+        const int beats = integer(request.getProperty("beatsPerBar", {}));
+        const auto enabled = request.getProperty("enabled", {});
+        if (tempo < 30 || tempo > 300 || (beats != 3 && beats != 4) || !enabled.isBool())
+            throw std::invalid_argument("Use 30 to 300 BPM and a 3/4 or 4/4 meter.");
+        if (static_cast<bool>(enabled) && !transport_.metronomeEnabled() && !outputAvailable)
+            throw std::logic_error("Select an audio output to hear the metronome.");
+        transport_.setMetronome(static_cast<bool>(enabled), tempo, beats);
+    } else if (action == "record") {
         if (phase_ != Phase::empty)
             throw std::logic_error("Discard the current take before recording again.");
         if (calibration.active)
@@ -209,7 +226,7 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
     } else if (action == "stop" && recording()) {
         transport_.stopRecording();
         transcribe();
-        return;
+        return 0;
     } else if (recording() || phase_ == Phase::transcribing) {
         throw std::logic_error("Finish the current take first.");
     } else if (action == "clear") {
@@ -221,7 +238,7 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
         phase_ = Phase::empty;
     } else if (action == "retry" && phase_ == Phase::error) {
         transcribe();
-        return;
+        return 0;
     } else if (phase_ == Phase::empty) {
         throw std::logic_error("Record a take first.");
     } else if (action == "play") {
@@ -266,6 +283,15 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
             else
                 edit = tab.move(seconds("startSec"), seconds("endSec"), seconds("seconds"), playhead);
             syncTimeline(edit, Rollback::abandon);
+        } else if (action == "insert") {
+            inserted = tab.insert(seconds("onsetSec"), seconds("offsetSec"),
+                                  {integer(request.getProperty("stringNumber", {})),
+                                   integer(request.getProperty("fret", {}))});
+        } else if (action == "technique") {
+            const auto value = request.getProperty("technique", {});
+            if (!value.isString())
+                throw std::invalid_argument("Select a guitar technique.");
+            tab.setTechnique(integer(request.getProperty("id", {})), value.toString().toStdString());
         } else if (action == "edit") {
             tab.edit(integer(request.getProperty("id", {})), {integer(request.getProperty("stringNumber", {})),
                                                               integer(request.getProperty("fret", {}))});
@@ -282,6 +308,7 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
         throw std::logic_error("Retry transcription or discard the take.");
     }
     ++revision_;
+    return inserted;
 }
 
 void TakeSession::syncTimeline(const core::TimelineEditResult& edit, Rollback rollback)
@@ -311,7 +338,7 @@ void TakeSession::syncTimeline(const core::TimelineEditResult& edit, Rollback ro
     result_->waveform = transport_.peakEnvelope(kWaveformBins);
 }
 
-juce::var TakeSession::notePayload(const core::TabNote& note) const
+juce::var TakeSession::notePayload(const core::TabNote& note, unsigned occupied) const
 {
     const auto current = *note.position;
     juce::var row(new juce::DynamicObject());
@@ -323,26 +350,39 @@ juce::var TakeSession::notePayload(const core::TabNote& note) const
     obj.setProperty("fret", current.fret);
     obj.setProperty("edited", note.edited());
     obj.setProperty("confidence", note.original.confidence);
+    obj.setProperty("technique", shell::toJuceString(note.technique));
+    obj.setProperty("inserted", note.inserted);
+    obj.setProperty("chord", note.chord);
     juce::Array<juce::var> alternatives;
-    const auto append = [&](const core::Fingering& p) {
-        if (p.stringNumber == current.stringNumber)
+    const auto open = [this](int number) {
+        return profile_.findString(static_cast<std::uint8_t>(number))->midiNote;
+    };
+    const auto pitch = open(current.stringNumber) + current.fret;
+    const auto append = [&](int number, std::optional<double> confidence) {
+        const auto bit = 1u << number;
+        if (occupied & bit)
             return;
+        const int fret = pitch - open(number);
+        if (fret < 0 || fret > 24)
+            return;
+        occupied |= bit;
         juce::var alt(new juce::DynamicObject());
-        alt.getDynamicObject()->setProperty("stringNumber", p.stringNumber);
-        alt.getDynamicObject()->setProperty("fret", p.fret);
-        alt.getDynamicObject()->setProperty("confidence", p.confidence);
+        alt.getDynamicObject()->setProperty("stringNumber", number);
+        alt.getDynamicObject()->setProperty("fret", fret);
+        if (confidence)
+            alt.getDynamicObject()->setProperty("confidence", *confidence);
         alternatives.add(alt);
     };
-    // Suggestions are inferred for the original pitch. A manually entered
-    // different pitch should never inherit those suggestions.
-    const auto midi = [this](int s, int fret) {
-        return profile_.findString(static_cast<std::uint8_t>(s))->midiNote + fret;
-    };
-    if (midi(current.stringNumber, current.fret) == midi(note.original.stringNumber, note.original.fret)) {
-        append(note.original);
+    // Inference ranks only the original pitch. Derive every other voicing
+    // from the frozen take tuning, including newly inserted or repitched notes.
+    if (!note.inserted && pitch == open(note.original.stringNumber) + note.original.fret) {
+        append(note.original.stringNumber, note.original.confidence);
         for (const auto& p : note.alternatives)
-            append(p);
+            if (open(p.stringNumber) + p.fret == pitch)
+                append(p.stringNumber, p.confidence);
     }
+    for (const auto& string : profile_.strings)
+        append(string.stringIndex, std::nullopt);
     obj.setProperty("alternatives", alternatives);
     return row;
 }
@@ -355,6 +395,9 @@ juce::var TakeSession::state(bool full) const
     obj.setProperty("phase", names[static_cast<int>(phase_)]);
     obj.setProperty("revision", revision_);
     obj.setProperty("singleString", singleString_);
+    obj.setProperty("bpm", transport_.bpm());
+    obj.setProperty("beatsPerBar", transport_.beatsPerBar());
+    obj.setProperty("metronome", transport_.metronomeEnabled());
     if (result_)
         obj.setProperty("provider", result_->provider);
     obj.setProperty("durationSec", transport_.durationSeconds());
@@ -382,16 +425,20 @@ juce::var TakeSession::state(bool full) const
         strings.add(row);
     }
     if (result_) {
+        std::map<int, unsigned> occupied;
         for (const auto& note : result_->tab.notes())
             if (note.position)
-                notes.add(notePayload(note));
+                occupied[note.chord] |= 1u << note.position->stringNumber;
+        for (const auto& note : result_->tab.notes())
+            if (note.position)
+                notes.add(notePayload(note, occupied.at(note.chord)));
         for (float peak : result_->waveform)
             waveform.add(static_cast<double>(peak));
     }
     obj.setProperty("strings", strings);
     obj.setProperty("notes", notes);
     obj.setProperty("waveform", waveform);
-    obj.setProperty("ascii", result_ ? shell::toJuceString(result_->tab.ascii()) : juce::String{});
+    obj.setProperty("ascii", result_ ? shell::toJuceString(result_->tab.ascii(transport_.bpm(), transport_.beatsPerBar())) : juce::String{});
     return value;
 }
 

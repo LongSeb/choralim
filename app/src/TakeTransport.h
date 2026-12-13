@@ -7,7 +7,9 @@
 //      processCapture(), processPlayback(), processAudioBlock()
 //  * Any thread (lock-free, allocation-free):
 //      onDeviceError(), isRecording(), isPlaying(), sampleRate(), durationSeconds(),
-//      positionSeconds(), sampleCount(), reachedLimit()
+//      positionSeconds(), sampleCount(), reachedLimit(),
+//      setMetronome(), metronomeEnabled(), bpm(), beatsPerBar(),
+//      setMetronomeOffsetSeconds(), metronomeOffsetSeconds()
 //  * Message thread (serialized caller):
 //      startRecording(), stopRecording(), play(), pause(), seek(), clear(),
 //      copySamples(), error(), onDeviceAboutToStart(), onDeviceStopped(),
@@ -59,6 +61,13 @@ public:
     static constexpr double kSampleRateToleranceHz = 0.5;
     /// Crossfade applied at discontinuous clip joins and at trimmed take edges.
     static constexpr double kJoinFadeSeconds = 0.003;
+    static constexpr int kMinMetronomeBpm = 30;
+    static constexpr int kMaxMetronomeBpm = 300;
+    static constexpr int kDefaultMetronomeBpm = 120;
+    static constexpr int kMinMetronomeBeatsPerBar = 2;
+    static constexpr int kMaxMetronomeBeatsPerBar = 12;
+    static constexpr int kDefaultMetronomeBeatsPerBar = 4;
+    static constexpr double kMaxMetronomeOffsetSeconds = 3600.0;
 
     explicit TakeTransport(double maxDurationSeconds = kDefaultMaxDurationSeconds) noexcept
         : maxDurationSeconds_(sanitizeMaxDuration(maxDurationSeconds))
@@ -118,8 +127,12 @@ public:
 
         // Stop any active playback and quiesce RT before reconfiguring storage.
         state_.store(State::Idle, std::memory_order_seq_cst);
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
         waitForRtQuiesce();
         resetTimelineStorage();
+        metronomeParams_ = computeMetronomeParams(sampleRate);
+        recordMetronomeSample_.store(0, std::memory_order_release);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
 
         try {
             samples_.assign(maxSamples, 0.0f);
@@ -161,6 +174,8 @@ public:
         // so the caller has a strict happens-before guarantee with the last RT capture block.
         if (wasRecording || expected == State::Stopped) {
             waitForRtQuiesce();
+            recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+            metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
             if (wasRecording) {
                 pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
                 playheadSamples_.store(0, std::memory_order_release);
@@ -208,6 +223,8 @@ public:
             state_.store(State::Stopped, std::memory_order_seq_cst);
             waitForRtQuiesce();
         }
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
 
         const std::size_t targetSample = secondsToSampleClamped(fromSeconds, sr, written);
         pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
@@ -232,6 +249,7 @@ public:
             return;
 
         waitForRtQuiesce();
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         const std::size_t pending = pendingSeekSample_.exchange(kNoPendingSeek, std::memory_order_acq_rel);
         if (pending != kNoPendingSeek)
             playheadSamples_.store(pending, std::memory_order_release);
@@ -259,6 +277,7 @@ public:
             if (targetSample >= written) {
                 state_.store(State::Stopped, std::memory_order_seq_cst);
                 waitForRtQuiesce();
+                metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
                 pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
                 playheadSamples_.store(written, std::memory_order_release);
             } else {
@@ -274,6 +293,7 @@ public:
     void clear() noexcept
     {
         state_.store(State::Idle, std::memory_order_seq_cst);
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
         waitForRtQuiesce();
 
         activeData_.store(nullptr, std::memory_order_release);
@@ -281,6 +301,8 @@ public:
         writtenSamples_.store(0, std::memory_order_release);
         playheadSamples_.store(0, std::memory_order_release);
         pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
+        recordMetronomeSample_.store(0, std::memory_order_release);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         takeSampleRate_.store(0.0, std::memory_order_release);
         limitReached_.store(false, std::memory_order_release);
         clearError();
@@ -498,6 +520,49 @@ public:
         return limitReached_.load(std::memory_order_acquire);
     }
 
+    // ---- Metronome control (lock-free, allocation-free, safe from any thread) ---------------
+
+    /// Configures the standalone transport metronome. `bpm` is clamped to [30, 300] and
+    /// `beatsPerBar` is clamped to [2, 12]. Takes effect immediately on the next RT block.
+    void setMetronome(bool enabled, int bpm, int beatsPerBar) noexcept
+    {
+        metronomeConfig_.store(packMetronomeConfig(enabled, bpm, beatsPerBar),
+                               std::memory_order_release);
+    }
+
+    [[nodiscard]] bool metronomeEnabled() const noexcept
+    {
+        return unpackMetronomeEnabled(metronomeConfig_.load(std::memory_order_acquire));
+    }
+
+    [[nodiscard]] int bpm() const noexcept
+    {
+        return unpackMetronomeBpm(metronomeConfig_.load(std::memory_order_acquire));
+    }
+
+    [[nodiscard]] int beatsPerBar() const noexcept
+    {
+        return unpackMetronomeBeatsPerBar(metronomeConfig_.load(std::memory_order_acquire));
+    }
+
+    /// Optional beat-1 grid anchor offset in seconds (default 0.0). Positive values delay beat 1;
+    /// negative values preserve bar/beat alignment after trimming the front of a take.
+    /// Non-finite values are ignored.
+    void setMetronomeOffsetSeconds(double offsetSeconds) noexcept
+    {
+        if (!std::isfinite(offsetSeconds))
+            return;
+        const double clamped = std::clamp(offsetSeconds,
+                                          -kMaxMetronomeOffsetSeconds,
+                                          kMaxMetronomeOffsetSeconds);
+        metronomeOffsetSeconds_.store(clamped, std::memory_order_release);
+    }
+
+    [[nodiscard]] double metronomeOffsetSeconds() const noexcept
+    {
+        return metronomeOffsetSeconds_.load(std::memory_order_acquire);
+    }
+
     // ---- Device lifecycle hooks (AudioEngine / deterministic tests) -------------------------
 
     /// Called when the audio device is about to start or restarts (including clock/buffer changes).
@@ -513,6 +578,8 @@ public:
             State expected = State::Recording;
             if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst)) {
                 waitForRtQuiesce();
+                recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+                metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
                 pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
                 playheadSamples_.store(0, std::memory_order_release);
                 const double takeRate = takeSampleRate_.load(std::memory_order_acquire);
@@ -528,6 +595,8 @@ public:
                 rtError_.store(ErrorCode::SampleRateMismatch, std::memory_order_release);
         }
 
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         configuredDeviceSampleRate_.store(sanitizedRate, std::memory_order_release);
         inputConnected_.store(inputConnected, std::memory_order_release);
         deviceOpen_.store(sanitizedRate > 0.0, std::memory_order_release);
@@ -547,6 +616,8 @@ public:
                 State expected = State::Recording;
                 if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst)) {
                     waitForRtQuiesce();
+                    recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+                    metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
                     pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
                     playheadSamples_.store(0, std::memory_order_release);
                     rtError_.store(ErrorCode::SampleRateMismatch, std::memory_order_release);
@@ -568,6 +639,8 @@ public:
             State expected = State::Recording;
             if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst)) {
                 waitForRtQuiesce();
+                recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+                metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
                 pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
                 playheadSamples_.store(0, std::memory_order_release);
                 rtError_.store(ErrorCode::InputDisconnected, std::memory_order_release);
@@ -583,6 +656,8 @@ public:
             State expected = State::Recording;
             if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst)) {
                 waitForRtQuiesce();
+                recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+                metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
                 pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
                 playheadSamples_.store(0, std::memory_order_release);
                 rtError_.store(ErrorCode::DeviceStopped, std::memory_order_release);
@@ -591,6 +666,8 @@ public:
             pause();
         }
 
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         deviceOpen_.store(false, std::memory_order_release);
         inputConnected_.store(false, std::memory_order_release);
         configuredDeviceSampleRate_.store(0.0, std::memory_order_release);
@@ -599,6 +676,8 @@ public:
     /// Lock-free, allocation-free device error handler (safe to call from any thread).
     void onDeviceError() noexcept CHORALIM_NONBLOCKING
     {
+        recordMetronomeTailPending_.store(false, std::memory_order_release);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         State expected = State::Recording;
         if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel)) {
             rtError_.store(ErrorCode::DeviceError, std::memory_order_release);
@@ -662,8 +741,10 @@ public:
             stopRecordingFromRt(ErrorCode::None, true);
     }
 
-    /// Mixes mono playback into `outLeft` and `outRight` (additive, preserving any live monitor
-    /// signal already in those buffers). Stops cleanly at the end of the take or on rate mismatch.
+    /// Mixes mono playback (when playing) and the optional metronome click (when playing or
+    /// recording) additively into `outLeft` and `outRight`, preserving any live monitor signal
+    /// already in those buffers and staying completely independent of monitor mute or Dry DI
+    /// capture. Stops cleanly at the end of the take, at the capture limit, or on rate mismatch.
     void processPlayback(float* outLeft,
                          float* outRight,
                          std::size_t numSamples,
@@ -674,12 +755,25 @@ public:
 
         const RtInFlightGuard guard(rtInFlight_);
 
-        if (state_.load(std::memory_order_seq_cst) != State::Playing)
+        const State currentState = state_.load(std::memory_order_seq_cst);
+        if (currentState == State::Recording) {
+            processRecordingMetronome(outLeft, outRight, numSamples, deviceSampleRate, false);
+            return;
+        }
+
+        if (currentState == State::Stopped) {
+            if (recordMetronomeTailPending_.exchange(false, std::memory_order_acq_rel))
+                processRecordingMetronome(outLeft, outRight, numSamples, deviceSampleRate, true);
+            return;
+        }
+
+        if (currentState != State::Playing)
             return;
 
         const double takeRate = takeSampleRate_.load(std::memory_order_acquire);
         if (!isValidSampleRate(deviceSampleRate) || !(takeRate > 0.0)
             || !sampleRatesMatch(deviceSampleRate, takeRate)) {
+            metronomeVoice_.reset();
             State expected = State::Playing;
             if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel))
                 rtError_.store(ErrorCode::SampleRateMismatch, std::memory_order_release);
@@ -689,6 +783,7 @@ public:
         const float* const src = activeData_.load(std::memory_order_acquire);
         const std::size_t written = writtenSamples_.load(std::memory_order_acquire);
         if (src == nullptr || written == 0) {
+            metronomeVoice_.reset();
             State expected = State::Playing;
             (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel);
             return;
@@ -700,6 +795,7 @@ public:
             pos = std::min(pending, written);
 
         if (pos >= written) {
+            metronomeVoice_.reset();
             playheadSamples_.store(written, std::memory_order_release);
             State expected = State::Playing;
             (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel);
@@ -724,10 +820,13 @@ public:
                 outRight[i] += src[pos + i];
         }
 
+        renderMetronome(outLeft, outRight, pos, toRead, takeRate);
+
         const std::size_t newPos = pos + toRead;
         playheadSamples_.store(newPos, std::memory_order_release);
 
         if (newPos >= written) {
+            metronomeVoice_.reset();
             State expected = State::Playing;
             (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel);
         }
@@ -765,6 +864,7 @@ private:
     static_assert(std::atomic<State>::is_always_lock_free, "atomic<State> must be lock-free");
     static_assert(std::atomic<ErrorCode>::is_always_lock_free, "atomic<ErrorCode> must be lock-free");
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "atomic<uint32_t> must be lock-free");
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "atomic<uint64_t> must be lock-free");
     static_assert(std::atomic<std::size_t>::is_always_lock_free, "atomic<size_t> must be lock-free");
     static_assert(std::atomic<double>::is_always_lock_free, "atomic<double> must be lock-free");
     static_assert(std::atomic<float*>::is_always_lock_free, "atomic<float*> must be lock-free");
@@ -783,6 +883,7 @@ private:
         State expected = State::Playing;
         (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst);
         waitForRtQuiesce();
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
     }
 
     void seekSample(std::size_t sample) noexcept
@@ -918,12 +1019,369 @@ private:
         return {};
     }
 
+    struct MetronomeToneParams {
+        std::size_t length = 0;
+        std::size_t attackSamples = 1;
+        std::size_t tailSamples = 1;
+        double a1 = 0.0;
+        double b1 = 0.0;
+        double a2 = 0.0;
+        double b2 = 0.0;
+        double mix1 = 0.82;
+        double mix2 = 0.18;
+        double gain = 0.28;
+    };
+
+    struct MetronomeParams {
+        MetronomeToneParams accent;
+        MetronomeToneParams regular;
+    };
+
+    /// Owned exclusively by the RT audio thread (never read or written on the message thread).
+    struct MetronomeVoice {
+        std::size_t sampleIndex = 0;
+        std::size_t length = 0;
+        bool accent = false;
+        double osc1Re = 0.0;
+        double osc1Im = 0.0;
+        double osc2Re = 0.0;
+        double osc2Im = 0.0;
+        std::size_t lastTimelineEnd = kNoPendingSeek;
+        std::uint64_t resetEpoch = 0;
+
+        [[nodiscard]] std::size_t remaining() const noexcept CHORALIM_NONBLOCKING
+        {
+            return (length > sampleIndex) ? (length - sampleIndex) : 0;
+        }
+
+        void reset() noexcept CHORALIM_NONBLOCKING
+        {
+            sampleIndex = 0;
+            length = 0;
+            accent = false;
+            osc1Re = 0.0;
+            osc1Im = 0.0;
+            osc2Re = 0.0;
+            osc2Im = 0.0;
+            lastTimelineEnd = kNoPendingSeek;
+        }
+    };
+
+    static constexpr std::uint32_t packMetronomeConfig(bool enabled,
+                                                       int bpmValue,
+                                                       int beatsPerBarValue) noexcept CHORALIM_NONBLOCKING
+    {
+        const auto clampedBpm = static_cast<std::uint32_t>(
+            std::clamp(bpmValue, kMinMetronomeBpm, kMaxMetronomeBpm));
+        const auto clampedBeats = static_cast<std::uint32_t>(
+            std::clamp(beatsPerBarValue, kMinMetronomeBeatsPerBar, kMaxMetronomeBeatsPerBar));
+        return (enabled ? 1u : 0u) | (clampedBpm << 8u) | (clampedBeats << 20u);
+    }
+
+    static constexpr bool unpackMetronomeEnabled(std::uint32_t packed) noexcept CHORALIM_NONBLOCKING
+    {
+        return (packed & 1u) != 0u;
+    }
+
+    static constexpr int unpackMetronomeBpm(std::uint32_t packed) noexcept CHORALIM_NONBLOCKING
+    {
+        return static_cast<int>((packed >> 8u) & 0xFFFu);
+    }
+
+    static constexpr int unpackMetronomeBeatsPerBar(std::uint32_t packed) noexcept CHORALIM_NONBLOCKING
+    {
+        return static_cast<int>((packed >> 20u) & 0xFu);
+    }
+
+    static MetronomeToneParams computeToneParams(double sampleRate,
+                                                 double freq1Hz,
+                                                 double decay1Sec,
+                                                 double freq2Hz,
+                                                 double decay2Sec,
+                                                 double mix1,
+                                                 double mix2,
+                                                 double gain,
+                                                 double durationSec) noexcept
+    {
+        constexpr double kTwoPi = 6.283185307179586476925286766559;
+        const double maxFreq = 0.40 * sampleRate;
+        const double f1 = std::min(freq1Hz, maxFreq);
+        const double f2 = std::min(freq2Hz, maxFreq);
+        const double w1 = kTwoPi * f1 / sampleRate;
+        const double w2 = kTwoPi * f2 / sampleRate;
+        const double r1 = std::exp(-1.0 / std::max(1.0, decay1Sec * sampleRate));
+        const double r2 = std::exp(-1.0 / std::max(1.0, decay2Sec * sampleRate));
+
+        const std::size_t length =
+            static_cast<std::size_t>(std::max(8.0, std::round(durationSec * sampleRate)));
+        const std::size_t attack = std::clamp(
+            static_cast<std::size_t>(std::max(1.0, std::round(0.00025 * sampleRate))),
+            std::size_t { 1 },
+            length / 4);
+        const std::size_t tail = std::clamp(
+            static_cast<std::size_t>(std::max(2.0, std::round(0.002 * sampleRate))),
+            std::size_t { 2 },
+            length / 2);
+
+        MetronomeToneParams p;
+        p.length = length;
+        p.attackSamples = attack;
+        p.tailSamples = tail;
+        p.a1 = r1 * std::cos(w1);
+        p.b1 = r1 * std::sin(w1);
+        p.a2 = r2 * std::cos(w2);
+        p.b2 = r2 * std::sin(w2);
+        p.mix1 = mix1;
+        p.mix2 = mix2;
+        p.gain = gain;
+        return p;
+    }
+
+    static MetronomeParams computeMetronomeParams(double sampleRate) noexcept
+    {
+        MetronomeParams params;
+        // Studio woodblock-inspired damped sine pairs: crisp, musical, non-fatiguing, safe headroom.
+        // Beat 1 (accent): ~1560 Hz + fast 3120 Hz overtone, peak ~-12 dBFS, 24 ms.
+        params.accent = computeToneParams(sampleRate,
+                                          1560.0, 0.0055,
+                                          3120.0, 0.0022,
+                                          0.82, 0.18,
+                                          0.28, 0.024);
+        // Beats 2..N: ~1040 Hz (fifth below beat 1) + fast 2080 Hz overtone, peak ~-17 dBFS, 18 ms.
+        params.regular = computeToneParams(sampleRate,
+                                           1040.0, 0.0042,
+                                           2080.0, 0.0018,
+                                           0.85, 0.15,
+                                           0.16, 0.018);
+        return params;
+    }
+
+    static std::int64_t roundToInt64(double x) noexcept CHORALIM_NONBLOCKING
+    {
+        return x >= 0.0 ? static_cast<std::int64_t>(x + 0.5)
+                        : -static_cast<std::int64_t>(-x + 0.5);
+    }
+
+    static std::int64_t floorToInt64(double x) noexcept CHORALIM_NONBLOCKING
+    {
+        const auto truncated = static_cast<std::int64_t>(x);
+        return (x < static_cast<double>(truncated)) ? (truncated - 1) : truncated;
+    }
+
+    static std::int64_t beatSampleIndex(std::int64_t beatIndex,
+                                        double offsetSamples,
+                                        double samplesPerBeat) noexcept CHORALIM_NONBLOCKING
+    {
+        return roundToInt64(offsetSamples + static_cast<double>(beatIndex) * samplesPerBeat);
+    }
+
+    void startMetronomeClick(bool isAccent) noexcept CHORALIM_NONBLOCKING
+    {
+        const MetronomeToneParams& p = isAccent ? metronomeParams_.accent : metronomeParams_.regular;
+        metronomeVoice_.accent = isAccent;
+        metronomeVoice_.sampleIndex = 0;
+        metronomeVoice_.length = p.length;
+        metronomeVoice_.osc1Re = 0.0;
+        metronomeVoice_.osc1Im = -1.0;
+        metronomeVoice_.osc2Re = 0.0;
+        metronomeVoice_.osc2Im = -1.0;
+    }
+
+    void synthesizeMetronomeSegment(float* outLeft,
+                                    float* outRight,
+                                    bool writeLeft,
+                                    bool writeRight,
+                                    std::size_t startOffset,
+                                    std::size_t count) noexcept CHORALIM_NONBLOCKING
+    {
+        const MetronomeToneParams& p =
+            metronomeVoice_.accent ? metronomeParams_.accent : metronomeParams_.regular;
+        if (p.length == 0 || count == 0)
+            return;
+
+        double re1 = metronomeVoice_.osc1Re;
+        double im1 = metronomeVoice_.osc1Im;
+        double re2 = metronomeVoice_.osc2Re;
+        double im2 = metronomeVoice_.osc2Im;
+        std::size_t idx = metronomeVoice_.sampleIndex;
+        const std::size_t len = metronomeVoice_.length;
+        const std::size_t tailStart = (len > p.tailSamples) ? (len - p.tailSamples) : 0;
+        const double invAttack = 1.0 / static_cast<double>(p.attackSamples);
+        const double invTail = 1.0 / static_cast<double>(p.tailSamples);
+
+        for (std::size_t k = 0; k < count; ++k, ++idx) {
+            const double nextRe1 = p.a1 * re1 - p.b1 * im1;
+            const double nextIm1 = p.b1 * re1 + p.a1 * im1;
+            re1 = nextRe1;
+            im1 = nextIm1;
+
+            const double nextRe2 = p.a2 * re2 - p.b2 * im2;
+            const double nextIm2 = p.b2 * re2 + p.a2 * im2;
+            re2 = nextRe2;
+            im2 = nextIm2;
+
+            double env = 1.0;
+            if (idx < p.attackSamples)
+                env = static_cast<double>(idx + 1) * invAttack;
+            if (idx >= tailStart) {
+                const std::size_t rem = len - 1 - idx;
+                const double fade = static_cast<double>(rem) * invTail;
+                if (fade < env)
+                    env = fade;
+            }
+
+            const float sample = static_cast<float>(p.gain * env * (p.mix1 * re1 + p.mix2 * re2));
+            const std::size_t outIdx = startOffset + k;
+            if (writeLeft && writeRight) {
+                outLeft[outIdx] += sample;
+                outRight[outIdx] += sample;
+            } else if (writeLeft) {
+                outLeft[outIdx] += sample;
+            } else if (writeRight) {
+                outRight[outIdx] += sample;
+            }
+        }
+
+        metronomeVoice_.osc1Re = re1;
+        metronomeVoice_.osc1Im = im1;
+        metronomeVoice_.osc2Re = re2;
+        metronomeVoice_.osc2Im = im2;
+        metronomeVoice_.sampleIndex = idx;
+        if (idx >= len)
+            metronomeVoice_.length = 0;
+    }
+
+    void renderMetronome(float* outLeft,
+                         float* outRight,
+                         std::size_t startSample,
+                         std::size_t numSamples,
+                         double sampleRate) noexcept CHORALIM_NONBLOCKING
+    {
+        if (numSamples == 0)
+            return;
+
+        const std::uint64_t epoch = metronomeResetEpoch_.load(std::memory_order_acquire);
+        if (epoch != metronomeVoice_.resetEpoch) {
+            metronomeVoice_.reset();
+            metronomeVoice_.resetEpoch = epoch;
+        }
+
+        const std::uint32_t packed = metronomeConfig_.load(std::memory_order_acquire);
+        if (!unpackMetronomeEnabled(packed)) {
+            metronomeVoice_.reset();
+            metronomeVoice_.lastTimelineEnd = startSample + numSamples;
+            return;
+        }
+
+        const int bpmValue = unpackMetronomeBpm(packed);
+        const int beatsPerBarValue = unpackMetronomeBeatsPerBar(packed);
+        const double offsetSec = metronomeOffsetSeconds_.load(std::memory_order_acquire);
+
+        if (metronomeVoice_.lastTimelineEnd != startSample)
+            metronomeVoice_.reset();
+
+        const double samplesPerBeat = (60.0 * sampleRate) / static_cast<double>(bpmValue);
+        if (!(samplesPerBeat >= 1.0)) {
+            metronomeVoice_.reset();
+            metronomeVoice_.lastTimelineEnd = startSample + numSamples;
+            return;
+        }
+
+        const double offsetSamples = offsetSec * sampleRate;
+        const auto blockStart = static_cast<std::int64_t>(startSample);
+        const auto blockEnd = blockStart + static_cast<std::int64_t>(numSamples);
+
+        std::int64_t nextBeatIndex =
+            floorToInt64((static_cast<double>(blockStart) - offsetSamples) / samplesPerBeat);
+        while (beatSampleIndex(nextBeatIndex, offsetSamples, samplesPerBeat) < blockStart)
+            ++nextBeatIndex;
+        while (beatSampleIndex(nextBeatIndex - 1, offsetSamples, samplesPerBeat) >= blockStart)
+            --nextBeatIndex;
+        std::int64_t nextBeatSample = beatSampleIndex(nextBeatIndex, offsetSamples, samplesPerBeat);
+
+        const bool writeLeft = (outLeft != nullptr);
+        const bool writeRight = (outRight != nullptr && outRight != outLeft);
+
+        std::size_t i = 0;
+        while (i < numSamples) {
+            const std::int64_t absSample = blockStart + static_cast<std::int64_t>(i);
+            if (absSample == nextBeatSample) {
+                const bool isAccent = (nextBeatIndex % static_cast<std::int64_t>(beatsPerBarValue)) == 0;
+                startMetronomeClick(isAccent);
+                ++nextBeatIndex;
+                nextBeatSample = beatSampleIndex(nextBeatIndex, offsetSamples, samplesPerBeat);
+            }
+
+            std::size_t segEnd = numSamples;
+            if (nextBeatSample > absSample && nextBeatSample < blockEnd)
+                segEnd = static_cast<std::size_t>(nextBeatSample - blockStart);
+
+            if (metronomeVoice_.remaining() == 0) {
+                i = segEnd;
+                continue;
+            }
+
+            const std::size_t toSynthesize = std::min(segEnd - i, metronomeVoice_.remaining());
+            synthesizeMetronomeSegment(outLeft, outRight, writeLeft, writeRight, i, toSynthesize);
+            i += toSynthesize;
+
+            if (i < segEnd && metronomeVoice_.remaining() == 0)
+                i = segEnd;
+        }
+
+        metronomeVoice_.lastTimelineEnd = startSample + numSamples;
+    }
+
+    void processRecordingMetronome(float* outLeft,
+                                   float* outRight,
+                                   std::size_t numSamples,
+                                   double deviceSampleRate,
+                                   bool isFinalTail) noexcept CHORALIM_NONBLOCKING
+    {
+        const double takeRate = takeSampleRate_.load(std::memory_order_acquire);
+        if (!isValidSampleRate(deviceSampleRate) || !(takeRate > 0.0)
+            || !sampleRatesMatch(deviceSampleRate, takeRate)) {
+            metronomeVoice_.reset();
+            return;
+        }
+
+        const std::size_t written = writtenSamples_.load(std::memory_order_acquire);
+        std::size_t recPos = recordMetronomeSample_.load(std::memory_order_relaxed);
+        if (written <= recPos) {
+            if (isFinalTail)
+                metronomeVoice_.reset();
+            return;
+        }
+
+        const std::size_t avail = written - recPos;
+        if (isFinalTail && avail > numSamples) {
+            // Capture ran without paired playback callbacks before reaching the cap; stay silent.
+            recordMetronomeSample_.store(written, std::memory_order_relaxed);
+            metronomeVoice_.reset();
+            return;
+        }
+
+        if (avail > numSamples)
+            recPos = written - numSamples;
+
+        const std::size_t toRender = written - recPos;
+        renderMetronome(outLeft, outRight, recPos, toRender, takeRate);
+        recordMetronomeSample_.store(written, std::memory_order_relaxed);
+
+        if (isFinalTail)
+            metronomeVoice_.reset();
+    }
+
     void stopRecordingFromRt(ErrorCode err, bool hitLimit) noexcept CHORALIM_NONBLOCKING
     {
         if (hitLimit)
             limitReached_.store(true, std::memory_order_release);
         if (err != ErrorCode::None)
             rtError_.store(err, std::memory_order_release);
+        recordMetronomeTailPending_.store(hitLimit && err == ErrorCode::None,
+                                          std::memory_order_release);
+        if (!hitLimit || err != ErrorCode::None)
+            metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
         playheadSamples_.store(0, std::memory_order_release);
         State expected = State::Recording;
@@ -957,6 +1415,7 @@ private:
     std::size_t sourceSamples_ = 0;
     bool timelineEdited_ = false;
     std::string messageError_;
+    MetronomeParams metronomeParams_ {}; // prepared in startRecording() while RT is quiesced
 
     // Shared control / RT state on its own cache line.
     alignas(core::kCacheLineSize) std::atomic<State> state_ { State::Idle };
@@ -967,6 +1426,14 @@ private:
     std::atomic<bool> limitReached_ { false };
     std::atomic<ErrorCode> rtError_ { ErrorCode::None };
 
+    // Lock-free metronome settings (safe to update from any thread at any time).
+    std::atomic<std::uint32_t> metronomeConfig_ {
+        packMetronomeConfig(false, kDefaultMetronomeBpm, kDefaultMetronomeBeatsPerBar)
+    };
+    std::atomic<double> metronomeOffsetSeconds_ { 0.0 };
+    std::atomic<std::uint64_t> metronomeResetEpoch_ { 0 };
+    std::atomic<bool> recordMetronomeTailPending_ { false };
+
     // Device state (published by message thread / AudioEngine).
     std::atomic<bool> deviceOpen_ { true };
     std::atomic<bool> inputConnected_ { true };
@@ -976,6 +1443,8 @@ private:
     alignas(core::kCacheLineSize) std::atomic<std::size_t> writtenSamples_ { 0 };
     std::atomic<std::size_t> playheadSamples_ { 0 };
     std::atomic<std::size_t> pendingSeekSample_ { kNoPendingSeek };
+    std::atomic<std::size_t> recordMetronomeSample_ { 0 };
+    MetronomeVoice metronomeVoice_ {}; // RT-thread exclusive
 };
 
 #if defined(_MSC_VER)

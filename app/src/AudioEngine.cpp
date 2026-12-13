@@ -614,7 +614,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     }
 #endif
 
-    // Mix recorded take playback additively onto outputs 0/1 (preserving monitor passthrough).
+    // Mix recorded take playback and standalone metronome clicks additively onto outputs 0/1
+    // (preserving monitor passthrough when unmuted, and audible even while monitor is muted).
     takeTransport_->processPlayback(monitorLeft,
                                     monitorRight,
                                     static_cast<std::size_t>(numSamples),

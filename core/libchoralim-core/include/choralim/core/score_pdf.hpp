@@ -25,8 +25,12 @@ struct PrintedScore {
     std::vector<std::uint8_t> heading;
     static constexpr int headingWidth = 2092;
     static constexpr int headingHeight = 224;
+    static constexpr int minBpm = 20;
+    static constexpr int maxBpm = 400;
 
-    // Offline only. Throws on invalid settings or an empty transcription.
+    // Offline only. Renders optional staff, TAB frets, and TabNote::technique
+    // annotations ("h", "p", "/", "\\", "b", "~", "PM"). Throws on invalid
+    // tuning, tempo (minBpm..maxBpm), meter (3 or 4 beats/bar), or empty notes.
     std::vector<std::uint8_t> pdf() const;
 };
 

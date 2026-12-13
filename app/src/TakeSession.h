@@ -49,9 +49,9 @@ private:
     void syncTimeline(const core::TimelineEditResult& edit, Rollback rollback);
     void transcribe();
     void advance();
-    void apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
+    int apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
                double inputRate, bool outputAvailable);
-    juce::var notePayload(const core::TabNote& note) const;
+    juce::var notePayload(const core::TabNote& note, unsigned occupied) const;
 
     TakeTransport& transport_;
     Phase phase_ = Phase::empty;

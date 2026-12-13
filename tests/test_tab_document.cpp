@@ -5,7 +5,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace cc = choralim::core;
@@ -338,4 +342,493 @@ TEST_CASE("Timeline history and clip counts stay bounded")
     CHECK_THROWS_AS(cc::TabDocument(6, {}, 0.0, 100), std::invalid_argument);
     CHECK_THROWS_AS(cc::TabDocument(6, {}, kRate, 0), std::invalid_argument);
     CHECK_THROWS_AS(cc::TabDocument(6, {}, kRate, 200, 100), std::invalid_argument);
+}
+
+namespace {
+struct ParsedMidiNote {
+    int channel = 0;
+    int note = 0;
+    int velocity = 0;
+    double onsetSec = 0.0;
+    double offsetSec = 0.0;
+};
+
+struct ParsedMidi {
+    int trackCount = 0;
+    int ppqn = 0;
+    bool hasTempo = false;
+    unsigned usPerQuarter = 500000;
+    bool hasTimeSignature = false;
+    int tsNum = 0;
+    int tsDenomPow = 0;
+    std::vector<ParsedMidiNote> notes;
+};
+
+std::uint32_t readBe32(const std::vector<std::uint8_t>& data, std::size_t pos)
+{
+    return (static_cast<std::uint32_t>(data.at(pos)) << 24) |
+           (static_cast<std::uint32_t>(data.at(pos + 1)) << 16) |
+           (static_cast<std::uint32_t>(data.at(pos + 2)) << 8) |
+           static_cast<std::uint32_t>(data.at(pos + 3));
+}
+
+std::uint16_t readBe16(const std::vector<std::uint8_t>& data, std::size_t pos)
+{
+    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(data.at(pos)) << 8) |
+                                      static_cast<std::uint16_t>(data.at(pos + 1)));
+}
+
+unsigned readVlq(const std::vector<std::uint8_t>& data, std::size_t& pos)
+{
+    unsigned value = 0;
+    for (int i = 0; i < 4; ++i) {
+        const std::uint8_t byte = data.at(pos++);
+        value = (value << 7) | static_cast<unsigned>(byte & 0x7fu);
+        if ((byte & 0x80u) == 0)
+            return value;
+    }
+    throw std::runtime_error("Invalid VLQ");
+}
+
+ParsedMidi parseMidi(const std::vector<std::uint8_t>& bytes)
+{
+    REQUIRE(bytes.size() >= 14);
+    REQUIRE(std::string(bytes.begin(), bytes.begin() + 4) == "MThd");
+    REQUIRE(readBe32(bytes, 4) == 6);
+    REQUIRE(readBe16(bytes, 8) == 1);
+    ParsedMidi out;
+    out.trackCount = readBe16(bytes, 10);
+    out.ppqn = readBe16(bytes, 12);
+
+    std::size_t pos = 14;
+    for (int t = 0; t < out.trackCount; ++t) {
+        REQUIRE(pos + 8 <= bytes.size());
+        REQUIRE(std::string(bytes.begin() + static_cast<std::ptrdiff_t>(pos),
+                            bytes.begin() + static_cast<std::ptrdiff_t>(pos + 4)) == "MTrk");
+        const std::uint32_t len = readBe32(bytes, pos + 4);
+        pos += 8;
+        const std::size_t end = pos + len;
+        REQUIRE(end <= bytes.size());
+
+        unsigned tick = 0;
+        std::vector<ParsedMidiNote> active;
+        while (pos < end) {
+            tick += readVlq(bytes, pos);
+            const std::uint8_t status = bytes.at(pos++);
+            if (status == 0xff) {
+                const std::uint8_t metaType = bytes.at(pos++);
+                const unsigned metaLen = readVlq(bytes, pos);
+                if (metaType == 0x51 && metaLen == 3) {
+                    out.hasTempo = true;
+                    out.usPerQuarter = (static_cast<unsigned>(bytes.at(pos)) << 16) |
+                                       (static_cast<unsigned>(bytes.at(pos + 1)) << 8) |
+                                       static_cast<unsigned>(bytes.at(pos + 2));
+                } else if (metaType == 0x58 && metaLen == 4) {
+                    out.hasTimeSignature = true;
+                    out.tsNum = bytes.at(pos);
+                    out.tsDenomPow = bytes.at(pos + 1);
+                }
+                pos += metaLen;
+            } else {
+                const std::uint8_t type = status & 0xf0u;
+                const int channel = status & 0x0fu;
+                const std::uint8_t d1 = bytes.at(pos++);
+                const std::uint8_t d2 = (type == 0xc0 || type == 0xd0) ? 0 : bytes.at(pos++);
+                const double sec = (static_cast<double>(tick) * static_cast<double>(out.usPerQuarter)) /
+                                   (static_cast<double>(out.ppqn) * 1000000.0);
+                if (type == 0x90 && d2 > 0) {
+                    active.push_back(ParsedMidiNote{channel, d1, d2, sec, sec});
+                } else if (type == 0x80 || (type == 0x90 && d2 == 0)) {
+                    const auto it = std::find_if(active.begin(), active.end(), [&](const ParsedMidiNote& n) {
+                        return n.channel == channel && n.note == d1;
+                    });
+                    if (it != active.end()) {
+                        it->offsetSec = sec;
+                        out.notes.push_back(*it);
+                        active.erase(it);
+                    }
+                }
+            }
+        }
+        REQUIRE(pos == end);
+    }
+    REQUIRE(pos == bytes.size());
+    return out;
+}
+
+const cc::TabNote* noteById(const cc::TabDocument& tab, int id)
+{
+    for (const auto& n : tab.notes())
+        if (n.id == id)
+            return &n;
+    return nullptr;
+}
+} // namespace
+
+TEST_CASE("Techniques validate tokens, mark edited, preserve inference and undo cleanly")
+{
+    auto first = plucked(0.2, 1, 5);
+    first.alternatives.push_back({2, 10, 0.38});
+    cc::TabDocument tab(6, {first, plucked(0.8, 2, 7)});
+
+    CHECK_FALSE(tab.notes()[0].edited());
+    CHECK_FALSE(tab.notes()[0].inserted);
+    CHECK(tab.notes()[0].technique.empty());
+
+    const std::vector<std::string> tokens{"h", "p", "/", "\\", "b", "~", "PM", ""};
+    for (const auto& token : tokens) {
+        tab.setTechnique(1, token);
+        CHECK(tab.notes()[0].technique == token);
+        CHECK(tab.notes()[0].edited() == !token.empty());
+        CHECK(tab.notes()[0].original.stringNumber == 1);
+        CHECK(tab.notes()[0].original.fret == 5);
+        CHECK(tab.notes()[0].alternatives.size() == 1);
+    }
+
+    // Setting the same technique is a no-op and preserves redo.
+    tab.setTechnique(1, "b");
+    tab.undo();
+    CHECK(tab.canRedo());
+    tab.setTechnique(1, "");
+    CHECK(tab.canRedo());
+
+    // Invalid tokens and note IDs throw without disturbing redo or note state.
+    for (const std::string& bad : {"pm", "H", "x", "bend", " h", "PM "})
+        CHECK_THROWS_AS(tab.setTechnique(1, bad), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setTechnique(0, "h"), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setTechnique(99, "h"), std::invalid_argument);
+    CHECK(tab.canRedo());
+
+    CHECK_FALSE(tab.redo().timelineChanged);
+    CHECK(tab.notes()[0].technique == "b");
+    CHECK(tab.notes()[0].edited());
+
+    // Removing and undoing retains technique and rejects edits while removed.
+    tab.remove(1);
+    CHECK_THROWS_AS(tab.setTechnique(1, "~"), std::invalid_argument);
+    CHECK_FALSE(tab.undo().timelineChanged);
+    REQUIRE(tab.notes()[0].position);
+    CHECK(tab.notes()[0].technique == "b");
+
+    // Undoing technique restores unedited state.
+    CHECK_FALSE(tab.undo().timelineChanged);
+    CHECK(tab.notes()[0].technique.empty());
+    CHECK_FALSE(tab.notes()[0].edited());
+}
+
+TEST_CASE("Inserting notes works in empty takes, validates bounds, avoids overlaps and groups chords")
+{
+    // Empty take with timeline (zero transcribed notes): clicking empty space works.
+    cc::TabDocument emptyTimeline(6, {}, kRate, 4000);
+    CHECK(emptyTimeline.notes().empty());
+    CHECK(emptyTimeline.ascii().empty());
+
+    const int firstId = emptyTimeline.insert(1.0, 1.4, {3, 5});
+    CHECK(firstId == 1);
+    REQUIRE(emptyTimeline.notes().size() == 1);
+    CHECK(emptyTimeline.notes()[0].inserted);
+    CHECK(emptyTimeline.notes()[0].edited());
+    CHECK(emptyTimeline.notes()[0].chord == 1);
+    CHECK(emptyTimeline.notes()[0].original.stringNumber == 0);
+    CHECK(emptyTimeline.notes()[0].original.confidence == 0.0);
+    CHECK(emptyTimeline.notes()[0].alternatives.empty());
+    CHECK(emptyTimeline.notes()[0].velocity > 0.0);
+    CHECK(emptyTimeline.notes()[0].position == cc::TabPosition{3, 5});
+
+    // Different string within chord onset tolerance joins the same chord naturally.
+    const int chordMateId = emptyTimeline.insert(1.03, 1.5, {2, 5});
+    CHECK(chordMateId == 2);
+    REQUIRE(emptyTimeline.notes().size() == 2);
+    CHECK(noteById(emptyTimeline, firstId)->chord == noteById(emptyTimeline, chordMateId)->chord);
+
+    // Same string within chord onset tolerance is rejected cleanly.
+    CHECK_THROWS_AS(emptyTimeline.insert(1.04, 1.3, {3, 7}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.96, 1.3, {3, 7}), std::invalid_argument);
+
+    // Invalid timings and positions are rejected without changing state.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK_THROWS_AS(emptyTimeline.insert(nan, 1.0, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.5, inf, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(-0.1, 0.5, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.5, 0.5, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.6, 0.4, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(4.0, 4.2, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(3.8, 4.5, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.2, 0.4, {0, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.2, 0.4, {7, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.2, 0.4, {1, -1}), std::invalid_argument);
+    CHECK_THROWS_AS(emptyTimeline.insert(0.2, 0.4, {1, 25}), std::invalid_argument);
+    CHECK(emptyTimeline.notes().size() == 2);
+
+    // Inserting later on the same string trims the earlier ringing note to avoid overlap.
+    const int restrikeId = emptyTimeline.insert(1.2, 1.6, {3, 7});
+    CHECK(restrikeId == 3);
+    CHECK(noteById(emptyTimeline, firstId)->offsetSec == Approx(1.2));
+    CHECK(noteById(emptyTimeline, chordMateId)->offsetSec == Approx(1.5)); // other string untouched
+    CHECK(noteById(emptyTimeline, restrikeId)->chord > noteById(emptyTimeline, firstId)->chord);
+
+    // Inserting earlier on the same string clamps the new note's offset to avoid overlap.
+    const int leadInId = emptyTimeline.insert(0.7, 1.3, {3, 3});
+    CHECK(leadInId == 4);
+    CHECK(noteById(emptyTimeline, leadInId)->offsetSec == Approx(1.0));
+    CHECK(emptyTimeline.notes().front().id == leadInId);
+
+    // Undo restores clamped/trimmed notes, chord indices and nextNoteId cleanly.
+    CHECK_FALSE(emptyTimeline.undo().timelineChanged); // undo leadIn
+    CHECK(emptyTimeline.notes().size() == 3);
+    CHECK_FALSE(emptyTimeline.undo().timelineChanged); // undo restrike
+    CHECK(noteById(emptyTimeline, firstId)->offsetSec == Approx(1.4));
+    CHECK_FALSE(emptyTimeline.undo().timelineChanged); // undo chordMate
+    CHECK_FALSE(emptyTimeline.undo().timelineChanged); // undo first
+    CHECK(emptyTimeline.notes().empty());
+    CHECK_FALSE(emptyTimeline.canUndo());
+
+    // Redo reproduces identical IDs and timing.
+    while (emptyTimeline.canRedo())
+        CHECK_FALSE(emptyTimeline.redo().timelineChanged);
+    CHECK(ids(emptyTimeline) == std::vector<int>{leadInId, firstId, chordMateId, restrikeId});
+    CHECK(noteById(emptyTimeline, firstId)->offsetSec == Approx(1.2));
+    CHECK(noteById(emptyTimeline, leadInId)->offsetSec == Approx(1.0));
+
+    // Also works without a timeline and on a removed note's slot.
+    cc::TabDocument noTimeline(6, {});
+    const int n1 = noTimeline.insert(0.5, 0.9, {1, 12});
+    CHECK(n1 == 1);
+    noTimeline.remove(n1);
+    const int n2 = noTimeline.insert(0.5, 0.9, {1, 14});
+    CHECK(n2 == 2);
+    CHECK(noteById(noTimeline, n2)->position == cc::TabPosition{1, 14});
+    noTimeline.undo();
+    noTimeline.undo();
+    REQUIRE(noteById(noTimeline, n1)->position);
+    CHECK(noteById(noTimeline, n1)->position == cc::TabPosition{1, 12});
+    CHECK(noteById(noTimeline, n1)->chord == 1);
+}
+
+TEST_CASE("Inserted notes and techniques interoperate with timeline edits, clipboard and undo/redo")
+{
+    auto tab = timeline();
+    const auto originalAscii = tab.ascii();
+
+    const int insertedId = tab.insert(0.52, 0.85, {2, 3}); // joins note 1's chord at 0.5
+    CHECK(insertedId == 5);
+    CHECK(noteById(tab, insertedId)->chord == noteById(tab, 1)->chord);
+    tab.setTechnique(insertedId, "h");
+    tab.setTechnique(1, "PM");
+
+    // Copy range [0, 1) containing inferred note 1 ("PM") and inserted note 5 ("h"), then paste at 2.0.
+    tab.copy(0.0, 1.0);
+    auto pasteResult = tab.paste(2.0, 2500);
+    CHECK(pasteResult.timelineChanged);
+    CHECK(tab.durationSeconds() == 5.0);
+    REQUIRE(tab.notes().size() == 7);
+
+    // Pasted copies get fresh IDs while preserving technique, inserted flag, edited(), and original inference.
+    const auto* pastedInferred = noteById(tab, 6);
+    const auto* pastedInserted = noteById(tab, 7);
+    REQUIRE(pastedInferred != nullptr);
+    REQUIRE(pastedInserted != nullptr);
+    CHECK(pastedInferred->onsetSec == Approx(2.5));
+    CHECK(pastedInferred->technique == "PM");
+    CHECK_FALSE(pastedInferred->inserted);
+    CHECK(pastedInferred->edited());
+    CHECK(pastedInferred->original.stringNumber == 1);
+    CHECK(pastedInferred->original.fret == 0);
+    CHECK(pastedInserted->onsetSec == Approx(2.52));
+    CHECK(pastedInserted->technique == "h");
+    CHECK(pastedInserted->inserted);
+    CHECK(pastedInserted->edited());
+
+    // Edit and setTechnique on a pasted inserted note, then cut a range.
+    tab.edit(7, {2, 5});
+    tab.setTechnique(7, "~");
+    const auto finalAscii = tab.ascii(120, 4);
+
+    // Walk all the way back to the untouched take, then redo all the way forward.
+    CHECK_FALSE(tab.undo().timelineChanged); // setTechnique(7, "~")
+    CHECK_FALSE(tab.undo().timelineChanged); // edit(7, {2, 5})
+    CHECK(tab.undo().timelineChanged);       // paste
+    CHECK(tab.durationSeconds() == 4.0);
+    CHECK_FALSE(tab.undo().timelineChanged); // setTechnique(1, "PM")
+    CHECK_FALSE(tab.undo().timelineChanged); // setTechnique(5, "h")
+    CHECK_FALSE(tab.undo().timelineChanged); // insert(5)
+    CHECK(tab.ascii() == originalAscii);
+    CHECK(std::none_of(tab.notes().begin(), tab.notes().end(), [](const auto& n) { return n.edited(); }));
+    CHECK_FALSE(tab.canUndo());
+
+    while (tab.canRedo())
+        tab.redo();
+    CHECK(tab.ascii(120, 4) == finalAscii);
+    REQUIRE(noteById(tab, 7) != nullptr);
+    CHECK(noteById(tab, 7)->position == cc::TabPosition{2, 5});
+    CHECK(noteById(tab, 7)->technique == "~");
+    CHECK(noteById(tab, 7)->inserted);
+}
+
+TEST_CASE("ASCII renders all techniques and supports optional BPM and bar controls")
+{
+    std::vector<cc::TranscribedNote> notes{
+        plucked(0.2, 1, 5),
+        plucked(0.6, 1, 7),
+        plucked(1.0, 2, 12),
+        plucked(1.4, 3, 9),
+        plucked(2.2, 1, 14),
+        plucked(2.6, 2, 10),
+        plucked(3.0, 6, 0),
+    };
+    cc::TabDocument tab(6, std::move(notes));
+    tab.setTechnique(1, "h");
+    tab.setTechnique(2, "p");
+    tab.setTechnique(3, "/");
+    tab.setTechnique(4, "\\");
+    tab.setTechnique(5, "b");
+    tab.setTechnique(6, "~");
+    tab.setTechnique(7, "PM");
+
+    const auto plain = tab.ascii();
+    CHECK(plain.find("5h-") != std::string::npos);
+    CHECK(plain.find("7p-") != std::string::npos);
+    CHECK(plain.find("12/-") != std::string::npos);
+    CHECK(plain.find("9\\-") != std::string::npos);
+    CHECK(plain.find("14b-") != std::string::npos);
+    CHECK(plain.find("10~-") != std::string::npos);
+    CHECK(plain.find("0PM-") != std::string::npos);
+
+    // Every string row in a system has identical length.
+    const auto checkAlignedRows = [](const std::string& text, int expectedStrings) {
+        std::size_t lineStart = 0;
+        std::vector<std::size_t> rowLengths;
+        while (lineStart < text.size()) {
+            const std::size_t nl = text.find('\n', lineStart);
+            const std::string line = text.substr(lineStart, nl - lineStart);
+            lineStart = nl + 1;
+            if (line.size() >= 2 && line[1] == '|')
+                rowLengths.push_back(line.size());
+        }
+        REQUIRE(rowLengths.size() >= static_cast<std::size_t>(expectedStrings));
+        for (std::size_t i = 0; i < rowLengths.size(); i += static_cast<std::size_t>(expectedStrings))
+            for (int s = 1; s < expectedStrings; ++s)
+                CHECK(rowLengths[i + static_cast<std::size_t>(s)] == rowLengths[i]);
+    };
+    checkAlignedRows(plain, 6);
+
+    // Barred ASCII at 120 BPM 4/4 (bar = 2.0s -> 2 bars) vs 120 BPM 3/4 (bar = 1.5s -> 3 bars).
+    const auto barred44 = tab.ascii(120);
+    CHECK(barred44 == tab.ascii(120, 4));
+    CHECK(barred44.starts_with("120 BPM | 4/4\n\n"));
+    CHECK(barred44.find("14b-") != std::string::npos);
+    CHECK(barred44.find("0PM-") != std::string::npos);
+    checkAlignedRows(barred44, 6);
+
+    const auto barCountInFirstRow = [](const std::string& text) {
+        const std::size_t pos = text.find("1|");
+        REQUIRE(pos != std::string::npos);
+        const std::string row = text.substr(pos, text.find('\n', pos) - pos);
+        return std::count(row.begin(), row.end(), '|');
+    };
+    CHECK(barCountInFirstRow(barred44) == 3); // 2 bars
+
+    const auto barred34 = tab.ascii(120, 3);
+    CHECK(barred34.starts_with("120 BPM | 3/4\n\n"));
+    CHECK(barCountInFirstRow(barred34) == 4); // 3 bars
+    checkAlignedRows(barred34, 6);
+
+    const auto barred60 = tab.ascii(60, 4); // bar = 4.0s -> all notes in 1 bar
+    CHECK(barred60.starts_with("60 BPM | 4/4\n\n"));
+    CHECK(barCountInFirstRow(barred60) == 2); // 1 bar
+
+    // Empty intermediate bars are rendered explicitly so bar boundaries stay accurate.
+    cc::TabDocument sparse(6, {plucked(0.5, 1, 0), plucked(4.5, 1, 5)});
+    const auto sparseBarred = sparse.ascii(120, 4); // bar 0, empty bar 1, bar 2
+    CHECK(barCountInFirstRow(sparseBarred) == 4);
+    checkAlignedRows(sparseBarred, 6);
+
+    // 7-string insert + technique + barred ASCII.
+    cc::TabDocument seven(7, {});
+    const int lowB = seven.insert(0.25, 0.75, {7, 12});
+    seven.setTechnique(lowB, "PM");
+    const auto sevenAscii = seven.ascii(120, 4);
+    CHECK(sevenAscii.find("7|-12PM-|") != std::string::npos);
+    checkAlignedRows(sevenAscii, 7);
+
+    // Validation bounds (30..300 BPM, 2..12 beats per bar), including on empty takes.
+    cc::TabDocument empty(6, {});
+    CHECK(empty.ascii(30, 2).empty());
+    CHECK(empty.ascii(300, 12).empty());
+    CHECK_THROWS_AS(empty.ascii(29, 4), std::invalid_argument);
+    CHECK_THROWS_AS(empty.ascii(301, 4), std::invalid_argument);
+    CHECK_THROWS_AS(empty.ascii(120, 1), std::invalid_argument);
+    CHECK_THROWS_AS(empty.ascii(120, 13), std::invalid_argument);
+}
+
+TEST_CASE("MIDI export writes tempo and time signature metadata while preserving absolute timing")
+{
+    const auto guitar = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    cc::TabDocument tab(6, {plucked(0.25, 1, 0), plucked(1.5, 2, 5)}, kRate, 4000);
+    tab.insert(0.75, 1.25, {3, 7});
+
+    // Existing 1-arg overload remains compatible.
+    const auto legacy = parseMidi(tab.midi(guitar));
+    CHECK(legacy.trackCount == 7);
+    CHECK(legacy.ppqn == 960);
+    CHECK(legacy.hasTempo);
+    CHECK(legacy.usPerQuarter == 500000u);
+    CHECK(legacy.notes.size() == 3);
+
+    // Tempo + time signature metadata and absolute timing invariance across BPMs and meters.
+    for (const auto& [bpm, beats] : std::vector<std::pair<int, int>>{
+             {30, 2}, {73, 3}, {120, 4}, {175, 7}, {300, 12}}) {
+        const auto parsed = parseMidi(tab.midi(guitar, bpm, beats));
+        CHECK(parsed.trackCount == 7);
+        CHECK(parsed.ppqn == 960);
+        CHECK(parsed.hasTempo);
+        CHECK(parsed.usPerQuarter == static_cast<unsigned>(std::llround(60000000.0 / bpm)));
+        CHECK(parsed.hasTimeSignature);
+        CHECK(parsed.tsNum == beats);
+        CHECK(parsed.tsDenomPow == 2); // quarter-note beat denominator (2^2 = 4)
+
+        REQUIRE(parsed.notes.size() == 3);
+        CHECK(parsed.notes[0].channel == 0);
+        CHECK(parsed.notes[0].note == 64);
+        CHECK(parsed.notes[0].onsetSec == Approx(0.25).margin(0.001));
+        CHECK(parsed.notes[0].offsetSec == Approx(0.45).margin(0.001));
+
+        CHECK(parsed.notes[1].channel == 1);
+        CHECK(parsed.notes[1].note == 64);
+        CHECK(parsed.notes[1].onsetSec == Approx(1.5).margin(0.001));
+        CHECK(parsed.notes[1].offsetSec == Approx(1.7).margin(0.001));
+
+        CHECK(parsed.notes[2].channel == 2);
+        CHECK(parsed.notes[2].note == 62); // G3 (55) + 7
+        CHECK(parsed.notes[2].velocity >= 80); // inserted note is audible
+        CHECK(parsed.notes[2].onsetSec == Approx(0.75).margin(0.001));
+        CHECK(parsed.notes[2].offsetSec == Approx(1.25).margin(0.001));
+    }
+
+    // Default beatsPerBar = 4 works with 2-arg call.
+    CHECK(tab.midi(guitar, 96) == tab.midi(guitar, 96, 4));
+
+    // 7-string MIDI with custom BPM/meter and inserted notes.
+    const auto sevenStr = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("b-standard-7"));
+    cc::TabDocument sevenTab(7, {}, kRate, 4000);
+    sevenTab.insert(0.5, 1.0, {7, 0});
+    const auto sevenMidi = parseMidi(sevenTab.midi(sevenStr, 90, 6));
+    CHECK(sevenMidi.trackCount == 8);
+    CHECK(sevenMidi.hasTempo);
+    CHECK(sevenMidi.hasTimeSignature);
+    CHECK(sevenMidi.tsNum == 6);
+    CHECK(sevenMidi.tsDenomPow == 2);
+    REQUIRE(sevenMidi.notes.size() == 1);
+    CHECK(sevenMidi.notes[0].channel == 6);
+    CHECK(sevenMidi.notes[0].note == 35); // B1 open 7th string
+    CHECK(sevenMidi.notes[0].onsetSec == Approx(0.5).margin(0.001));
+    CHECK(sevenMidi.notes[0].offsetSec == Approx(1.0).margin(0.001));
+
+    // Validation bounds (30..300 BPM, 2..12 beats per bar) and tuning checks.
+    CHECK_THROWS_AS(tab.midi(guitar, 29, 4), std::invalid_argument);
+    CHECK_THROWS_AS(tab.midi(guitar, 301, 4), std::invalid_argument);
+    CHECK_THROWS_AS(tab.midi(guitar, 120, 1), std::invalid_argument);
+    CHECK_THROWS_AS(tab.midi(guitar, 120, 13), std::invalid_argument);
+    CHECK_THROWS_AS(tab.midi(sevenStr, 120, 4), std::invalid_argument);
 }

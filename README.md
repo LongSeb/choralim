@@ -25,7 +25,11 @@ For your own music, build the standalone app or [transcribe a WAV](#transcribe-a
 | Hear an amp while recording | In **Signal**, load a VST3 effect and enable **Monitor**. The recording and transcription stay dry. |
 | Inspect a fast run | Roll the wheel over the waveform or tab to zoom. Shift + wheel pans. Press **F** to fit the take. |
 | Hear a correction | Select a note or range and press **Shift + Space** to play from it. Press **Z** to zoom to a selected range. |
-| Change strings at the same pitch | Select the note and press **Alt + ↑** or **Alt + ↓**. Type a fret number to change the pitch. |
+| Set the beat | Type a BPM or tap **Tap** in time. Choose 3/4 or 4/4. Press **M** for a metronome during recording and playback. Use headphones with a mic. |
+| Find a passage | Click the overview to seek. When zoomed in, drag the highlighted window to pan through the take. |
+| Add a missing note | Click a blank spot on a string, then type the fret. **Grid** snaps new notes only. Choose **Free** to place them by ear. |
+| Change the fingering | Drag the solid dot anywhere on the fretboard. Rings and **Move to** update as you drag. Click a ring or press **Alt + ↑** or **Alt + ↓** to keep the pitch. |
+| Mark a technique | Choose a hammer-on, pull-off, slide, bend, vibrato or palm mute. Select it again to clear it. PDF and ASCII include the markings. |
 | Rearrange a phrase | Pause and drag over the waveform to select a range. Cut, move or paste it with its notes. Press **S** to split at the playhead. |
 | Print a part | In **Save PDF**, enter the tempo and meter. Choose tab alone or add a staff. PDF rhythm rounds to sixteenths in 3/4 or 4/4. MIDI preserves the take's timing. |
 

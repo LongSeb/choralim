@@ -27,22 +27,38 @@ void delta(Bytes& track, unsigned ticks)
     track.push_back(static_cast<std::uint8_t>(ticks & 0x7fu));
 }
 
-unsigned ticks(double seconds)
-{
-    // 960 ticks per quarter at 500,000 microseconds per quarter.
-    if (seconds * 1920.0 > 0x0ffffffe)
-        throw std::length_error("Take exceeds the MIDI time range.");
-    return static_cast<unsigned>(std::round(seconds * 1920.0));
-}
 }
 
 std::vector<std::uint8_t> TabDocument::midi(const GuitarProfile& tuning) const
 {
+    return writeMidi(tuning, 120, std::nullopt);
+}
+
+std::vector<std::uint8_t> TabDocument::midi(const GuitarProfile& tuning, int bpm, int beatsPerBar) const
+{
+    validateTempoAndMeter(bpm, beatsPerBar);
+    return writeMidi(tuning, bpm, beatsPerBar);
+}
+
+std::vector<std::uint8_t> TabDocument::writeMidi(const GuitarProfile& tuning, int bpm, std::optional<int> meter) const
+{
+    // Use the same rounded tempo in the file and in the tick conversion.
+    const auto micros = static_cast<unsigned>(std::lround(60000000.0 / bpm));
+    const double ticksPerSecond = 960.0 * 1000000.0 / micros;
+    const auto ticks = [ticksPerSecond](double seconds) {
+        if (!std::isfinite(seconds) || seconds < 0 || seconds * ticksPerSecond > 0x0ffffffe)
+            throw std::length_error("Take exceeds the MIDI time range.");
+        return static_cast<unsigned>(std::round(seconds * ticksPerSecond));
+    };
+
     if (tuning.instrument.stringCount != stringCount_ || !validateGuitarProfile(tuning))
         throw std::invalid_argument("MIDI needs the tuning used for this take.");
     Bytes file{'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0,
                static_cast<std::uint8_t>(stringCount_ + 1), 0x03, 0xc0};
-    Bytes tempo{0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20};
+    Bytes tempo{0, 0xff, 0x51, 3, static_cast<std::uint8_t>(micros >> 16),
+                static_cast<std::uint8_t>(micros >> 8), static_cast<std::uint8_t>(micros)};
+    if (meter)
+        tempo.insert(tempo.end(), {0, 0xff, 0x58, 4, static_cast<std::uint8_t>(*meter), 2, 24, 8});
     appendTrack(file, tempo);
 
     for (int s = 1; s <= stringCount_; ++s) {

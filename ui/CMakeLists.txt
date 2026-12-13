@@ -8,6 +8,11 @@ juce_add_binary_data(ChoralimWebUI
         styles/tokens.css
         styles/studio.css
         styles/monitor.css
+        styles/score.css
+        styles/fretboard.css
+        styles/tabmap.css
+        src/fretboard.js
+        src/tabmap.js
         src/bridge.js
         src/monitor.js
 )

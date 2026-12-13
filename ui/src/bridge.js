@@ -3305,10 +3305,42 @@
     const ready = () => take.phase === "ready";
     const uncertain = note => !note.edited && note.confidence < 0.85;
     const pitch = note => strings[note.stringNumber - 1].midiNote + note.fret;
+    const tempo = () => take.bpm ?? 120;
+    const meter = () => take.beatsPerBar ?? 4;
+    const beat = () => 60 / tempo();
+    const grid = () => Number(byId("tabGrid").value);
+    const stepSeconds = () => beat() * 4 / (grid() || 16);
+    const techniqueButtons = [...byId("techniques").querySelectorAll("button")];
+    const techniqueName = n => techniqueButtons.find(b => b.dataset.technique === n.technique)?.getAttribute("aria-label");
     const position = note => "String " + note.stringNumber + ", fret " + note.fret;
     const percent = seconds => clamp(seconds / (take.durationSec || 1), 0, 1) * 100 + "%";
     const label = note => (uncertain(note) ? "Uncertain voicing. " : "") +
-      midiToNoteName(pitch(note)) + ", " + position(note) + " at " + takeTime(note.onsetSec);
+      midiToNoteName(pitch(note)) + ", " + position(note) + " at " + takeTime(note.onsetSec) +
+      (note.technique ? ", " + techniqueName(note) : "");
+    const neck = window.ChoralimFretboard(byId("tabFretboard"), { preview: previewPosition, commit: edit });
+    const map = window.ChoralimTabMap(byId("tabMap"), {
+      seek: seekTo,
+      pan: seconds => {
+        if (take.playing) setFollow(false);
+        panTo(seconds / take.durationSec * timelineWidth);
+      }
+    });
+
+    function trackMap() {
+      if (!ready() || !timelineWidth || byId("tabMap").hidden) return;
+      map.track({ positionSec: cursor(), selectedId: selected?.id,
+        startSec: take.durationSec * scrollPosition / timelineWidth,
+        endSec: take.durationSec * (scrollPosition + viewWidth) / timelineWidth });
+    }
+
+    function drawMap() {
+      if (!ready()) return;
+      const preset = TUNING_PRESETS.find(p => p.strings === strings.length &&
+        p.midis.every((m, i) => m === strings[i].midiNote));
+      map.update({ notes, strings, durationSec: take.durationSec, bpm: tempo(),
+        beatsPerBar: meter(), grid: grid(), tuning: preset?.name || "Custom tuning" });
+      trackMap();
+    }
 
     byId("takeInput").hidden = byId("takeSource").hidden = false;
     byId("recordUnavailable").hidden = true;
@@ -3336,7 +3368,18 @@
             selection = null;
             moving = false;
           }
+          if (completed === "insert" && !result.error && result.insertedId) {
+            // Select by ID even if the event stream published the insertion first.
+            selected = { id: result.insertedId };
+            scoreKey = "";
+          }
           update(result, true);
+          if (completed === "edit" && result.error) inspectNote();
+          if (completed === "insert" && !result.error && selected) {
+            reveal(selected.onsetSec);
+            noteButtons[notes.indexOf(selected)]?.focus({ preventScroll: true });
+            announce(label(selected) + ". Type a fret number to change it.");
+          }
           requests.shift();
           // Don't play from a stale position if the seek failed, the take
           // changed, or the player issued another transport command.
@@ -3366,11 +3409,17 @@
           scrollPosition = 0;
           setFollow(true);
           byId("pdfForm").reset();
+          byId("pdfBpm").value = tempo();
+          byId("pdfBeats").value = meter();
           if (pdfDialog.open) pdfDialog.close();
           if (shortcutDialog.open) shortcutDialog.close();
         }
       }
-      if (changed) {
+      if (changed || (fromCommand && delta.insertedId)) {
+        if (previous.bpm !== take.bpm || previous.beatsPerBar !== take.beatsPerBar) {
+          byId("pdfBpm").value = tempo();
+          byId("pdfBeats").value = meter();
+        }
         exportMessage = "";
         buildScore();
       }
@@ -3393,6 +3442,7 @@
       byId("takeHead").style.left = recording ? seconds / maxSeconds * 100 + "%" : percent(seconds);
       if (!ready()) return;
       byId("scoreHead").style.left = percent(seconds);
+      trackMap();
       lightAttacks(seconds);
       if (!drag && (scrubbing || (take.playing && follow))) reveal(seconds);
     }
@@ -3426,6 +3476,7 @@
     function panTo(x) {
       scrollPosition = clamp(x, 0, Math.max(0, timelineWidth - viewWidth));
       scroll.scrollLeft = scrollPosition;
+      trackMap();
     }
 
     function inView(seconds) {
@@ -3452,6 +3503,26 @@
 
     function drawRuler(duration, width) {
       const pixelsPerSecond = width / duration;
+      const barWidth = beat() * meter() * pixelsPerSecond;
+      const unit = grid() ? stepSeconds() * pixelsPerSecond : 0;
+      track.style.setProperty("--bar-width", barWidth + "px");
+      track.style.setProperty("--beat-width", beat() * pixelsPerSecond + "px");
+      track.style.setProperty("--grid-width", (unit >= 10 ? unit : barWidth) + "px");
+      track.classList.toggle("show-beats", beat() * pixelsPerSecond >= 12);
+      if (ready() && state.activeWorkspace === "tablature") {
+        const stride = Math.max(1, Math.ceil(48 / barWidth));
+        rulerStep = -stride;
+        ruler.replaceChildren();
+        for (let i = 0; i * barWidth < width; i += stride) {
+          const mark = document.createElement("span");
+          mark.style.left = (i * barWidth / width) * 100 + "%";
+          mark.textContent = i + 1;
+          mark.title = "Bar " + (i + 1) + " · " + takeTime(i * beat() * meter());
+          ruler.append(mark);
+        }
+        track.style.setProperty("--tick", barWidth + "px");
+        return;
+      }
       const step = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120]
         .find(s => s * pixelsPerSecond >= 80) || 120;
       if (rulerStep !== step) {
@@ -3495,7 +3566,7 @@
       const next = Math.round(width * zoom);
       const nextPivot = viewWidth && !openingScore ? pivot * width / viewWidth : width * 0.18;
       viewWidth = width;
-      if (timelineWidth !== next || !rulerStep) {
+      if (timelineWidth !== next || !rulerStep || (rulerStep < 0) !== (state.activeWorkspace === "tablature")) {
         timelineWidth = next;
         track.style.width = next + "px";
         const pixelsPerSecond = next / take.durationSec;
@@ -3561,7 +3632,7 @@
       hint.textContent = moving ? "Click to place, or use arrows and Enter · " + takeTime(destination) :
         bounds ? takeTime(bounds.startSec) + " – " + takeTime(bounds.endSec) + "  ·  " +
           takeTime(bounds.endSec - bounds.startSec) :
-          inTab ? "Select a fret to edit · [ ] to review" :
+          inTab ? "Click a string to add a note · Type a fret to edit" :
           supportsClips() ? "Double-click a clip to select it" : "Click to seek";
     }
 
@@ -3638,6 +3709,12 @@
       const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
       if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
       refreshStrings(empty, editing, pitches);
+      byId("tabMap").hidden = byId("gridTools").hidden = !editing;
+      byId("rulerUnit").textContent = editing ? "BAR" : "TIME";
+      byId("takeClick").setAttribute("aria-pressed", String(!!take.metronome));
+      if (document.activeElement !== byId("takeBpm")) byId("takeBpm").value = tempo();
+      byId("takeMeter").value = meter();
+      if (!editing) neck.cancel();
       dom.tabTuningChip.textContent = tuning;
       byId("takeSource").textContent = [empty || recording ? (hasInput() ? state.channelLabel || "Input" : "No input") :
         "Take tuning", tuning].join(" · ");
@@ -3698,10 +3775,11 @@
 
     function buildScore() {
       // Play, pause and seek also advance the native revision.
-      const key = JSON.stringify([take.phase, take.strings, take.notes, take.waveform,
+      const key = JSON.stringify([take.phase, tempo(), meter(), take.strings, take.notes, take.waveform,
         take.splits, ready() && take.durationSec]);
       if (key === scoreKey) return;
       scoreKey = key;
+      neck.cancel();
       cancelDigits();
       const focusNote = staff.contains(document.activeElement) || alternatives.contains(document.activeElement);
       const index = notes.indexOf(selected);
@@ -3720,6 +3798,7 @@
       byId("scoreLabels").replaceChildren();
       byId("clipMarkers").replaceChildren();
       if (!ready()) {
+        neck.update(null, [], voicings);
         ruler.replaceChildren();
         rulerStep = timelineWidth = viewWidth = 0;
         track.style.removeProperty("width");
@@ -3734,6 +3813,7 @@
         byId("clipMarkers").append(marker);
       }
       rulerStep = 0;
+      drawMap();
       for (const string of strings) {
         const row = document.createElement("div");
         row.textContent = midiToNoteName(string.midiNote);
@@ -3745,6 +3825,8 @@
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = note.fret;
+        if (note.technique) button.dataset.technique = note.technique;
+        button.title = label(note);
         const previous = last.get(note.stringNumber);
         const gap = previous ? note.onsetSec - previous.onsetSec : Infinity;
         if (previous) previous.button.dataset.gap = Math.min(gap, previous.button.dataset.gap);
@@ -3771,14 +3853,19 @@
       if (focusNote) (staff.querySelector('[aria-pressed="true"]') || byId("tabUndo")).focus({ preventScroll: true });
     }
 
-    function voicings() {
-      // The native solver ranks alternatives for the original pitch. After
-      // typing a different fret, recalculate from the recorded open strings.
-      const midi = pitch(selected);
+    function occupiedStrings() {
+      return new Set(notes.filter(n => n !== selected && (
+        n.chord != null && selected.chord != null ? n.chord === selected.chord :
+          Math.abs(n.onsetSec - selected.onsetSec) <= 0.05)).map(n => n.stringNumber));
+    }
+
+    function voicings(candidate = selected) {
+      const midi = pitch(candidate);
       const options = [];
-      const occupied = new Set(notes.filter(n => Math.abs(n.onsetSec - selected.onsetSec) <= 0.05)
-        .map(n => n.stringNumber));
-      for (const { stringNumber } of [...selected.alternatives, ...strings]) {
+      const occupied = occupiedStrings();
+      occupied.add(candidate.stringNumber);
+      const ranked = (selected.alternatives || []).filter(p => pitch(p) === midi);
+      for (const { stringNumber } of [...ranked, ...strings]) {
         if (occupied.has(stringNumber)) continue;
         const fret = midi - strings[stringNumber - 1].midiNote;
         if (fret < 0 || fret > 24) continue;
@@ -3790,18 +3877,34 @@
 
     function inspectNote() {
       byId("tabInspector").hidden = !selected;
-      if (!selected) return;
+      trackMap();
+      if (!selected) {
+        neck.update(null, [], voicings);
+        return;
+      }
       const index = notes.indexOf(selected);
       byId("noteIndex").textContent = (index + 1) + " / " + notes.length;
       byId("prevNote").disabled = index <= 0;
       byId("nextNote").disabled = index === notes.length - 1;
-      byId("tabPitch").textContent = midiToNoteName(pitch(selected));
       byId("tabTime").textContent = takeTime(selected.onsetSec) + " – " + takeTime(selected.offsetSec);
-      byId("tabString").textContent = "String " + selected.stringNumber + " · Fret";
-      fretField.value = selected.fret;
+      for (const b of techniqueButtons) b.setAttribute("aria-pressed", String(b.dataset.technique === selected.technique));
+      neck.update(selected, strings, voicings, occupiedStrings());
+      previewPosition(null);
+    }
+
+    function previewPosition(pos, keepField = false) {
+      if (!selected) return;
+      const note = pos || selected;
+      const button = noteButtons[notes.indexOf(selected)];
+      if (!button) return;
+      button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
+      button.textContent = note.fret;
+      byId("tabPitch").textContent = midiToNoteName(pitch(note));
+      byId("tabString").textContent = "String " + note.stringNumber + " · Fret";
+      if (!keepField) fretField.value = note.fret;
       alternatives.replaceChildren();
-      const options = voicings();
-      byId("tabMove").textContent = options.length ? "Move to" : "No other string available for this pitch.";
+      const options = voicings(note);
+      byId("tabMove").textContent = options.length ? "Move to" : "Only position";
       for (const option of options) {
         const button = document.createElement("button");
         button.className = "btn-hairline mono";
@@ -3845,6 +3948,12 @@
       announce("No underlined notes.");
     }
 
+    function previewFret(fret) {
+      const note = { ...selected, fret };
+      neck.update(note, strings, voicings, occupiedStrings());
+      previewPosition(note, true);
+    }
+
     function cancelDigits() {
       clearTimeout(digitTimer);
       digitTimer = 0;
@@ -3853,7 +3962,9 @@
 
     function edit({ stringNumber, fret }) {
       cancelDigits();
+      if (!selected) return;
       if (!Number.isInteger(fret) || fret < 0 || fret > 24) {
+        inspectNote();
         announce("Enter a fret from 0 to 24.");
         return;
       }
@@ -3922,6 +4033,7 @@
       if (!scroll.clientWidth || Math.abs(scrollPosition - scroll.scrollLeft) < 1) return;
       // Native scrollbar drag, including accessibility scrolling.
       scrollPosition = scroll.scrollLeft;
+      trackMap();
       if (take.playing) setFollow(false);
     });
     scroll.addEventListener("wheel", event => {
@@ -3937,7 +4049,32 @@
       }
     }, { passive: false });
 
+    const ghost = byId("insertPreview");
+    function staffString(event) {
+      if (state.activeWorkspace !== "tablature" || !staff.contains(event.target) ||
+          event.target.closest("button") || !strings.length || event.altKey || event.shiftKey || moving) return 0;
+      const rect = staff.getBoundingClientRect();
+      if (!rect.height) return [...staff.children].indexOf(event.target) + 1;
+      return clamp(1 + Math.floor((event.clientY - rect.top) / rect.height * strings.length), 1, strings.length);
+    }
+
+    function snap(time) {
+      const step = stepSeconds();
+      const end = Math.max(0, take.durationSec - 0.001);
+      if (!grid()) return clamp(time, 0, end);
+      return clamp(Math.round(time / step), 0, Math.floor(end / step)) * step;
+    }
+
+    function insertAt(time, stringNumber) {
+      const onsetSec = snap(time);
+      const existing = notes.find(n => n.stringNumber === stringNumber && Math.abs(n.onsetSec - onsetSec) <= 0.05);
+      if (existing) return selectNote(existing);
+      command("insert", { onsetSec, offsetSec: Math.min(take.durationSec, onsetSec + stepSeconds()), stringNumber, fret: 0 });
+    }
+
+    track.addEventListener("pointerleave", () => { ghost.hidden = true; });
     track.addEventListener("pointerdown", event => {
+      ghost.hidden = true;
       const pan = event.button === 1 || (event.button === 0 && event.altKey);
       if (!ready() || !timelineWidth || drag || (!pan && (event.button !== 0 || event.target.closest("button")))) return;
       event.preventDefault();
@@ -3948,7 +4085,7 @@
       const scrub = !pan && !moving && !event.shiftKey && ruler.contains(event.target);
       const anchor = edge ? rangeBounds()[edge === "start" ? "endSec" : "startSec"] :
         event.shiftKey ? selection?.anchor ?? cursor() : at;
-      drag = { id: event.pointerId, x: event.clientX, pan, scrub, anchor, before: selection,
+      drag = { id: event.pointerId, x: event.clientX, pan, scrub, anchor, before: selection, stringNumber: staffString(event),
         selecting: !moving && supportsClips() && (edge || event.shiftKey) };
       if (pan) track.classList.add("panning");
       if (scrub) {
@@ -3959,6 +4096,12 @@
     });
 
     track.addEventListener("pointermove", event => {
+      const row = !drag && ready() && staffString(event);
+      ghost.hidden = !row;
+      if (row) {
+        ghost.style.left = percent(snap(secondsAt(event.clientX)));
+        ghost.style.top = staff.offsetTop + (row - 0.5) / strings.length * staff.offsetHeight + "px";
+      }
       if (moving && !drag?.pan) {
         destination = secondsAt(event.clientX);
         renderRange();
@@ -3981,7 +4124,7 @@
 
     track.addEventListener("pointerup", event => {
       if (!drag || drag.id !== event.pointerId) return;
-      const { pan, scrub, selecting, anchor, x } = drag;
+      const { pan, scrub, selecting, anchor, x, stringNumber } = drag;
       drag = null;
       track.classList.remove("panning");
       if (pan) return;
@@ -3997,7 +4140,8 @@
         announce(byId("rangeHint").textContent);
       } else {
         setRange(0, 0);
-        seekTo(at);
+        if (stringNumber) insertAt(at, stringNumber);
+        else seekTo(at);
       }
     });
     track.addEventListener("lostpointercapture", () => {
@@ -4012,7 +4156,7 @@
       renderRange();
     });
     track.addEventListener("dblclick", event => {
-      if (!ready() || !supportsClips() || !timelineWidth || event.target.closest("button") || ruler.contains(event.target)) return;
+      if (!ready() || !supportsClips() || !timelineWidth || event.target.closest("button") || ruler.contains(event.target) || staff.contains(event.target)) return;
       const at = secondsAt(event.clientX);
       const boundaries = [0, ...take.splits, take.durationSec];
       const end = boundaries.findIndex(s => s > at);
@@ -4060,7 +4204,8 @@
       const step = direction * (event.altKey ? 0.01 : 0.1);
       const letter = key.toLowerCase();
       let run;
-      if (plain && letter === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {
+      if (plain && letter === "m") run = () => byId("takeClick").click();
+      else if (plain && letter === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {
         run = () => byId("takeRecord").click();
       } else if (!ready()) return;
       else if (key === "?" && !modifier && !event.altKey) run = () => shortcutDialog.showModal();
@@ -4102,7 +4247,11 @@
         run = () => seekTo(cursor() + step);
       } else if (!tab) return;
       else if (selection && !direction && !["[", "]"].includes(key)) return;
+      else if (plain && letter === "i") run = () => insertAt(cursor(), selected?.stringNumber || 1);
       else if (!selected) return;
+      else if (plain && ["h", "p", "b", "/", "\\", "v"].includes(letter)) {
+        run = () => techniqueButtons.find(b => b.dataset.technique === (letter === "v" ? "~" : letter)).click();
+      }
       else if (plain && (key === "[" || key === "]")) run = () => review(key === "]" ? 1 : -1);
       else if (plain && (key === "ArrowLeft" || key === "ArrowRight")) {
         run = () => selectNote(notes[notes.indexOf(selected) + (key === "ArrowLeft" ? -1 : 1)]);
@@ -4125,6 +4274,55 @@
       event.preventDefault();
       if (!event.repeat || key === "ArrowLeft" || key === "ArrowRight") run();
     }
+
+    for (const b of techniqueButtons) {
+      b.addEventListener("click", () => {
+        if (!selected) return;
+        const technique = b.dataset.technique === selected.technique ? "" : b.dataset.technique;
+        command("technique", { id: selected.id, technique });
+      });
+    }
+
+    function rhythm(change) {
+      // A blur on the tempo field may have queued a change immediately before a click.
+      const pending = requests.findLast(request => request.action === "rhythm")?.fields;
+      command("rhythm", { bpm: tempo(), beatsPerBar: meter(), enabled: !!take.metronome, ...pending, ...change });
+    }
+    const bpmField = byId("takeBpm");
+    bpmField.addEventListener("keydown", e => {
+      if (e.key === "Escape") bpmField.value = tempo();
+      if (e.key === "Enter" || e.key === "Escape") bpmField.blur();
+    });
+    bpmField.addEventListener("change", () => {
+      const bpm = bpmField.value ? clamp(Math.round(Number(bpmField.value)), 30, 300) : tempo();
+      bpmField.value = bpm;
+      if (bpm !== tempo()) rhythm({ bpm });
+    });
+    byId("takeMeter").addEventListener("change", e => rhythm({ beatsPerBar: Number(e.target.value) }));
+    byId("takeClick").addEventListener("click", () => {
+      const enabled = !(requests.findLast(request => request.action === "rhythm")?.fields.enabled ?? take.metronome);
+      rhythm({ enabled });
+      announce(enabled ? "Metronome on during recording and playback." : "Metronome off.");
+    });
+    let taps = [];
+    byId("takeTap").addEventListener("click", () => {
+      const now = performance.now();
+      if (now - taps.at(-1) > 2050) taps = [];
+      if (now - taps.at(-1) < 180) return;
+      taps = [...taps.slice(-4), now];
+      if (taps.length === 1) return announce("Tap again to set the tempo.");
+      const intervals = taps.slice(1).map((t, i) => t - taps[i]).sort((a, b) => a - b);
+      const ms = (intervals[Math.floor(intervals.length / 2)] + intervals[Math.floor((intervals.length - 1) / 2)]) / 2;
+      const bpm = clamp(Math.round(60000 / ms), 30, 300);
+      rhythm({ bpm });
+      announce(bpm + " beats per minute.");
+    });
+    byId("tabGrid").addEventListener("change", () => {
+      if (!ready()) return;
+      ghost.hidden = true;
+      drawRuler(take.durationSec, timelineWidth);
+      drawMap();
+    });
 
     byId("takeInput").addEventListener("click", () => dom.checkInputBtn.click());
     byId("takeSetup").addEventListener("click", () => setWorkspace("calibrate"));
@@ -4195,11 +4393,19 @@
       cancelDigits();
       fretField.select();
     });
+    fretField.addEventListener("input", () => {
+      if (!selected) return;
+      const valid = /^\d{1,2}$/.test(fretField.value) && Number(fretField.value) <= 24;
+      previewFret(valid ? Number(fretField.value) : selected.fret);
+    });
     fretField.addEventListener("change", () => {
       if (selected) edit({ stringNumber: selected.stringNumber, fret: /^\d{1,2}$/.test(fretField.value) ? Number(fretField.value) : NaN });
     });
     fretField.addEventListener("keydown", event => {
-      if (event.key === "Escape") cancelDigits();
+      if (event.key === "Escape") {
+        cancelDigits();
+        inspectNote();
+      }
       if (event.key === "Enter" || event.key === "Escape") staff.querySelector('[aria-pressed="true"]')?.focus();
     });
     window.addEventListener("keydown", shortcuts);
@@ -4208,6 +4414,8 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) command("get");
     });
+    byId("pdfBpm").value = tempo();
+    byId("pdfBeats").value = meter();
     buildScore();
     return { update, refresh, active };
   }

@@ -25,13 +25,18 @@ constexpr int right = 559;
 constexpr int staffSpace = 6;
 constexpr int stringSpace = 8;
 
+constexpr std::size_t pitchClass(int midi) noexcept
+{
+    return static_cast<std::size_t>(midi % 12);
+}
+
 string literal(const string& text)
 {
     string out;
-    for (const unsigned char c : text) {
+    for (const char c : text) {
         if (c == '(' || c == ')' || c == '\\')
             out += '\\';
-        out += c >= 32 && c < 127 ? static_cast<char>(c) : '?';
+        out += c >= 32 && c < 127 ? c : '?';
     }
     return "(" + out + ")";
 }
@@ -142,8 +147,72 @@ struct Page {
     }
 };
 
+enum class Technique {
+    None,
+    HammerOn,
+    PullOff,
+    SlideUp,
+    SlideDown,
+    Bend,
+    Vibrato,
+    PalmMute,
+};
+
+Technique parseTechnique(std::string_view token)
+{
+    if (token == "h")
+        return Technique::HammerOn;
+    if (token == "p")
+        return Technique::PullOff;
+    if (token == "/")
+        return Technique::SlideUp;
+    if (token == "\\")
+        return Technique::SlideDown;
+    if (token == "b")
+        return Technique::Bend;
+    if (token == "~")
+        return Technique::Vibrato;
+    if (token == "PM")
+        return Technique::PalmMute;
+    return Technique::None;
+}
+
+const char* inlineTechniqueText(Technique tech)
+{
+    switch (tech) {
+    case Technique::HammerOn:  return "h";
+    case Technique::PullOff:   return "p";
+    case Technique::SlideUp:   return "/";
+    case Technique::SlideDown: return "\\";
+    case Technique::Bend:      return "b";
+    case Technique::Vibrato:   return "~";
+    case Technique::None:
+    case Technique::PalmMute:  return "";
+    }
+    return "";
+}
+
+double inlineTechniqueWidth(Technique tech)
+{
+    switch (tech) {
+    case Technique::SlideUp:
+    case Technique::SlideDown:
+        return 1.8;
+    case Technique::HammerOn:
+    case Technique::PullOff:
+    case Technique::Bend:
+    case Technique::Vibrato:
+        return 3.5;
+    case Technique::None:
+    case Technique::PalmMute:
+        return 0.0;
+    }
+    return 0.0;
+}
+
 struct Voice {
     int stringNumber, fret, midi;
+    Technique technique = Technique::None;
 };
 struct Event {
     int start, length;
@@ -151,7 +220,57 @@ struct Event {
     bool continued = false;
     bool tied = false;
 };
+
+double voiceLeftMargin(const Voice& v, bool continued)
+{
+    return (v.fret >= 10 ? 5.4 : 3.2) + (continued ? 2.4 : 0.0);
+}
+
+double voiceInlineOffset(const Voice& v)
+{
+    return v.fret >= 10 ? 5.0 : 2.8;
+}
+
+double voiceRightMargin(const Voice& v, bool continued)
+{
+    const double base = voiceLeftMargin(v, continued);
+    if (continued)
+        return base;
+    const double techW = inlineTechniqueWidth(v.technique);
+    if (techW <= 0.0)
+        return base;
+    return voiceInlineOffset(v) + techW + 1.0;
+}
+
+double eventExtraRight(const Event& e)
+{
+    if (e.continued)
+        return 0.0;
+    double extra = 0.0;
+    for (const auto& v : e.voices) {
+        const double base = voiceLeftMargin(v, false);
+        const double rightEdge = voiceRightMargin(v, false);
+        if (rightEdge > base)
+            extra = std::max(extra, (rightEdge - base) + 1.0);
+    }
+    return extra;
+}
+
+bool eventHasPalmMute(const Event& e)
+{
+    return std::any_of(e.voices.begin(), e.voices.end(),
+                       [](const Voice& v) { return v.technique == Technique::PalmMute; });
+}
+
 using Bar = std::vector<Event>;
+
+double measureMinimumWidth(const Bar& bar)
+{
+    double techPad = 0.0;
+    for (const auto& e : bar)
+        techPad += eventExtraRight(e);
+    return std::max(100.0, 15.0 + 22.0 * static_cast<double>(bar.size()) + techPad);
+}
 constexpr std::array<const char*, 12> pitchNames{
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
 };
@@ -171,7 +290,7 @@ string chordName(const std::vector<Voice>& voices)
             mask |= 1 << ((note.midi - root.midi + 156) % 12);
         for (const auto& shape : shapes)
             if (mask == shape.mask)
-                return string(pitchNames[root.midi % 12]) + shape.suffix;
+                return string(pitchNames[pitchClass(root.midi)]) + shape.suffix;
     }
     return {};
 }
@@ -204,7 +323,8 @@ std::vector<Bar> measures(const PrintedScore& score)
         }
         auto& attack = attacks.back();
         attack.length = std::max(attack.length, end - attack.start);
-        attack.voices.push_back({str, fret, score.openMidi[static_cast<std::size_t>(str - 1)] + fret});
+        attack.voices.push_back({str, fret, score.openMidi[static_cast<std::size_t>(str - 1)] + fret,
+                                 parseTechnique(note.technique)});
     }
     if (attacks.empty())
         throw std::invalid_argument("There are no notes to print.");
@@ -242,13 +362,13 @@ std::vector<Bar> measures(const PrintedScore& score)
 int step(int midi)
 {
     constexpr std::array names{0,0,1,1,2,3,3,4,4,5,5,6};
-    return (midi / 12 + 1) * 7 + names[midi % 12];
+    return (midi / 12 + 1) * 7 + names[pitchClass(midi)];
 }
 
 void drawMeasure(Page& page, const Bar& bar, double x, double width, int staff,
-                 int tab, int strings, bool showStaff, int number)
+                 int tab, int strings, bool showStaff, int number, int abovePad)
 {
-    page.label(to_string(number), x+1, (showStaff ? staff : tab)-11, 6.5);
+    page.label(to_string(number), x+1, showStaff ? staff - 11 : tab - 11 - abovePad, 6.5);
     const double bottom = tab + stringSpace * (strings-1);
     const double middle = showStaff ? staff + 12 : (tab + bottom) / 2;
     const double rhythm = showStaff ? staff - 10 : bottom + 19;
@@ -267,7 +387,8 @@ void drawMeasure(Page& page, const Bar& bar, double x, double width, int staff,
     double weight = 0;
     for (const auto& e : bar) {
         centres.push_back(weight);
-        weight += 1 + 0.42 * std::sqrt(e.length);
+        const double extra = eventExtraRight(e);
+        weight += 1 + 0.42 * std::sqrt(e.length) + (extra > 0.0 ? extra / 14.0 : 0.0);
     }
     for (auto& cx : centres)
         cx = x + 13 + cx * (width - 15) / weight;
@@ -288,21 +409,32 @@ void drawMeasure(Page& page, const Bar& bar, double x, double width, int staff,
         }
         const auto symbol = chordName(e.voices);
         if (!e.continued && !symbol.empty())
-            page.label(symbol, cx-4, (showStaff ? staff - 34 : tab - 12), 9, 2);
+            page.label(symbol, cx-4, showStaff ? staff - 34 : tab - 12 - abovePad, 9, 2);
         double low = -1000, high = 1000;
         std::vector<int> pitches;
         for (const auto& v : e.voices) {
             const auto digits = e.continued ? "(" + to_string(v.fret) + ")" : to_string(v.fret);
             const double y = tab + stringSpace * (v.stringNumber-1);
-            const double margin = (v.fret >= 10 ? 5.4 : 3.2) + (e.continued ? 2.4 : 0);
+            const double leftMargin = voiceLeftMargin(v, e.continued);
+            const double rightMargin = voiceRightMargin(v, e.continued);
+            const char* techText = e.continued ? "" : inlineTechniqueText(v.technique);
             page.out << "q 1 G ";
-            page.line(cx-margin, y, cx+margin, y, 2);
+            page.line(cx - leftMargin, y, cx + rightMargin, y, 2);
             page.out << "Q\n";
             page.label(digits, cx, y+(e.continued ? 2.2 : 2.55), e.continued ? 6.3 : 7.8, 2, true);
-            if (e.tied)
-                page.tie(cx + margin, y+1, next - (i+1 < bar.size() ? margin : 1));
+            if (techText[0] != '\0')
+                page.label(techText, cx + voiceInlineOffset(v), y + 1.8, 5.6, 2, false);
+            if (e.tied) {
+                const double nextMargin = i + 1 < bar.size()
+                    ? (techText[0] != '\0' ? voiceLeftMargin(v, true) : leftMargin)
+                    : 1.0;
+                const double tieStart = cx + rightMargin;
+                const double tieEnd = next - nextMargin;
+                if (techText[0] == '\0' || tieEnd > tieStart + 1.5)
+                    page.tie(tieStart, y + 1, tieEnd);
+            }
             if (e.continued && i == 0)
-                page.tie(x+1, y+1, cx-margin);
+                page.tie(x + 1, y + 1, cx - leftMargin);
             if (showStaff)
                 pitches.push_back(v.midi);
         }
@@ -316,7 +448,7 @@ void drawMeasure(Page& page, const Bar& bar, double x, double width, int staff,
                 continue;
             low = std::max(low, y);
             high = std::min(high, y);
-            const bool raised = pitchNames[midi % 12][1] == '#';
+            const bool raised = pitchNames[pitchClass(midi)][1] == '#';
             if (sharp[pos] != raised)
                 page.music(raised ? glyph::sharp : glyph::natural, cx-11, y, 5.4);
             sharp[pos] = raised;
@@ -372,6 +504,36 @@ void drawMeasure(Page& page, const Bar& bar, double x, double width, int staff,
             }
         }
     }
+    if (abovePad > 0) {
+        const double pmBaseline = tab - 7.5;
+        const double pmDashY = tab - 9.4;
+        std::size_t i = 0;
+        while (i < bar.size()) {
+            if (bar[i].voices.empty() || bar[i].continued || !eventHasPalmMute(bar[i])) {
+                ++i;
+                continue;
+            }
+            std::size_t lastAttack = i;
+            std::size_t j = i + 1;
+            while (j < bar.size() && !bar[j].voices.empty() && eventHasPalmMute(bar[j])) {
+                if (!bar[j].continued)
+                    lastAttack = j;
+                ++j;
+            }
+            const double pmX = std::max(x + 2.0, centres[i] - 4.5);
+            page.label("PM", pmX, pmBaseline, 6.0, 2, false);
+            if (lastAttack > i) {
+                const double dashStart = pmX + 10.5;
+                const double dashEnd = std::min(x + width - 4.0, centres[lastAttack] + 4.5);
+                if (dashEnd > dashStart + 2.5) {
+                    page.out << "q 0.55 w [2 2] 0 d " << dashStart << ' ' << pageHeight - pmDashY
+                             << " m " << dashEnd << ' ' << pageHeight - pmDashY << " l S Q\n";
+                    page.line(dashEnd, pmDashY, dashEnd, pmDashY + 2.4, 0.55);
+                }
+            }
+            i = j;
+        }
+    }
 }
 
 // Draw only voicings that actually occur in this take. No implied bass
@@ -406,7 +568,7 @@ std::vector<std::uint8_t> PrintedScore::pdf() const
 {
     if ((openMidi.size() != 6 && openMidi.size() != 7) ||
         std::any_of(openMidi.begin(), openMidi.end(), [](int m) { return m < 0 || m > 127; }) ||
-        bpm < 20 || bpm > 400 || (beatsPerBar != 3 && beatsPerBar != 4))
+        bpm < minBpm || bpm > maxBpm || (beatsPerBar != 3 && beatsPerBar != 4))
         throw std::invalid_argument("Check the score tuning, tempo and meter.");
     const auto bars = measures(*this);
     const int strings = static_cast<int>(openMidi.size());
@@ -444,7 +606,7 @@ std::vector<std::uint8_t> PrintedScore::pdf() const
             }
             string tuning = "Tuning   ";
             for (auto it = openMidi.rbegin(); it != openMidi.rend(); ++it)
-                tuning += string(pitchNames[*it % 12]) + to_string(*it / 12 - 1) + "   ";
+                tuning += string(pitchNames[pitchClass(*it)]) + to_string(*it / 12 - 1) + "   ";
             page.label(tuning, left, 99, 8);
             page.music(glyph::black, right-51, 97, 5.5);
             page.line(right-44.9, 97, right-44.9, 83, 0.7);
@@ -457,10 +619,35 @@ std::vector<std::uint8_t> PrintedScore::pdf() const
             }
             y = shapes.empty() ? 120 : 176;
         }
-        const int height = (showStaff ? 163 : 104) + (strings - 6) * stringSpace;
-        while (index < bars.size() && y + height <= 806) {
+        const int baseHeight = (showStaff ? 163 : 104) + (strings - 6) * stringSpace;
+        while (index < bars.size()) {
+            double x = left + (index == 0 ? 42 : 25);
+            std::vector<double> widths;
+            double total = 0;
+            while (index+widths.size() < bars.size() && widths.size() < 4) {
+                const auto& next = bars[index+widths.size()];
+                const double minimum = measureMinimumWidth(next);
+                if (total + minimum > right-x && !widths.empty())
+                    break;
+                widths.push_back(minimum);
+                total += minimum;
+            }
+            bool hasAbove = false;
+            for (std::size_t k = 0; k < widths.size() && !hasAbove; ++k) {
+                for (const auto& e : bars[index + k]) {
+                    if (!e.continued && eventHasPalmMute(e)) {
+                        hasAbove = true;
+                        break;
+                    }
+                }
+            }
+            const int abovePad = hasAbove ? 10 : 0;
+            const int height = baseHeight + abovePad;
+            if (y + height > 806)
+                break;
+
             const int staff = y + 40;
-            const int tab = showStaff ? staff+67 : y+21;
+            const int tab = showStaff ? staff + 67 + abovePad : y + 21 + abovePad;
             const int bottom = tab+(strings-1)*stringSpace;
             const int top = showStaff ? staff : tab;
             if (showStaff) {
@@ -477,21 +664,10 @@ std::vector<std::uint8_t> PrintedScore::pdf() const
                 page.music(beatsPerBar == 3 ? glyph::three : glyph::four, left+24, middle-6);
                 page.music(glyph::four, left+24, middle+6);
             }
-            double x = left + (index == 0 ? 42 : 25);
-            std::vector<double> widths;
-            double total = 0;
-            while (index+widths.size() < bars.size() && widths.size() < 4) {
-                const auto& next = bars[index+widths.size()];
-                const double minimum = std::max(100.0, 15 + 22.0*static_cast<double>(next.size()));
-                if (total + minimum > right-x && !widths.empty())
-                    break;
-                widths.push_back(minimum);
-                total += minimum;
-            }
             const double scale = (right-x)/total;
             for (double width : widths) {
                 drawMeasure(page, bars[index], x, width*scale, staff, tab, strings, showStaff,
-                            static_cast<int>(index+1));
+                            static_cast<int>(index+1), abovePad);
                 ++index;
                 x += width*scale;
                 page.line(x, top, x, bottom, index == bars.size() ? 1.8 : 0.65);

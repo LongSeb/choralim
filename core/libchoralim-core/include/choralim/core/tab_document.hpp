@@ -30,10 +30,13 @@ struct TabNote {
     Fingering original;
     std::vector<Fingering> alternatives;
     std::optional<TabPosition> position; // A removed note keeps its identity for undo.
+    std::string technique;
+    bool inserted = false;
 
     bool edited() const noexcept
     {
-        return position != TabPosition{original.stringNumber, original.fret};
+        return inserted || !technique.empty() ||
+               position != TabPosition{original.stringNumber, original.fret};
     }
 };
 
@@ -59,6 +62,10 @@ public:
     static constexpr std::size_t kMaxHistoryEntries = 256;
     /// Bounds memory held by timeline undo snapshots (sum of snapshot note copies).
     static constexpr std::size_t kMaxHistorySnapshotNotes = std::size_t{1} << 18;
+    static constexpr int kMinBpm = 30;
+    static constexpr int kMaxBpm = 300;
+    static constexpr int kMinBeatsPerBar = 2;
+    static constexpr int kMaxBeatsPerBar = 12;
 
     TabDocument(int stringCount, std::vector<TranscribedNote> notes);
     TabDocument(int stringCount,
@@ -89,6 +96,8 @@ public:
     bool hasTimeline() const noexcept { return sampleRate_ > 0.0 && !clips_.empty(); }
 
     void edit(int id, TabPosition position);
+    void setTechnique(int id, std::string technique);
+    int insert(double onsetSec, double offsetSec, TabPosition position);
     void remove(int id);
 
     TimelineEditResult split(double seconds, std::size_t playheadSample = 0);
@@ -112,14 +121,39 @@ public:
 
     /// Event-based ASCII, one column per chord, without inferred tempo or bar lines.
     std::string ascii() const;
+    /// Barred ASCII with explicit tempo (30..300 BPM) and quarter-beat meter (2..12).
+    std::string ascii(int bpm, int beatsPerBar = 4) const;
     /// SMF type 1, one channel per string. 120 BPM is a time base, not a tempo estimate.
     std::vector<std::uint8_t> midi(const GuitarProfile& tuning) const;
+    /// SMF type 1 with absolute timing and explicit tempo (30..300 BPM) and meter (2..12/4).
+    std::vector<std::uint8_t> midi(const GuitarProfile& tuning, int bpm, int beatsPerBar = 4) const;
 
 private:
+    static void validateTempoAndMeter(int bpm, int beatsPerBar);
+    std::vector<std::uint8_t> writeMidi(const GuitarProfile& tuning, int bpm, std::optional<int> meter) const;
+
     struct TabEditRecord {
         int noteId = 0;
         TabPosition before;
         std::optional<TabPosition> after;
+    };
+    struct TechniqueEditRecord {
+        int noteId = 0;
+        std::string before;
+        std::string after;
+    };
+    struct ChordChange {
+        int noteId = 0;
+        int before = 0;
+        int after = 0;
+    };
+    struct NoteInsertRecord {
+        TabNote note;
+        std::size_t insertIndex = 0;
+        int prevNextNoteId = 1;
+        int nextNoteId = 1;
+        std::vector<std::pair<int, double>> trimmedBefore;
+        std::vector<ChordChange> chordChanges;
     };
     struct TimelineSnapshot {
         std::vector<TimelineClip> clips;
@@ -132,7 +166,7 @@ private:
         TimelineSnapshot before;
         TimelineSnapshot after;
     };
-    using HistoryEntry = std::variant<TabEditRecord, TimelineEditRecord>;
+    using HistoryEntry = std::variant<TabEditRecord, TechniqueEditRecord, NoteInsertRecord, TimelineEditRecord>;
 
     struct Clipboard {
         std::vector<TimelineClip> clips;

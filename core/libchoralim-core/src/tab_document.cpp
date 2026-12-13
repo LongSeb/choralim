@@ -3,12 +3,14 @@
 #include <choralim/core/fretboard_solver.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
-#include <variant>
+#include <string_view>
 #include <utility>
+#include <variant>
 
 namespace choralim::core {
 namespace {
@@ -18,11 +20,54 @@ constexpr double kDefaultCapSeconds = 120.0;
 constexpr double kEndpointToleranceSec = 1e-6;
 constexpr double kBoundaryEpsSec = 1e-9;
 constexpr double kMinNoteDurationSec = 1e-4;
+constexpr double kInsertedNoteVelocity = 0.8;
+constexpr std::size_t kMaxAsciiRowWidth = 72;
+constexpr std::size_t kMaxAsciiBars = 16384;
+
+constexpr std::array<std::string_view, 8> kSupportedTechniques{
+    "", "h", "p", "/", "\\", "b", "~", "PM",
+};
 
 void validate(TabPosition p, int strings)
 {
     if (p.stringNumber < 1 || p.stringNumber > strings || p.fret < 0 || p.fret > 24)
         throw std::invalid_argument("Choose a string on this guitar and a fret from 0 to 24.");
+}
+
+void validateTechnique(std::string_view technique)
+{
+    const bool valid = std::find(kSupportedTechniques.begin(), kSupportedTechniques.end(), technique) !=
+                       kSupportedTechniques.end();
+    if (!valid)
+        throw std::invalid_argument("Choose a supported technique marker.");
+}
+
+struct AsciiChord {
+    double onsetSec = 0.0;
+    std::size_t width = 3;
+    std::vector<std::string> cells;
+};
+
+std::vector<AsciiChord> buildAsciiChords(const std::vector<TabNote>& notes, int stringCount)
+{
+    std::vector<AsciiChord> chords;
+    int currentChord = -1;
+    for (const auto& note : notes) {
+        if (!note.position)
+            continue;
+        if (note.chord != currentChord || chords.empty()) {
+            AsciiChord chord;
+            chord.onsetSec = note.onsetSec;
+            chord.cells.resize(static_cast<std::size_t>(stringCount));
+            chords.push_back(std::move(chord));
+            currentChord = note.chord;
+        }
+        auto& col = chords.back();
+        auto token = std::to_string(note.position->fret) + note.technique;
+        col.width = std::max(col.width, token.size() + 1);
+        col.cells[static_cast<std::size_t>(note.position->stringNumber - 1)] = std::move(token);
+    }
+    return chords;
 }
 
 std::vector<TimelineClip> sliceClips(const std::vector<TimelineClip>& clips,
@@ -175,7 +220,7 @@ TabDocument::TabDocument(int stringCount, std::vector<TranscribedNote> notes)
         for (const auto& p : source.alternatives)
             validate({p.stringNumber, p.fret}, stringCount);
         notes_.push_back({static_cast<int>(notes_.size()) + 1, chord, note.onsetSec, note.offsetSec,
-                          note.velocity, source.position, std::move(source.alternatives), pos});
+                          note.velocity, source.position, std::move(source.alternatives), pos, {}, false});
     }
     nextNoteId_ = static_cast<int>(notes_.size()) + 1;
 }
@@ -235,8 +280,11 @@ void TabDocument::pushHistory(HistoryEntry entry)
     history_.push_back(std::move(entry));
 
     const auto weight = [](const HistoryEntry& e) noexcept -> std::size_t {
-        const auto* t = std::get_if<TimelineEditRecord>(&e);
-        return t ? t->before.notes.size() + t->after.notes.size() : 0;
+        if (const auto* t = std::get_if<TimelineEditRecord>(&e))
+            return t->before.notes.size() + t->after.notes.size();
+        if (const auto* ins = std::get_if<NoteInsertRecord>(&e))
+            return ins->chordChanges.size() + ins->trimmedBefore.size();
+        return 0;
     };
     std::size_t retainedNotes = 0;
     for (const auto& e : history_)
@@ -376,6 +424,103 @@ void TabDocument::change(int id, std::optional<TabPosition> next)
 }
 
 void TabDocument::edit(int id, TabPosition position) { change(id, position); }
+
+void TabDocument::setTechnique(int id, std::string technique)
+{
+    auto* note = findNote(id);
+    if (note == nullptr)
+        throw std::invalid_argument("Select a note in this take.");
+    if (!note->position)
+        throw std::invalid_argument("That note has been removed.");
+    validateTechnique(technique);
+    if (note->technique == technique)
+        return;
+    pushHistory(TechniqueEditRecord{id, note->technique, technique});
+    note->technique = std::move(technique);
+}
+
+int TabDocument::insert(double onsetSec, double offsetSec, TabPosition position)
+{
+    if (!std::isfinite(onsetSec) || !std::isfinite(offsetSec) || onsetSec < 0.0 || offsetSec <= onsetSec)
+        throw std::invalid_argument("Invalid note timing.");
+    validate(position, stringCount_);
+    if (hasTimeline()) {
+        const double dur = durationSeconds();
+        if (onsetSec >= dur - kBoundaryEpsSec || offsetSec > dur + kEndpointToleranceSec)
+            throw std::invalid_argument("Choose a note time within the take.");
+        offsetSec = std::min(offsetSec, dur);
+        if (offsetSec <= onsetSec)
+            throw std::invalid_argument("Invalid note timing.");
+    }
+    if (nextNoteId_ == std::numeric_limits<int>::max())
+        throw std::length_error("Too many notes in this take.");
+
+    const double tolerance = SolverOptions{}.chordOnsetToleranceSec;
+    double clampedOffset = offsetSec;
+    for (const auto& other : notes_) {
+        if (!other.position || other.position->stringNumber != position.stringNumber)
+            continue;
+        if (std::abs(other.onsetSec - onsetSec) <= tolerance)
+            throw std::invalid_argument("That string already has a note in this chord.");
+        if (other.onsetSec > onsetSec && other.onsetSec < clampedOffset)
+            clampedOffset = other.onsetSec;
+    }
+    if (clampedOffset <= onsetSec)
+        throw std::invalid_argument("Invalid note timing.");
+
+    // Build all mutations on a copy before pushing history for strong exception safety.
+    std::vector<TabNote> nextNotes = notes_;
+    std::vector<std::pair<int, double>> trimmedBefore;
+    for (auto& other : nextNotes) {
+        if (other.position && other.position->stringNumber == position.stringNumber &&
+            other.onsetSec < onsetSec && other.offsetSec > onsetSec) {
+            trimmedBefore.emplace_back(other.id, other.offsetSec);
+            other.offsetSec = onsetSec;
+        }
+    }
+
+    TabNote insertedNote{
+        nextNoteId_,
+        0,
+        onsetSec,
+        clampedOffset,
+        kInsertedNoteVelocity,
+        Fingering{},
+        {},
+        position,
+        {},
+        true,
+    };
+
+    const auto insertIt = std::upper_bound(
+        nextNotes.begin(), nextNotes.end(), onsetSec,
+        [](double t, const TabNote& n) { return t < n.onsetSec; });
+    const std::size_t insertIndex = static_cast<std::size_t>(insertIt - nextNotes.begin());
+    nextNotes.insert(insertIt, std::move(insertedNote));
+    rebuildChords(nextNotes);
+
+    std::vector<ChordChange> chordChanges;
+    for (std::size_t i = 0; i < notes_.size(); ++i) {
+        const std::size_t nextIdx = i < insertIndex ? i : i + 1;
+        if (notes_[i].chord != nextNotes[nextIdx].chord)
+            chordChanges.push_back(ChordChange{notes_[i].id, notes_[i].chord, nextNotes[nextIdx].chord});
+    }
+
+    const int assignedId = nextNotes[insertIndex].id;
+    NoteInsertRecord record;
+    record.note = nextNotes[insertIndex];
+    record.insertIndex = insertIndex;
+    record.prevNextNoteId = nextNoteId_;
+    record.nextNoteId = nextNoteId_ + 1;
+    record.trimmedBefore = std::move(trimmedBefore);
+    record.chordChanges = std::move(chordChanges);
+
+    pushHistory(std::move(record));
+    notes_ = std::move(nextNotes);
+    ++nextNoteId_;
+    return assignedId;
+}
+
 void TabDocument::remove(int id) { change(id, std::nullopt); }
 
 TimelineEditResult TabDocument::split(double seconds, std::size_t playheadSample)
@@ -632,6 +777,21 @@ TimelineEditResult TabDocument::undo()
         // so the note is present again whenever its correction is undone.
         if (auto* note = findNote(tabEdit->noteId))
             note->position = tabEdit->before;
+    } else if (const auto* techEdit = std::get_if<TechniqueEditRecord>(&entry)) {
+        if (auto* note = findNote(techEdit->noteId))
+            note->technique = techEdit->before;
+    } else if (const auto* insertEdit = std::get_if<NoteInsertRecord>(&entry)) {
+        const auto it = std::find_if(notes_.begin(), notes_.end(),
+                                     [id = insertEdit->note.id](const TabNote& n) { return n.id == id; });
+        if (it != notes_.end())
+            notes_.erase(it);
+        for (const auto& [noteId, oldOffset] : insertEdit->trimmedBefore)
+            if (auto* note = findNote(noteId))
+                note->offsetSec = oldOffset;
+        for (const auto& change : insertEdit->chordChanges)
+            if (auto* note = findNote(change.noteId))
+                note->chord = change.before;
+        nextNoteId_ = insertEdit->prevNextNoteId;
     } else {
         const auto& timelineEdit = std::get<TimelineEditRecord>(entry);
         applySnapshot(timelineEdit.before);
@@ -650,6 +810,21 @@ TimelineEditResult TabDocument::redo()
     if (const auto* tabEdit = std::get_if<TabEditRecord>(&entry)) {
         if (auto* note = findNote(tabEdit->noteId))
             note->position = tabEdit->after;
+    } else if (const auto* techEdit = std::get_if<TechniqueEditRecord>(&entry)) {
+        if (auto* note = findNote(techEdit->noteId))
+            note->technique = techEdit->after;
+    } else if (const auto* insertEdit = std::get_if<NoteInsertRecord>(&entry)) {
+        notes_.reserve(notes_.size() + 1);
+        TabNote copy = insertEdit->note;
+        const std::size_t idx = std::min(insertEdit->insertIndex, notes_.size());
+        notes_.insert(notes_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(copy));
+        for (const auto& [noteId, _] : insertEdit->trimmedBefore)
+            if (auto* note = findNote(noteId))
+                note->offsetSec = insertEdit->note.onsetSec;
+        for (const auto& change : insertEdit->chordChanges)
+            if (auto* note = findNote(change.noteId))
+                note->chord = change.after;
+        nextNoteId_ = insertEdit->nextNoteId;
     } else {
         const auto& timelineEdit = std::get<TimelineEditRecord>(entry);
         applySnapshot(timelineEdit.after);
@@ -661,6 +836,10 @@ TimelineEditResult TabDocument::redo()
 
 std::string TabDocument::ascii() const
 {
+    const auto chords = buildAsciiChords(notes_, stringCount_);
+    if (chords.empty())
+        return {};
+
     std::string output;
     std::vector<std::string> rows(static_cast<std::size_t>(stringCount_));
     const auto flush = [&] {
@@ -673,20 +852,96 @@ std::string TabDocument::ascii() const
             rows[i].clear();
         }
     };
-    int chord = -1;
-    for (const auto& note : notes_) {
-        if (!note.position)
-            continue;
-        if (note.chord != chord) {
-            if (rows.front().size() == 72)
-                flush();
+    for (const auto& col : chords) {
+        if (!rows.front().empty() && rows.front().size() + col.width > kMaxAsciiRowWidth)
+            flush();
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            rows[i] += col.cells[i];
+            rows[i].append(col.width - col.cells[i].size(), '-');
+        }
+    }
+    flush();
+    return output;
+}
+
+void TabDocument::validateTempoAndMeter(int bpm, int beatsPerBar)
+{
+    if (bpm < TabDocument::kMinBpm || bpm > TabDocument::kMaxBpm)
+        throw std::invalid_argument("Choose a tempo between 30 and 300 BPM.");
+    if (beatsPerBar < TabDocument::kMinBeatsPerBar || beatsPerBar > TabDocument::kMaxBeatsPerBar)
+        throw std::invalid_argument("Choose between 2 and 12 beats per bar.");
+}
+
+std::string TabDocument::ascii(int bpm, int beatsPerBar) const
+{
+    validateTempoAndMeter(bpm, beatsPerBar);
+    const auto chords = buildAsciiChords(notes_, stringCount_);
+    if (chords.empty())
+        return {};
+
+    const double barSec = (60.0 / static_cast<double>(bpm)) * static_cast<double>(beatsPerBar);
+    std::vector<std::size_t> chordBar(chords.size(), 0);
+    std::size_t lastBar = 0;
+    for (std::size_t i = 0; i < chords.size(); ++i) {
+        const double raw = std::floor((chords[i].onsetSec + kBoundaryEpsSec) / barSec);
+        if (!std::isfinite(raw) || raw < 0.0 || raw > static_cast<double>(kMaxAsciiBars))
+            throw std::length_error("Take exceeds the ASCII bar range.");
+        chordBar[i] = static_cast<std::size_t>(raw);
+        lastBar = std::max(lastBar, chordBar[i]);
+    }
+
+    std::vector<std::vector<std::size_t>> bars(lastBar + 1);
+    for (std::size_t i = 0; i < chords.size(); ++i)
+        bars[chordBar[i]].push_back(i);
+
+    std::string output = std::to_string(bpm) + " BPM | " + std::to_string(beatsPerBar) + "/4\n\n";
+    std::vector<std::string> rows(static_cast<std::size_t>(stringCount_));
+    bool firstSystem = true;
+    const auto flush = [&] {
+        if (rows.front().empty())
+            return;
+        if (!firstSystem)
+            output += '\n';
+        firstSystem = false;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            output += std::to_string(i + 1) + "|" + rows[i] + "|\n";
+            rows[i].clear();
+        }
+    };
+
+    for (const auto& bar : bars) {
+        std::size_t barWidth = 1; // leading '-' after bar line
+        if (bar.empty()) {
+            barWidth += 3;
+        } else {
+            for (const std::size_t idx : bar)
+                barWidth += chords[idx].width;
+        }
+        const std::size_t sepWidth = rows.front().empty() ? 0 : 1;
+        if (!rows.front().empty() && rows.front().size() + sepWidth + barWidth > kMaxAsciiRowWidth)
+            flush();
+
+        const std::string prefix = rows.front().empty() ? "-" : "|-";
+        for (auto& row : rows)
+            row += prefix;
+
+        if (bar.empty()) {
             for (auto& row : rows)
                 row += "---";
-            chord = note.chord;
+        } else {
+            for (const std::size_t idx : bar) {
+                const auto& col = chords[idx];
+                if (rows.front().size() > 1 && rows.front().size() + col.width > kMaxAsciiRowWidth) {
+                    flush();
+                    for (auto& row : rows)
+                        row += '-';
+                }
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    rows[i] += col.cells[i];
+                    rows[i].append(col.width - col.cells[i].size(), '-');
+                }
+            }
         }
-        auto& row = rows[static_cast<std::size_t>(note.position->stringNumber - 1)];
-        const auto fret = std::to_string(note.position->fret);
-        row.replace(row.size() - 3, fret.size(), fret);
     }
     flush();
     return output;

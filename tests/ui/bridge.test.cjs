@@ -68,6 +68,8 @@ async function openStudio(t, mode, manualFrames = false, take) {
   const finishPluck = () => {
     for (const callback of frames.splice(0)) callback(window.performance.now() + 1500);
   };
+  window.eval(readUI("src/fretboard.js"));
+  window.eval(readUI("src/tabmap.js"));
   window.eval(readUI("src/bridge.js"));
   await settle();
   const doc = window.document;
@@ -1227,4 +1229,119 @@ test("a quick note selection followed by typing queues the edit and restores the
   await settle();
   assert.deepEqual(lastRequest(calls), { action: "get" });
   assert.equal(id("scoreEmpty").hidden, false);
+});
+
+test("B5 to B8 drag previews the new pitch and alternatives, commits once and restores E4 on undo", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const board = id("tabFretboard");
+  board.querySelector('[role="grid"]').setPointerCapture = () => {}; // jsdom has no pointer capture.
+  const cell = (s, f) => board.querySelector('[data-string="' + s + '"][data-fret="' + f + '"]');
+  const ring = (s, f) => cell(s, f).classList.contains("is-alternative");
+  const pointer = (type, target) => {
+    doc.elementFromPoint = () => target;
+    const event = new doc.defaultView.MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "pointerId", { value: 8 });
+    target.dispatchEvent(event);
+  };
+  const edits = () => calls.filter(c => c.name === "takeCommand" && c.params[0].action === "edit");
+  assert.ok(ring(1, 0));
+  pointer("pointerdown", cell(2, 5));
+  pointer("pointermove", cell(2, 8));
+  assert.equal(id("tabPitch").textContent, "G4");
+  assert.equal(id("tabFret").value, "8");
+  assert.ok(ring(1, 3) && ring(3, 12) && !ring(1, 0));
+  assert.deepEqual(Array.from(id("tabAlternatives").children, b => b.textContent),
+    ["String 1, fret 3", "String 3, fret 12", "String 4, fret 17", "String 5, fret 22"]);
+  assert.equal(edits().length, 0);
+  const notes = readyTake().notes;
+  notes[0].fret = 8; // Leave stale recommendations on purpose.
+  replies.takeCommand = readyTake({ notes, canUndo: true, revision: 5 });
+  pointer("pointerup", cell(2, 8));
+  await settle();
+  assert.equal(edits().length, 1);
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 7, stringNumber: 2, fret: 8 });
+  assert.ok(ring(3, 12));
+  replies.takeCommand = readyTake({ revision: 6 });
+  id("tabUndo").click();
+  await settle();
+  assert.ok(ring(1, 0) && ring(3, 9));
+  assert.equal(id("tabPitch").textContent, "E4");
+  cell(3, 9).click();
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 7, stringNumber: 3, fret: 9 });
+});
+
+test("clicking an empty string snaps a new note and selects it for techniques and fret entry", async t => {
+  const blank = readyTake({ durationSec: 10, notes: [], splits: [], ascii: "" });
+  const studio = await openStudio(t, "standalone", false, blank);
+  const { id, doc, calls, replies } = studio;
+  const { pointer } = timelineFixture(studio);
+  id("tab-tablature").click();
+  const staff = id("scoreNotes");
+  const inserted = { id: 42, inserted: true, onsetSec: 1.125, offsetSec: 1.25, stringNumber: 3, fret: 0, edited: true };
+  replies.takeCommand = { ...blank, revision: 5, insertedId: 42, notes: [inserted] };
+  staff.children[2].dispatchEvent(new doc.defaultView.MouseEvent("pointerdown", { clientX: 188, bubbles: true }));
+  pointer("pointerup", 112);
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "insert", onsetSec: 1.125, offsetSec: 1.25, stringNumber: 3, fret: 0 });
+  assert.equal(doc.activeElement, staff.querySelector("button"));
+  replies.takeCommand = { ...blank, revision: 6, notes: [{ ...inserted, technique: "h" }] };
+  keyDown(doc.activeElement, "h");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "technique", id: 42, technique: "h" });
+  assert.equal(staff.querySelector("button").dataset.technique, "h");
+  const hammer = id("techniques").querySelector('[data-technique="h"]');
+  assert.equal(hammer.getAttribute("aria-pressed"), "true");
+  hammer.click();
+  assert.deepEqual(lastRequest(calls), { action: "technique", id: 42, technique: "" });
+});
+
+test("tempo, meter, grid and click follow the take, leaving original onset times alone", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, splits: [] }));
+  const { id, doc, calls, replies } = studio;
+  timelineFixture(studio);
+  id("tab-tablature").click();
+  const change = name => id(name).dispatchEvent(new doc.defaultView.Event("change"));
+  const time = () => id("scoreNotes").querySelector("button").style.left;
+  const original = time();
+  assert.equal(id("scoreRuler").children.length, 5);
+  const state = readyTake({ bpm: 90, beatsPerBar: 4, durationSec: 10, revision: 5 });
+  replies.takeCommand = state;
+  id("takeBpm").value = 90;
+  change("takeBpm");
+  await settle();
+  assert.equal(id("scoreRuler").children.length, 4);
+  replies.takeCommand = { ...state, revision: 6, beatsPerBar: 3 };
+  id("takeMeter").value = "3";
+  change("takeMeter");
+  await settle();
+  replies.takeCommand = { ...state, revision: 7, beatsPerBar: 3, metronome: true };
+  keyDown(id("scoreTrack"), "m");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "rhythm", bpm: 90, beatsPerBar: 3, enabled: true });
+  assert.equal(id("takeClick").getAttribute("aria-pressed"), "true");
+  assert.equal(id("scoreRuler").children.length, 5);
+  assert.equal(id("pdfBpm").value, "90");
+  assert.equal(id("pdfBeats").value, "3");
+  id("tabGrid").value = "8";
+  change("tabGrid");
+  assert.match(id("tabMap").textContent, /3\/4.*8th/);
+  assert.equal(time(), original);
+});
+
+test("typing a fret previews its new voicings and Escape restores the original without an edit", async t => {
+  const { id, doc, calls } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const input = id("tabFret");
+  input.focus();
+  input.value = "8";
+  input.dispatchEvent(new doc.defaultView.Event("input"));
+  assert.equal(id("tabPitch").textContent, "G4");
+  assert.match(id("tabAlternatives").textContent, /String 3, fret 12/);
+  assert.ok(id("tabFretboard").querySelector('[aria-selected="true"][data-string="2"][data-fret="8"]'));
+  keyDown(input, "Escape");
+  assert.equal(input.value, "5");
+  assert.equal(id("tabPitch").textContent, "E4");
+  assert.ok(id("tabFretboard").querySelector('[aria-selected="true"][data-string="2"][data-fret="5"]'));
+  assert.equal(calls.filter(c => c.name === "takeCommand").length, 0);
 });

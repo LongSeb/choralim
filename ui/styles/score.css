@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Beat controls and the linked score / instrument editor. */
+#beatControls, #beatControls label, #beatControls button, #gridTools, #techniques {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+#beatControls, #techniques {
+  gap: 1px;
+  padding: 1px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-sm);
+}
+#beatControls label { padding-right: 6px; font-size: 10px; }
+#beatControls button, #techniques button, #takeMeter, #tabGrid, #takeBpm {
+  color: var(--ink-primary);
+  font-size: 12px;
+  height: 26px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: 0 7px;
+  cursor: pointer;
+}
+#takeBpm {
+  font-size: 14px;
+  width: 44px;
+  padding: 0 2px;
+  text-align: right;
+  cursor: text;
+  user-select: text;
+  appearance: textfield;
+}
+#takeBpm::-webkit-inner-spin-button { appearance: none; }
+#takeMeter, #tabGrid { color-scheme: dark; padding: 0 3px; }
+#tabGrid { background: var(--surface-1); border: 1px solid var(--border-emphasis); }
+#beatControls button:hover, #techniques button:hover, #takeMeter:hover, #tabGrid:hover, #takeBpm:hover {
+  background: var(--surface-4);
+}
+#beatControls [aria-pressed="true"], #techniques [aria-pressed="true"] {
+  color: var(--accent-primary-soft);
+  background: var(--accent-primary-wash);
+  box-shadow: inset 0 0 0 1px var(--border-hairline-accent);
+}
+#techniques button { min-width: 30px; font: 600 14px var(--font-mono); }
+#techniques [data-technique="PM"] { font-size: 12px; }
+#workspace-tablature .timeline-stage {
+  --row: clamp(21px, 3vh, 34px);
+  --ruler: 23px;
+  flex-basis: calc(7 * var(--row) + 90px);
+}
+#workspace-tablature .wave-height { flex: 0 0 clamp(36px, 7vh, 70px); }
+#workspace-tablature #scoreTrack {
+  --beat-rule: transparent;
+  background-image: linear-gradient(to right, var(--border-bright) 1px, transparent 1px),
+                    linear-gradient(to right, var(--beat-rule) 1px, transparent 1px);
+  background-size: var(--bar-width) 100%, var(--beat-width) 100%;
+}
+#workspace-tablature #scoreTrack.show-beats { --beat-rule: var(--border-hairline); }
+#workspace-tablature #scoreRuler {
+  background: linear-gradient(to right, var(--border-bright) 1px, transparent 1px)
+              left bottom / var(--grid-width) 5px repeat-x;
+}
+#scoreNotes { cursor: crosshair; }
+#insertPreview {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-xs);
+  width: 21px;
+  line-height: 20px;
+  font-size: 16px;
+  text-align: center;
+  pointer-events: none;
+  color: var(--accent-primary-soft);
+  background: var(--accent-primary-wash);
+  border: 1px dashed var(--accent-primary);
+}
+#scoreNotes button[data-technique]::before {
+  content: attr(data-technique);
+  position: absolute;
+  top: -5px;
+  left: 100%;
+  font-size: .85em;
+  line-height: 1;
+  letter-spacing: 0;
+  color: var(--accent-primary-soft);
+  pointer-events: none;
+  background: var(--surface-recessed);
+}
+#takeTransport .take-controls { min-height: 44px; padding-block: 6px; }
+#workspace-tablature #takePhase { display: none; }
+#workspace-tablature #takeWav { margin-left: auto; }
+#workspace-tablature #timelineHint { min-height: 27px; padding-block: 2px; }
+#tabInspector { padding-block: 7px 10px; }
+.tab-voicing { margin-top: 5px; height: 32px; flex-wrap: nowrap; }
+#tabMove { white-space: nowrap; }
+#neckGuide {
+  margin-left: auto;
+  color: var(--ink-muted-elevated);
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 1199px) { #neckGuide { display: none; } }
+#tabAlternatives {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 2px;
+}
+#tabAlternatives button { flex: none; min-height: 25px; height: 25px; font-size: 12px; }
+@media (max-width: 1120px) {
+  #clipGuide, #tabTime, #takeLimit, #takeClick span { display: none; }
+  #takeTransport .take-controls { gap: 5px; }
+  #takeReplay { min-width: 0; }
+}
+@media (max-width: 940px) {
+  #takeTransport #replayLabel, #timelineHint .timeline-gestures, #gridTools > span { display: none; }
+  #takeTransport .btn-hairline, #tabDelete { padding-inline: 7px; }
+  #tabInspector .tab-selection { gap: 6px; }
+  #tabString { padding-left: 6px; }
+  #techniques button { min-width: 24px; padding: 0 5px; }
+  #workspace-tablature #timelineTools { gap: 4px; }
+}
+@media (max-height: 820px) {
+  .tab-map { padding-block: 4px; }
+  .tab-map-caption { margin-bottom: 2px; }
+  .tab-map-lane { height: 40px; }
+  #workspace-tablature .wave-height { flex-basis: 45px; }
+  #tabInspector { padding-block: 5px 7px; }
+}
+@media (max-height: 750px) {
+  .tab-map { padding-block: 3px; }
+  .tab-map-lane { height: 36px; }
+  #tabFretboard { height: clamp(116px, 18vh, 134px); }
+  #workspace-tablature .workspace-subbar { min-height: 36px; padding-block: 2px; }
+  #workspace-tablature #takeTransport .take-controls { padding-block: 2px; min-height: 36px; }
+  #workspace-tablature .timeline-stage { --row: 20px; flex-basis: calc(7 * var(--row) + 70px); }
+  #workspace-tablature .wave-height { flex-basis: 30px; }
+  #scoreNotes button { height: 19px; }
+  #tabInspector { padding-block: 3px; }
+  #workspace-tablature #timelineHint { padding-block: 0; }
+  #workspace-tablature #timelineTools { padding-block: 2px; }
+  #tabInspector .tab-voicing { margin-top: 1px; }
+}

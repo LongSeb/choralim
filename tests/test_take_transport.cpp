@@ -826,3 +826,615 @@ TEST_CASE("TakeTransport timeline swaps are race-free while the RT thread keeps 
     transport.clear();
     CHECK(transport.sampleCount() == 0);
 }
+
+namespace {
+
+struct ClickBurst {
+    std::size_t onset = 0;
+    std::size_t end = 0; // exclusive
+    float peak = 0.0f;
+    double rms = 0.0;
+    int zeroCrossings = 0;
+};
+
+/// Finds contiguous non-silent bursts in a pure metronome signal (separated by >= `minGap` zeros).
+std::vector<ClickBurst> findClickBursts(const std::vector<float>& signal,
+                                        std::size_t minGap = 64,
+                                        float threshold = 1e-6f)
+{
+    std::vector<ClickBurst> bursts;
+    std::size_t i = 0;
+    const std::size_t n = signal.size();
+    while (i < n) {
+        if (std::fabs(signal[i]) <= threshold) {
+            ++i;
+            continue;
+        }
+        const std::size_t onset = i;
+        std::size_t lastActive = i;
+        std::size_t silentRun = 0;
+        ++i;
+        while (i < n) {
+            if (std::fabs(signal[i]) > threshold) {
+                lastActive = i;
+                silentRun = 0;
+            } else {
+                ++silentRun;
+                if (silentRun >= minGap)
+                    break;
+            }
+            ++i;
+        }
+        const std::size_t end = lastActive + 1;
+        float peak = 0.0f;
+        double sumSq = 0.0;
+        int zc = 0;
+        for (std::size_t k = onset; k < end; ++k) {
+            const float s = signal[k];
+            peak = std::max(peak, std::fabs(s));
+            sumSq += static_cast<double>(s) * static_cast<double>(s);
+            if (k > onset && ((signal[k - 1] <= 0.0f && s > 0.0f) || (signal[k - 1] >= 0.0f && s < 0.0f)))
+                ++zc;
+        }
+        const double rms = std::sqrt(sumSq / static_cast<double>(std::max<std::size_t>(1, end - onset)));
+        bursts.push_back({ onset, end, peak, rms, zc });
+    }
+    return bursts;
+}
+
+} // namespace
+
+TEST_CASE("TakeTransport metronome defaults, range clamping, and optional offset",
+          "[take][transport][metronome][config]")
+{
+    ca::TakeTransport transport;
+
+    CHECK_FALSE(transport.metronomeEnabled());
+    CHECK(transport.bpm() == 120);
+    CHECK(transport.beatsPerBar() == 4);
+    CHECK(transport.metronomeOffsetSeconds() == 0.0);
+
+    // Lower bounds clamp to 30 BPM and 2 beats/bar.
+    transport.setMetronome(true, 10, 0);
+    CHECK(transport.metronomeEnabled());
+    CHECK(transport.bpm() == 30);
+    CHECK(transport.beatsPerBar() == 2);
+
+    // Upper bounds clamp to 300 BPM and 12 beats/bar.
+    transport.setMetronome(true, 999, 99);
+    CHECK(transport.metronomeEnabled());
+    CHECK(transport.bpm() == 300);
+    CHECK(transport.beatsPerBar() == 12);
+
+    // Exact valid extremes and typical values round-trip cleanly.
+    transport.setMetronome(false, 30, 2);
+    CHECK_FALSE(transport.metronomeEnabled());
+    CHECK(transport.bpm() == 30);
+    CHECK(transport.beatsPerBar() == 2);
+
+    transport.setMetronome(true, 137, 7);
+    CHECK(transport.metronomeEnabled());
+    CHECK(transport.bpm() == 137);
+    CHECK(transport.beatsPerBar() == 7);
+
+    // Optional offset: finite values accepted and clamped; non-finite ignored.
+    transport.setMetronomeOffsetSeconds(0.125);
+    CHECK(transport.metronomeOffsetSeconds() == Approx(0.125));
+    transport.setMetronomeOffsetSeconds(-0.25);
+    CHECK(transport.metronomeOffsetSeconds() == Approx(-0.25));
+    transport.setMetronomeOffsetSeconds(std::numeric_limits<double>::quiet_NaN());
+    transport.setMetronomeOffsetSeconds(std::numeric_limits<double>::infinity());
+    CHECK(transport.metronomeOffsetSeconds() == Approx(-0.25));
+    transport.setMetronomeOffsetSeconds(1e9);
+    CHECK(transport.metronomeOffsetSeconds() == Approx(ca::TakeTransport::kMaxMetronomeOffsetSeconds));
+    transport.setMetronomeOffsetSeconds(-1e9);
+    CHECK(transport.metronomeOffsetSeconds() == Approx(-ca::TakeTransport::kMaxMetronomeOffsetSeconds));
+    transport.setMetronomeOffsetSeconds(0.0);
+
+    // Clearing a take preserves the user's metronome settings and stays silent while idle.
+    transport.clear();
+    CHECK(transport.metronomeEnabled());
+    CHECK(transport.bpm() == 137);
+    CHECK(transport.beatsPerBar() == 7);
+
+    std::vector<float> outL(512, 0.25f);
+    std::vector<float> outR(512, -0.25f);
+    transport.processPlayback(outL.data(), outR.data(), outL.size(), 48000.0);
+    for (std::size_t i = 0; i < outL.size(); ++i) {
+        CHECK(outL[i] == 0.25f);
+        CHECK(outR[i] == -0.25f);
+    }
+}
+
+TEST_CASE("TakeTransport metronome clicks accurately during recording and playback with beat 1 accent",
+          "[take][transport][metronome][timing]")
+{
+    constexpr double kRate = 48000.0;
+    constexpr int kBpm = 120;         // exact 24000 samples / beat
+    constexpr int kBeatsPerBar = 4;
+    constexpr std::size_t kTotal = 120000; // 2.5 s -> 5 beats at 0, 24000, 48000, 72000, 96000
+    constexpr std::array<std::size_t, 5> kBlockPattern { 64, 128, 256, 513, 575 };
+
+    const std::vector<float> dryInput = makeSignal(kTotal, kRate);
+    std::vector<float> recOutL(kTotal, 0.0f);
+    std::vector<float> recOutR(kTotal, 0.0f);
+
+    ca::TakeTransport transport;
+    transport.setMetronome(true, kBpm, kBeatsPerBar);
+    REQUIRE(transport.startRecording(kRate));
+
+    std::size_t offset = 0;
+    std::size_t blockIdx = 0;
+    while (offset < kTotal) {
+        const std::size_t n = std::min(kBlockPattern[blockIdx % kBlockPattern.size()], kTotal - offset);
+        transport.processAudioBlock(dryInput.data() + offset,
+                                    recOutL.data() + offset,
+                                    recOutR.data() + offset,
+                                    n,
+                                    kRate,
+                                    true);
+        offset += n;
+        ++blockIdx;
+    }
+    transport.stopRecording();
+
+    // Dry capture must be bit-identical to input (never contains click).
+    REQUIRE(vectorsBitIdentical(transport.copySamples(), dryInput));
+    // L and R receive the exact same mono click.
+    REQUIRE(vectorsBitIdentical(recOutL, recOutR));
+
+    const auto recBursts = findClickBursts(recOutL);
+    REQUIRE(recBursts.size() == 5);
+    for (std::size_t b = 0; b < 5; ++b) {
+        CHECK(recBursts[b].onset == b * 24000);
+        // Tasteful, safe non-clipping level.
+        CHECK(recBursts[b].peak > 0.05f);
+        CHECK(recBursts[b].peak <= 0.30f);
+    }
+
+    // Beat 1 (index 0 and index 4) is accented: louder peak, higher RMS, higher pitch than beats 2..4.
+    CHECK(recBursts[0].peak == Approx(recBursts[4].peak).margin(1e-5f));
+    CHECK(recBursts[1].peak == Approx(recBursts[2].peak).margin(1e-5f));
+    CHECK(recBursts[1].peak == Approx(recBursts[3].peak).margin(1e-5f));
+    CHECK(recBursts[0].peak > recBursts[1].peak * 1.4f);
+    CHECK(recBursts[0].rms > recBursts[1].rms * 1.3f);
+    const double accentRate =
+        static_cast<double>(recBursts[0].zeroCrossings) / static_cast<double>(recBursts[0].end - recBursts[0].onset);
+    const double regularRate =
+        static_cast<double>(recBursts[1].zeroCrossings) / static_cast<double>(recBursts[1].end - recBursts[1].onset);
+    CHECK(accentRate > regularRate * 1.3);
+
+    // Playback produces the exact same clicks additively over the dry take.
+    REQUIRE(transport.play(0.0));
+    std::vector<float> playOutL(kTotal, 0.0f);
+    std::vector<float> playOutR(kTotal, 0.0f);
+    offset = 0;
+    blockIdx = 0;
+    while (offset < kTotal) {
+        const std::size_t n = std::min(kBlockPattern[(blockIdx + 2) % kBlockPattern.size()], kTotal - offset);
+        transport.processPlayback(playOutL.data() + offset, playOutR.data() + offset, n, kRate);
+        offset += n;
+        ++blockIdx;
+    }
+    CHECK_FALSE(transport.isPlaying());
+    REQUIRE(vectorsBitIdentical(playOutL, playOutR));
+
+    for (std::size_t i = 0; i < kTotal; ++i) {
+        CHECK(playOutL[i] == Approx(dryInput[i] + recOutL[i]).margin(1e-6f));
+    }
+}
+
+TEST_CASE("TakeTransport metronome keeps zero cumulative drift at fractional BPM and arbitrary time signatures",
+          "[take][transport][metronome][drift]")
+{
+    constexpr double kRate = 44100.0;
+    constexpr int kBpm = 137; // 19313.8686... samples/beat (non-integer)
+    constexpr int kBeatsPerBar = 3;
+    constexpr std::size_t kTotal = 441000; // 10.0 s -> 23 beats (k = 0..22)
+
+    const std::vector<float> silence(kTotal, 0.0f);
+    std::vector<float> outL(kTotal, 0.0f);
+    std::vector<float> outR(kTotal, 0.0f);
+
+    ca::TakeTransport transport;
+    transport.setMetronome(true, kBpm, kBeatsPerBar);
+    REQUIRE(transport.startRecording(kRate));
+
+    for (std::size_t offset = 0; offset < kTotal; offset += 257) {
+        const std::size_t n = std::min<std::size_t>(257, kTotal - offset);
+        transport.processAudioBlock(silence.data() + offset, outL.data() + offset, outR.data() + offset, n, kRate, true);
+    }
+    transport.stopRecording();
+
+    const auto bursts = findClickBursts(outL);
+    const double samplesPerBeat = (60.0 * kRate) / static_cast<double>(kBpm);
+    REQUIRE(bursts.size() == 23);
+    for (std::size_t k = 0; k < bursts.size(); ++k) {
+        const auto expectedOnset = static_cast<std::size_t>(std::llround(static_cast<double>(k) * samplesPerBeat));
+        CHECK(bursts[k].onset == expectedOnset);
+        if (k % kBeatsPerBar == 0)
+            CHECK(bursts[k].peak > bursts[1].peak * 1.4f);
+        else
+            CHECK(bursts[k].peak == Approx(bursts[1].peak).margin(1e-5f));
+    }
+
+    // Single large block spanning multiple beats at 300 BPM (5 beats in 1 second).
+    transport.setMetronome(true, 300, 5);
+    REQUIRE(transport.play(0.0));
+    std::vector<float> bigL(44100, 0.0f);
+    std::vector<float> bigR(44100, 0.0f);
+    transport.processPlayback(bigL.data(), bigR.data(), bigL.size(), kRate);
+    const auto bigBursts = findClickBursts(bigL);
+    REQUIRE(bigBursts.size() == 5);
+    for (std::size_t k = 0; k < 5; ++k)
+        CHECK(bigBursts[k].onset == static_cast<std::size_t>(std::llround(static_cast<double>(k) * (44100.0 * 60.0 / 300.0))));
+
+    // Optional positive and negative grid offsets preserve bar accents accurately.
+    transport.setMetronome(true, 120, 4);
+    transport.setMetronomeOffsetSeconds(0.1); // beat 1 at 4410, beat 2 at 26460
+    REQUIRE(transport.play(0.0));
+    std::fill(bigL.begin(), bigL.end(), 0.0f);
+    transport.processPlayback(bigL.data(), nullptr, bigL.size(), kRate);
+    const auto posOffsetBursts = findClickBursts(bigL);
+    REQUIRE(posOffsetBursts.size() == 2);
+    CHECK(posOffsetBursts[0].onset == 4410);
+    CHECK(posOffsetBursts[1].onset == 4410 + 22050);
+    CHECK(posOffsetBursts[0].peak > posOffsetBursts[1].peak * 1.4f);
+
+    // Negative offset (e.g. 0.1 s trimmed off front): beat 1 was at -0.1 s, so first audible click
+    // at +0.4 s is beat 2 (unaccented), and beat 1 of bar 2 lands at +1.9 s (accented).
+    transport.setMetronomeOffsetSeconds(-0.1);
+    REQUIRE(transport.play(0.0));
+    std::vector<float> negL(96000, 0.0f);
+    transport.processPlayback(negL.data(), nullptr, negL.size(), kRate);
+    const auto negOffsetBursts = findClickBursts(negL);
+    REQUIRE(negOffsetBursts.size() == 4);
+    CHECK(negOffsetBursts[0].onset == 17640);  // 0.4 s -> beat 2
+    CHECK(negOffsetBursts[1].onset == 39690);  // 0.9 s -> beat 3
+    CHECK(negOffsetBursts[2].onset == 61740);  // 1.4 s -> beat 4
+    CHECK(negOffsetBursts[3].onset == 83790);  // 1.9 s -> bar 2 beat 1 (accented)
+    CHECK(negOffsetBursts[3].peak > negOffsetBursts[0].peak * 1.4f);
+}
+
+TEST_CASE("TakeTransport metronome survives seek, pause, restart, live toggle, and stops cleanly at boundaries",
+          "[take][transport][metronome][boundaries][pause]")
+{
+    constexpr double kRate = 48000.0;
+    constexpr std::size_t kTakeSamples = 72040; // 1.50083 s -> beats at 0, 24000, 48000, 72000 (40 samples left)
+    const std::vector<float> silence(kTakeSamples, 0.0f);
+
+    ca::TakeTransport transport(1.5008333333333334); // cap matches kTakeSamples (72040)
+    transport.onDeviceAboutToStart(kRate, true);
+    transport.setMetronome(true, 120, 4);
+
+    // 1. Capture hitting the bounded limit mid-block stops metronome cleanly at cap sample.
+    REQUIRE(transport.startRecording(kRate));
+    constexpr std::size_t kBlock = 256;
+    std::vector<float> capTailL;
+    std::vector<float> capTailR;
+    std::size_t fed = 0;
+    while (fed < kTakeSamples) {
+        std::vector<float> outL(kBlock, 0.5f);
+        std::vector<float> outR(kBlock, -0.5f);
+        const std::size_t chunkStart = fed;
+        std::vector<float> in(kBlock, 0.0f);
+        transport.processAudioBlock(in.data(), outL.data(), outR.data(), kBlock, kRate, true);
+        if (chunkStart + kBlock > kTakeSamples) {
+            capTailL = outL;
+            capTailR = outR;
+        }
+        fed += kBlock;
+    }
+    CHECK_FALSE(transport.isRecording());
+    CHECK(transport.reachedLimit());
+    REQUIRE(transport.sampleCount() == kTakeSamples);
+    REQUIRE_FALSE(capTailL.empty());
+    const std::size_t capOffsetInBlock = kTakeSamples % kBlock; // 104
+    // Beat 4 at sample 72000 falls at index 64 inside the final 256-sample block, leaving 40 active samples [64, 104).
+    CHECK(std::fabs(capTailL[capOffsetInBlock - 1] - 0.5f) > 1e-4f);
+    for (std::size_t i = capOffsetInBlock; i < kBlock; ++i) {
+        CHECK(capTailL[i] == 0.5f);
+        CHECK(capTailR[i] == -0.5f);
+    }
+    // Next block after capture limit is strictly silent.
+    {
+        std::vector<float> postL(kBlock, 0.25f);
+        std::vector<float> postR(kBlock, -0.25f);
+        transport.processPlayback(postL.data(), postR.data(), kBlock, kRate);
+        for (std::size_t i = 0; i < kBlock; ++i) {
+            CHECK(postL[i] == 0.25f);
+            CHECK(postR[i] == -0.25f);
+        }
+    }
+
+    // 2. Pause mid-click is strictly silent while paused and resumes cleanly without leaking old tail.
+    REQUIRE(transport.play(0.0));
+    std::vector<float> bufL(128, 0.0f);
+    std::vector<float> bufR(128, 0.0f);
+    transport.processPlayback(bufL.data(), bufR.data(), 128, kRate); // beat 1 ringing
+    CHECK(std::any_of(bufL.begin(), bufL.end(), [](float s) { return std::fabs(s) > 0.05f; }));
+
+    transport.pause();
+    CHECK_FALSE(transport.isPlaying());
+    std::fill(bufL.begin(), bufL.end(), 0.2f);
+    std::fill(bufR.begin(), bufR.end(), -0.2f);
+    transport.processPlayback(bufL.data(), bufR.data(), 128, kRate);
+    for (std::size_t i = 0; i < 128; ++i) {
+        CHECK(bufL[i] == 0.2f);
+        CHECK(bufR[i] == -0.2f);
+    }
+
+    // Resume from paused position (sample 128): old beat-1 tail must NOT leak; beat 2 fires at 24000.
+    REQUIRE(transport.play(transport.positionSeconds()));
+    std::vector<float> resumeL(25000, 0.0f);
+    transport.processPlayback(resumeL.data(), nullptr, resumeL.size(), kRate);
+    CHECK(resumeL[0] == 0.0f);
+    CHECK(resumeL[100] == 0.0f);
+    const auto resumeBursts = findClickBursts(resumeL);
+    REQUIRE(resumeBursts.size() == 1);
+    CHECK(resumeBursts[0].onset == 24000 - 128);
+
+    // 3. Seek mid-playback silences any ringing click and triggers exact beat when seeking onto a beat.
+    REQUIRE(transport.play(0.0));
+    std::fill(bufL.begin(), bufL.end(), 0.0f);
+    transport.processPlayback(bufL.data(), nullptr, 128, kRate); // beat 1 ringing
+    transport.seek(0.25); // sample 12000 (mid-beat): must be silent, no stale tail
+    std::fill(bufL.begin(), bufL.end(), 0.0f);
+    transport.processPlayback(bufL.data(), nullptr, 128, kRate);
+    CHECK(std::all_of(bufL.begin(), bufL.end(), [](float s) { return s == 0.0f; }));
+
+    // Seek directly onto beat 3 (1.0 s = sample 48000): beat 3 triggers immediately at sample 0.
+    transport.seek(1.0);
+    std::fill(bufL.begin(), bufL.end(), 0.0f);
+    transport.processPlayback(bufL.data(), nullptr, 128, kRate);
+    CHECK(bufL[0] > 0.0f);
+    CHECK(std::any_of(bufL.begin(), bufL.end(), [](float s) { return std::fabs(s) > 0.05f; }));
+
+    // 4. Device restart mid-playback pauses cleanly and survives restart when resumed.
+    transport.onDeviceAboutToStart(kRate, true);
+    CHECK_FALSE(transport.isPlaying());
+    std::fill(bufL.begin(), bufL.end(), 0.1f);
+    transport.processPlayback(bufL.data(), nullptr, 128, kRate);
+    CHECK(std::all_of(bufL.begin(), bufL.end(), [](float s) { return s == 0.1f; }));
+
+    // Restart from 0.0 after device restart -> beat 1 accent fires at sample 0.
+    REQUIRE(transport.play(0.0));
+    std::vector<float> restartL(1200, 0.0f);
+    transport.processPlayback(restartL.data(), nullptr, restartL.size(), kRate);
+    const auto restartBursts = findClickBursts(restartL);
+    REQUIRE(restartBursts.size() == 1);
+    CHECK(restartBursts[0].onset == 0);
+    CHECK(restartBursts[0].peak > 0.18f);
+
+    // 5. Playback stops cleanly at the end of the take (tail untouched, subsequent blocks silent).
+    transport.seek(71936.0 / kRate); // 104 samples remain; beat 4 at 72000 -> index 64, active [64, 104)
+    std::vector<float> endL(256, 0.3f);
+    std::vector<float> endR(256, -0.3f);
+    transport.processPlayback(endL.data(), endR.data(), 256, kRate);
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(std::fabs(endL[64] - 0.3f) > 0.0f);
+    CHECK(std::fabs(endL[103] - 0.3f) > 1e-4f);
+    for (std::size_t i = 104; i < 256; ++i) {
+        CHECK(endL[i] == 0.3f);
+        CHECK(endR[i] == -0.3f);
+    }
+
+    // 6. Toggling metronome off mid-click silences immediately; toggling back on resumes on grid.
+    REQUIRE(transport.play(0.0));
+    std::fill(bufL.begin(), bufL.end(), 0.0f);
+    transport.processPlayback(bufL.data(), nullptr, 128, kRate);
+    CHECK(std::any_of(bufL.begin(), bufL.end(), [](float s) { return std::fabs(s) > 0.05f; }));
+    transport.setMetronome(false, 120, 4);
+    std::fill(bufL.begin(), bufL.end(), 0.0f);
+    transport.processPlayback(bufL.data(), nullptr, 128, kRate);
+    CHECK(std::all_of(bufL.begin(), bufL.end(), [](float s) { return s == 0.0f; }));
+    transport.setMetronome(true, 120, 4);
+    std::vector<float> toggledOnL(24000, 0.0f);
+    transport.processPlayback(toggledOnL.data(), nullptr, toggledOnL.size(), kRate);
+    const auto toggledBursts = findClickBursts(toggledOnL);
+    REQUIRE(toggledBursts.size() == 1);
+    CHECK(toggledBursts[0].onset == 24000 - 256);
+}
+
+TEST_CASE("TakeTransport metronome handles mono/aliased/null outputs, all sample rates, and rate mismatch",
+          "[take][transport][metronome][mono][rate]")
+{
+    for (const double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 }) {
+        DYNAMIC_SECTION("sample rate " << rate)
+        {
+            const std::size_t oneBeat = static_cast<std::size_t>(std::llround(rate * 0.5)); // 120 BPM
+            const std::size_t total = oneBeat * 2 + 256;
+            const std::vector<float> silence(total, 0.0f);
+
+            ca::TakeTransport transport;
+            transport.onDeviceAboutToStart(rate, true);
+            transport.setMetronome(true, 120, 4);
+            REQUIRE(transport.startRecording(rate));
+            transport.processCapture(silence.data(), silence.size(), rate, true);
+            transport.stopRecording();
+
+            // Stereo L/R reference.
+            REQUIRE(transport.play(0.0));
+            std::vector<float> stereoL(total, 0.0f);
+            std::vector<float> stereoR(total, 0.0f);
+            transport.processPlayback(stereoL.data(), stereoR.data(), total, rate);
+            REQUIRE(vectorsBitIdentical(stereoL, stereoR));
+
+            const auto bursts = findClickBursts(stereoL);
+            REQUIRE(bursts.size() == 3);
+            CHECK(bursts[0].onset == 0);
+            CHECK(bursts[1].onset == oneBeat);
+            CHECK(bursts[2].onset == oneBeat * 2);
+            CHECK(bursts[0].peak > bursts[1].peak * 1.4f);
+            CHECK(bursts[0].peak <= 0.30f);
+
+            // Aliased mono pointer (outL == outR) must NOT double-sum the click.
+            REQUIRE(transport.play(0.0));
+            std::vector<float> aliased(total, 0.0f);
+            transport.processPlayback(aliased.data(), aliased.data(), total, rate);
+            REQUIRE(vectorsBitIdentical(aliased, stereoL));
+
+            // Left-only and right-only mono outputs.
+            REQUIRE(transport.play(0.0));
+            std::vector<float> leftOnly(total, 0.0f);
+            transport.processPlayback(leftOnly.data(), nullptr, total, rate);
+            REQUIRE(vectorsBitIdentical(leftOnly, stereoL));
+
+            REQUIRE(transport.play(0.0));
+            std::vector<float> rightOnly(total, 0.0f);
+            transport.processPlayback(nullptr, rightOnly.data(), total, rate);
+            REQUIRE(vectorsBitIdentical(rightOnly, stereoL));
+
+            // Both null is safe and still finishes playback cleanly.
+            REQUIRE(transport.play(0.0));
+            transport.processPlayback(nullptr, nullptr, total, rate);
+            CHECK_FALSE(transport.isPlaying());
+
+            // Wrong-rate RT guard emits zero clicks.
+            const double wrongRate = (rate == 48000.0) ? 44100.0 : 48000.0;
+            REQUIRE(transport.play(0.0));
+            std::vector<float> badL(512, 0.25f);
+            std::vector<float> badR(512, -0.25f);
+            transport.processPlayback(badL.data(), badR.data(), badL.size(), wrongRate);
+            CHECK_FALSE(transport.isPlaying());
+            for (std::size_t i = 0; i < badL.size(); ++i) {
+                CHECK(badL[i] == 0.25f);
+                CHECK(badR[i] == -0.25f);
+            }
+        }
+    }
+}
+
+TEST_CASE("TakeTransport metronome is independent of monitor mute and never enters dry capture or Tap A",
+          "[take][transport][metronome][dry][router]")
+{
+    constexpr double kRate = 48000.0;
+    constexpr std::size_t kBlock = 512;
+    constexpr std::size_t kTotal = kBlock * 60; // 30720 samples (> 0.64 s -> beat 1 at 0, beat 2 at 24000)
+    const std::vector<float> rawInput = makeSignal(kTotal, kRate);
+
+    for (const bool monitorUnmuted : { false, true }) {
+        DYNAMIC_SECTION("monitor passthrough " << (monitorUnmuted ? "unmuted" : "muted"))
+        {
+            cc::DualPathRouter router;
+            router.prepare(kRate, static_cast<std::uint32_t>(kBlock));
+            router.setInputTrimDb(2.0f);
+            router.setDcFilterEnabled(true);
+            router.setMonitorPassthroughEnabled(monitorUnmuted);
+
+            ca::TakeTransport transport;
+            transport.onDeviceAboutToStart(kRate, true);
+            transport.setMetronome(true, 120, 4);
+            REQUIRE(transport.startRecording(kRate));
+
+            struct CaptureCtx {
+                ca::TakeTransport* transport;
+                double sampleRate;
+                bool inputConnected;
+            };
+
+            std::vector<float> outL(kTotal, 0.0f);
+            std::vector<float> outR(kTotal, 0.0f);
+
+            for (std::size_t offset = 0; offset < kTotal; offset += kBlock) {
+                cc::AudioBlockMetadata meta {};
+                meta.sampleRate = kRate;
+                meta.numSamples = static_cast<std::uint32_t>(kBlock);
+
+                CaptureCtx ctx { &transport, kRate, true };
+                const cc::TapACapture capture {
+                    &ctx,
+                    [](void* p, std::span<const float> chunk) noexcept {
+                        const auto* c = static_cast<const CaptureCtx*>(p);
+                        c->transport->processCapture(chunk.data(), chunk.size(), c->sampleRate, c->inputConnected);
+                    }
+                };
+
+                router.processBlock(rawInput.data() + offset,
+                                    outL.data() + offset,
+                                    outR.data() + offset,
+                                    static_cast<std::uint32_t>(kBlock),
+                                    meta,
+                                    &capture);
+                transport.processPlayback(outL.data() + offset, outR.data() + offset, kBlock, kRate);
+            }
+
+            transport.stopRecording();
+
+            // Tap A ring buffer and TakeTransport dry capture must be bit-identical (zero click!).
+            std::vector<float> tapA(kTotal, 0.0f);
+            REQUIRE(router.popTapASamples(std::span<float>(tapA)) == kTotal);
+            const std::vector<float> captured = transport.copySamples();
+            REQUIRE(vectorsBitIdentical(captured, tapA));
+
+            // L/R outputs match each other and contain clicks regardless of monitor mute state.
+            REQUIRE(vectorsBitIdentical(outL, outR));
+            std::vector<float> clickOnly(kTotal, 0.0f);
+            for (std::size_t i = 0; i < kTotal; ++i)
+                clickOnly[i] = monitorUnmuted ? (outL[i] - tapA[i]) : outL[i];
+
+            const auto bursts = findClickBursts(clickOnly);
+            REQUIRE(bursts.size() == 2);
+            CHECK(bursts[0].onset == 0);
+            CHECK(bursts[1].onset == 24000);
+            CHECK(bursts[0].peak > bursts[1].peak * 1.4f);
+        }
+    }
+}
+
+TEST_CASE("TakeTransport metronome RT callbacks perform zero heap allocations",
+          "[take][transport][metronome][rt][alloc]")
+{
+    const ScopedSilentViolationHandler silent;
+
+    constexpr double kRate = 48000.0;
+    constexpr std::size_t kBlock = 512;
+    const std::vector<float> input = makeSignal(kBlock, kRate);
+    std::vector<float> outL(kBlock, 0.0f);
+    std::vector<float> outR(kBlock, 0.0f);
+
+    // 0.6 s capture cap (28800 samples) -> crosses beats at 0 and 24000 and hits cap mid-block.
+    ca::TakeTransport transport(0.6);
+    transport.setMetronome(true, 120, 4);
+    REQUIRE(transport.startRecording(kRate));
+
+    std::uint64_t recordAllocs = 0;
+    {
+        const cc::RTAllocGuard guard;
+        cc::resetRealTimeAllocationCount();
+        for (int i = 0; i < 60; ++i) {
+            if (i == 10)
+                transport.setMetronome(true, 150, 3);
+            if (i == 20)
+                transport.setMetronomeOffsetSeconds(0.05);
+            if (i == 30) {
+                transport.setMetronome(true, 120, 4);
+                transport.setMetronomeOffsetSeconds(0.0);
+            }
+            std::fill(outL.begin(), outL.end(), 0.0f);
+            std::fill(outR.begin(), outR.end(), 0.0f);
+            transport.processAudioBlock(input.data(), outL.data(), outR.data(), kBlock, kRate, true);
+        }
+        recordAllocs = cc::getRealTimeAllocationCount();
+    }
+    REQUIRE(recordAllocs == 0);
+    CHECK_FALSE(transport.isRecording());
+    CHECK(transport.reachedLimit());
+
+    REQUIRE(transport.play(0.0));
+    std::uint64_t playbackAllocs = 0;
+    {
+        const cc::RTAllocGuard guard;
+        cc::resetRealTimeAllocationCount();
+        for (int i = 0; i < 65; ++i) {
+            if (i == 15)
+                transport.seek(0.49);
+            std::fill(outL.begin(), outL.end(), 0.0f);
+            std::fill(outR.begin(), outR.end(), 0.0f);
+            transport.processPlayback(outL.data(), outR.data(), kBlock, kRate);
+        }
+        playbackAllocs = cc::getRealTimeAllocationCount();
+    }
+    REQUIRE(playbackAllocs == 0);
+    CHECK_FALSE(transport.isPlaying());
+}
