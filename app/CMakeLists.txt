@@ -48,6 +48,7 @@ target_sources(Choralim
         src/Main.cpp
         src/AudioEngine.h
         src/AudioEngine.cpp
+        src/PluginPicker.h
         src/TakeTransport.h
         src/TakeSession.h
         src/TakeSession.cpp
@@ -56,10 +57,14 @@ target_sources(Choralim
         ${CHORALIM_SHELL_SHARED_HEADERS})
 
 target_include_directories(Choralim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CHORALIM_SHELL_SHARED_DIR})
+if(CHORALIM_BUILD_HOST)
+    target_sources(Choralim PRIVATE src/MonitorHostClient.h src/MonitorHostClient.cpp)
+endif()
 choralim_stage_onnx_runtime(Choralim)
 
 target_compile_definitions(Choralim
     PRIVATE
+        CHORALIM_WITH_MONITOR=$<BOOL:${CHORALIM_BUILD_HOST}>
         JUCE_WEB_BROWSER=1
         JUCE_USE_CURL=0
         JUCE_DISPLAY_SPLASH_SCREEN=0

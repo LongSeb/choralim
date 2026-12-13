@@ -19,6 +19,7 @@
   </script>
   <link rel="stylesheet" href="styles/tokens.css">
   <link rel="stylesheet" href="styles/studio.css">
+  <link rel="stylesheet" href="styles/monitor.css">
 </head>
 <body>
   <div class="studio-shell">
@@ -598,7 +599,7 @@
           <div class="subbar-left">
             <h1 class="subbar-title">Signal Routing</h1>
             <span class="subbar-sep" aria-hidden="true"></span>
-            <span class="subbar-desc">Pre-FX Dry DI split &amp; direct monitor bus</span>
+            <span class="subbar-desc">Dry recording and live monitoring</span>
           </div>
           <div class="subbar-right">
             <span class="runtime-status" id="runtimeBridgeBadge">
@@ -717,7 +718,7 @@
                 <div class="tap-header">
                   <div class="tap-identity">
                     <span class="tap-index mono is-di">TAP A</span>
-                    <h2 class="tap-route-title">Pre-FX Dry DI</h2>
+                    <h2 class="tap-route-title">Dry DI</h2>
                     <span class="tap-route-dest mono">&rarr; Pitch analysis</span>
                   </div>
 
@@ -767,7 +768,7 @@
                 <div class="tap-ledger mono">
                   <span class="ledger-item">32-BIT FLOAT</span>
                   <span class="ledger-sep" aria-hidden="true">&middot;</span>
-                  <span class="ledger-item">UNCOLORED PRE-FX</span>
+                  <span class="ledger-item">PRE-FX</span>
                   <span class="ledger-item" id="tapADropsVal" hidden></span>
                 </div>
               </article>
@@ -785,8 +786,9 @@
                     type="button"
                     class="pilot-jewel-btn"
                     id="tapBMonitorBtn"
+                    aria-labelledby="tapBRouteTitle tapBStatusLabel"
                     aria-pressed="false"
-                    title="Toggle Tap B Direct Monitor output">
+                    title="Toggle live monitoring. Use headphones with a microphone.">
                     <span class="pilot-bezel" aria-hidden="true">
                       <span class="pilot-lens" id="tapBJewel"></span>
                     </span>
@@ -852,7 +854,11 @@
             <h1 class="subbar-title">Record &amp; Transcribe</h1>
             <span id="takeSource" class="subbar-desc mono" hidden></span>
           </div>
-          <button type="button" class="btn-hairline is-muted" id="takeInput" hidden>Check input</button>
+          <div class="subbar-right">
+            <button type="button" class="btn-hairline" id="takeMonitor" hidden aria-pressed="false"
+                    aria-controls="tapBLane" title="Listen while recording. Use headphones with a microphone.">Monitor off</button>
+            <button type="button" class="btn-hairline is-muted" id="takeInput" hidden>Check input</button>
+          </div>
         </div>
 
         <div class="readiness-stage" id="recordUnavailable">
@@ -1017,5 +1023,6 @@
   </div>
 
   <script src="src/bridge.js"></script>
+  <script src="src/monitor.js"></script>
 </body>
 </html>

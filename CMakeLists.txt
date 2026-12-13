@@ -105,6 +105,19 @@ endif()
 
 if(CHORALIM_BUILD_HOST)
     add_subdirectory(host)
+    if(TARGET Choralim)
+        target_link_libraries(Choralim PRIVATE choralim::host_ipc)
+        # Refresh the two isolated helpers even if only the worker changed
+        # and the studio itself has no reason to relink.
+        add_custom_target(choralim-stage-host
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Choralim>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:choralim-scanner>" "$<TARGET_FILE:choralim-plugin-host>"
+                "$<TARGET_FILE_DIR:Choralim>"
+            DEPENDS choralim-scanner choralim-plugin-host
+            VERBATIM)
+        add_dependencies(Choralim choralim-stage-host)
+    endif()
 endif()
 
 if(CHORALIM_BUILD_TESTS)

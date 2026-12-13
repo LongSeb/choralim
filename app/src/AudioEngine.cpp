@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "AudioEngine.h"
+#include "MonitorHostClient.h"
 
 #include <choralim/core/rt_safety.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <array>
 #include <cmath>
 #include <span>
@@ -17,6 +19,8 @@ constexpr int kMaxInputChannelsNeeded = 32;  // expose all hardware inputs so us
 constexpr int kNumOutputChannelsNeeded = 2;  // stereo monitor bus (Tap B)
 constexpr double kFallbackSampleRate = 48000.0;
 constexpr int kFallbackBlockSize = 512;
+/// Matches choralim::host::kMonitorMaxBlockSamples; larger device blocks keep the dry monitor.
+constexpr std::size_t kMonitorScratchSamples = 8192;
 
 void clearChannel(float* channel, int numSamples) noexcept
 {
@@ -34,8 +38,12 @@ AudioEngine::AudioEngine()
       worker_(std::make_unique<shell::TapAWorker>("Choralim Calibration Worker",
                                                   *router_,
                                                   *calibrationSession_,
-                                                  sampleRate_))
+                                                  sampleRate_)),
+      monitorScratch_(std::make_unique<float[]>(kMonitorScratchSamples))
 {
+#if CHORALIM_WITH_MONITOR
+    monitor_ = std::make_unique<MonitorHostClient>();
+#endif
     // Device is not open until start() succeeds and audioDeviceAboutToStart() runs.
     takeTransport_->onDeviceStopped();
     // Tap B direct monitoring is opt-in (see header).
@@ -45,6 +53,10 @@ AudioEngine::AudioEngine()
 AudioEngine::~AudioEngine()
 {
     stop();
+    // The RT callback is unregistered; shut the monitor helper down before the scratch buffer.
+#if CHORALIM_WITH_MONITOR
+    monitor_.reset();
+#endif
 }
 
 juce::String AudioEngine::start(const juce::XmlElement* savedDeviceState)
@@ -184,7 +196,13 @@ float AudioEngine::getInputTrimDb() const noexcept { return router_->getInputTri
 void AudioEngine::setDcFilterEnabled(bool enabled) noexcept { router_->setDcFilterEnabled(enabled); }
 bool AudioEngine::isDcFilterEnabled() const noexcept { return router_->isDcFilterEnabled(); }
 
-void AudioEngine::setMonitorEnabled(bool enabled) noexcept { router_->setMonitorPassthroughEnabled(enabled); }
+void AudioEngine::setMonitorEnabled(bool enabled) noexcept
+{
+    router_->setMonitorPassthroughEnabled(enabled);
+#if CHORALIM_WITH_MONITOR
+    if (!enabled) monitor_->resetPipeline();
+#endif
+}
 bool AudioEngine::isMonitorEnabled() const noexcept { return router_->isMonitorPassthroughEnabled(); }
 
 void AudioEngine::clearClipFlag() noexcept { router_->clearClipFlag(); }
@@ -208,6 +226,71 @@ core::TelemetrySnapshot AudioEngine::getTelemetrySnapshot() const noexcept
 shell::TapAWorker::Stats AudioEngine::getWorkerStats() const noexcept
 {
     return worker_ != nullptr ? worker_->getStats() : shell::TapAWorker::Stats {};
+}
+
+//==============================================================================================
+// Tap B live monitor effect (message thread)
+//==============================================================================================
+void AudioEngine::loadMonitorPlugin(const juce::File& path)
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->load(path);
+#else
+    juce::ignoreUnused(path);
+#endif
+}
+
+void AudioEngine::unloadMonitorPlugin()
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->unload();
+#endif
+}
+
+void AudioEngine::bypassMonitorPlugin(bool bypassed)
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->setBypassed(bypassed);
+#else
+    juce::ignoreUnused(bypassed);
+#endif
+}
+
+void AudioEngine::showMonitorPluginEditor()
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->showEditor();
+#endif
+}
+
+double AudioEngine::monitorInsertDelayMs() const noexcept
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ && isMonitorEnabled())
+        return monitor_->insertDelayMs();
+#endif
+    return 0.0;
+}
+
+juce::var AudioEngine::monitorPluginState() const
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        return monitor_->state();
+#endif
+    auto* obj = new juce::DynamicObject();
+    const juce::var result(obj);
+    obj->setProperty("status", "error");
+    obj->setProperty("name", juce::String {});
+    obj->setProperty("path", juce::String {});
+    obj->setProperty("bypassed", false);
+    obj->setProperty("latencySamples", 0);
+    obj->setProperty("error", "This build of Choralim does not include the monitor effect host.");
+    return result;
 }
 
 std::uint64_t AudioEngine::getTapAConsumedSamples() const noexcept
@@ -491,14 +574,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
         TakeTransport* transport;
         double sampleRate;
         bool inputConnected;
+        float* monitorScratch;      // conditioned DI for the hosted monitor effect
+        std::size_t monitorFill;
     };
 
-    TakeCaptureContext captureCtx { takeTransport_.get(), currentSampleRate, inputConnected };
+    TakeCaptureContext captureCtx { takeTransport_.get(), currentSampleRate, inputConnected,
+                                    monitorScratch_.get(), 0 };
     const core::TapACapture tapACapture {
         &captureCtx,
         [](void* ctx, std::span<const float> chunk) noexcept {
-            const auto* c = static_cast<const TakeCaptureContext*>(ctx);
+            auto* c = static_cast<TakeCaptureContext*>(ctx);
             c->transport->processCapture(chunk.data(), chunk.size(), c->sampleRate, c->inputConnected);
+            // The router delivers the block in order as consecutive chunks.
+            const std::size_t room = kMonitorScratchSamples - std::min(c->monitorFill, kMonitorScratchSamples);
+            const std::size_t n = std::min(room, chunk.size());
+            if (n > 0)
+                std::memcpy(c->monitorScratch + c->monitorFill, chunk.data(), n * sizeof(float));
+            c->monitorFill += chunk.size();
         }
     };
 
@@ -510,6 +602,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
                           static_cast<std::uint32_t>(numSamples),
                           metadata,
                           &tapACapture);
+
+#if CHORALIM_WITH_MONITOR
+    // Tap B live monitor: replace the dry passthrough with the hosted effect's wet output. Skipped
+    // entirely while the monitor is muted (the router has already written silence), and falls back
+    // to the dry passthrough whenever the effect is not engaged.
+    if (monitor_ != nullptr && router_->isMonitorPassthroughEnabled()
+        && captureCtx.monitorFill == static_cast<std::size_t>(numSamples)
+        && static_cast<std::size_t>(numSamples) <= kMonitorScratchSamples) {
+        (void) monitor_->processRt(monitorScratch_.get(), monitorLeft, monitorRight, numSamples);
+    }
+#endif
 
     // Mix recorded take playback additively onto outputs 0/1 (preserving monitor passthrough).
     takeTransport_->processPlayback(monitorLeft,
@@ -545,6 +648,11 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     if (std::abs(previousSampleRate - sampleRate) > 0.5 && calibrationSession_->getSnapshot().active)
         calibrationSession_->cancelSession();
     calibrationSession_->setSampleRate(sampleRate);
+
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->setStreamFormat(sampleRate, blockSize);
+#endif
 
     updateInputSlot(device, false /* notifyTransport */);
     if (takeTransport_ != nullptr) {

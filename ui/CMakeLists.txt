@@ -7,7 +7,9 @@ juce_add_binary_data(ChoralimWebUI
         index.html
         styles/tokens.css
         styles/studio.css
+        styles/monitor.css
         src/bridge.js
+        src/monitor.js
 )
 
 set_target_properties(ChoralimWebUI PROPERTIES

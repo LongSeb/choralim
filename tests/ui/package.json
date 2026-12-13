@@ -2,7 +2,7 @@
   "name": "choralim-webview-tests",
   "private": true,
   "scripts": {
-    "test": "node --test bridge.test.cjs"
+    "test": "node --test bridge.test.cjs monitor.test.cjs"
   },
   "devDependencies": {
     "jsdom": "26.1.0"

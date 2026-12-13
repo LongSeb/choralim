@@ -120,6 +120,18 @@ if(CHORALIM_BUILD_PLUGIN)
     target_include_directories(choralim-plugin-tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../app/shared ${CMAKE_CURRENT_SOURCE_DIR}/../app/src)
     choralim_stage_onnx_runtime(choralim-plugin-tests)
+    if(CHORALIM_BUILD_HOST)
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/MonitorPaths.h"
+            CONTENT "constexpr auto workerPath = \"$<TARGET_FILE:choralim-plugin-host>\";\nconstexpr auto scannerPath = \"$<TARGET_FILE:choralim-scanner>\";\n")
+        add_dependencies(choralim-plugin-tests choralim-scanner choralim-plugin-host)
+        target_include_directories(choralim-plugin-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+        target_sources(choralim-plugin-tests PRIVATE test_monitor_worker.cpp ../app/src/MonitorHostClient.cpp)
+        target_compile_definitions(choralim-plugin-tests PRIVATE CHORALIM_WITH_MONITOR=1)
+        add_custom_command(TARGET choralim-plugin-tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:choralim-plugin-host>"
+                "$<TARGET_FILE_DIR:choralim-plugin-tests>" VERBATIM)
+        target_link_libraries(choralim-plugin-tests PRIVATE choralim::host_ipc)
+    endif()
 
     # ChoralimPlugin is the juce_add_plugin() shared-code static library. JUCE
     # module targets are normally linked PRIVATE to it (linking them again would

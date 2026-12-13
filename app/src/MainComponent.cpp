@@ -221,6 +221,13 @@ MainComponent::MainComponent()
                                           completion(take_.command(args.isEmpty() ? juce::var{} : args[0],
                                               calibrationSession().getSnapshot(), rate, output));
                                       })
+                 #if CHORALIM_WITH_MONITOR
+                  .withNativeFunction("monitorCommand",
+                                      [this](const Args& args, Completion completion) {
+                                          pluginPicker_->command(args.isEmpty() ? juce::var{} : args[0],
+                                                                 std::move(completion));
+                                      })
+                 #endif
                   .withNativeFunction("exportTake",
                                       [this](const Args& args, Completion completion) {
                                           exportTake(args.isEmpty() ? juce::String{} :
@@ -260,6 +267,9 @@ MainComponent::~MainComponent()
     saveSettings();
 
     // The native-function lambdas capture `this`; tear the browser down before anything they use.
+   #if CHORALIM_WITH_MONITOR
+    pluginPicker_.reset();
+   #endif
     exportChooser_.reset();
     exportCallback_ = {};
     webView_.reset();
@@ -305,6 +315,10 @@ void MainComponent::revealWebView()
 void MainComponent::timerCallback()
 {
     ++timerTicks_;
+   #if CHORALIM_WITH_MONITOR
+    if (timerTicks_ % kTelemetryWorkerDivider == 0)
+        pluginPicker_->tick();
+   #endif
     if (exportJob_.valid() && exportJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
             finishExport(exportJob_.get().getErrorMessage());
@@ -552,7 +566,7 @@ juce::var MainComponent::createStatePayload() const
     state->setProperty("deviceOpen", deviceStatus_.isOpen);
     state->setProperty("sampleRate", deviceStatus_.sampleRate);
     state->setProperty("bufferSize", deviceStatus_.bufferSize);
-    state->setProperty("latencyMs", deviceStatus_.latencyMs);
+    state->setProperty("latencyMs", deviceStatus_.latencyMs + engine_.monitorInsertDelayMs());
     state->setProperty("audioError", audioError_);
     state->setProperty("activeProfileName", profileName);
     state->setProperty("calibrated", calibrated);
@@ -573,7 +587,7 @@ juce::var MainComponent::createTelemetryPayload() const
     telemetry->setProperty("clipped", snapshot.clipped);
     telemetry->setProperty("sampleRate", deviceStatus_.sampleRate);
     telemetry->setProperty("bufferSize", deviceStatus_.bufferSize);
-    telemetry->setProperty("latencyMs", deviceStatus_.latencyMs);
+    telemetry->setProperty("latencyMs", deviceStatus_.latencyMs + engine_.monitorInsertDelayMs());
     telemetry->setProperty("tapADropped", static_cast<juce::int64>(snapshot.tapADroppedSamples));
     telemetry->setProperty("dcFilterEnabled", engine_.isDcFilterEnabled());
     telemetry->setProperty("inputTrimDb", static_cast<double>(engine_.getInputTrimDb()));

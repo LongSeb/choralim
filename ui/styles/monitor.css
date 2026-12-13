@@ -1,0 +1,176 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* One insert in the existing Tap B lane. The chassis stays quiet when the
+   output is muted, even if a plug-in is loaded and ready to use. */
+.signal-schematic-band:has(.monitor-insert) {
+  min-height: min-content;
+}
+
+/* Keep the readings and latency next to the meter and insert they describe. */
+.tap-lanes-column:has(.monitor-insert) .tap-lane {
+  gap: var(--space-3);
+}
+
+.tap-lanes-column:has(.monitor-insert) :is(.tap-header, .tap-ledger) {
+  margin-bottom: auto;
+}
+
+.lane-monitor:has(.monitor-insert) .pilot-jewel-btn {
+  min-width: 116px;
+}
+
+.lane-monitor:has(.monitor-insert) .pilot-status-text {
+  flex: 1;
+}
+
+@media (min-width: 860px) and (max-width: 1080px) {
+  .signal-schematic-band:has(.monitor-insert) {
+    grid-template-columns: 236px 96px minmax(0, 1fr);
+  }
+
+  .signal-schematic-band:has(.monitor-insert) .schematic-fork-column {
+    display: flex;
+  }
+
+  .signal-schematic-band:has(.monitor-insert) .input-stage-module {
+    padding: var(--space-4);
+    border-bottom: 0;
+    border-right: 1px solid var(--border-hairline);
+  }
+}
+
+.monitor-insert {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.insert-face {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-sm);
+  background: var(--hw-faceplate-surface);
+  box-shadow: var(--hw-faceplate-highlight);
+}
+
+.insert-path {
+  width: 100%;
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.insert-path path {
+  stroke: var(--border-emphasis);
+  transition: stroke var(--dur-instant) var(--ease-snap);
+}
+
+[data-route="direct"] .insert-through,
+[data-route="fx"] .insert-fx {
+  stroke: var(--ink-secondary);
+}
+
+.lane-monitor:not(.is-muted) [data-route="fx"] .insert-fx,
+.lane-monitor:not(.is-muted) [data-route="direct"] .insert-through {
+  stroke: var(--accent-primary);
+}
+
+.insert-display {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--border-hairline);
+}
+
+.insert-state,
+.insert-note {
+  color: var(--ink-muted-elevated);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.lane-monitor:not(.is-muted) [data-route="fx"] .insert-state {
+  color: var(--accent-primary-soft);
+}
+
+.insert-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.insert-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.insert-controls [data-action="editor"],
+.insert-controls [data-action="choose"] {
+  color: var(--accent-primary-soft);
+  border-color: var(--border-hairline-accent);
+  background: var(--accent-primary-wash-subtle);
+}
+
+.insert-controls [aria-pressed="true"] {
+  color: var(--ink-primary);
+  background: var(--surface-recessed);
+  border-color: var(--border-bright);
+  box-shadow: var(--hw-shadow-recess), inset 0 -2px var(--ink-secondary);
+}
+
+.insert-controls .btn-hairline[aria-disabled="true"] {
+  color: var(--ink-muted-elevated);
+  background: var(--surface-2);
+  border-color: var(--border-hairline);
+  cursor: wait;
+}
+
+.insert-controls .btn-hairline:active:not([aria-disabled="true"]) {
+  box-shadow: var(--hw-shadow-recess);
+}
+
+.insert-note {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.insert-error {
+  margin-top: var(--space-2);
+  color: var(--telemetry-warn);
+  overflow-wrap: anywhere;
+  user-select: text;
+  max-height: 4.35em;
+  overflow: auto;
+}
+
+@container (max-width: 560px) {
+  .insert-face {
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  .insert-display {
+    padding-left: var(--space-3);
+  }
+
+  .insert-controls {
+    grid-column: 1 / -1;
+  }
+}

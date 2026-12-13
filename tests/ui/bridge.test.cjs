@@ -602,6 +602,25 @@ function readyTake(overrides = {}) {
   });
 }
 
+test("Record can switch the monitor during a take without stopping capture", async t => {
+  const { id, calls, takeEvent } = await openStudio(t, "standalone", false,
+    { phase: "empty", revision: 1, durationSec: 0, notes: [], strings: [], waveform: [] });
+  id("tab-record").click();
+  takeEvent({ phase: "recording", revision: 2, durationSec: 2.3, positionSec: 2.3 });
+  const button = id("takeMonitor");
+  assert.equal(button.hidden, false);
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+  const start = calls.length;
+  button.click();
+  assert.equal(id("tapBMonitorBtn").getAttribute("aria-pressed"), "true");
+  assert.equal(button.getAttribute("aria-pressed"), "true");
+  button.click();
+  assert.equal(id("tapBMonitorBtn").getAttribute("aria-pressed"), "false");
+  assert.deepEqual(calls.slice(start).filter(c => c.name === "setMonitorEnabled").map(c => c.params[0]),
+    [true, false]);
+  assert.equal(calls.slice(start).some(c => c.name === "takeCommand"), false);
+});
+
 function keyDown(element, key, modifiers = {}) {
   element.dispatchEvent(new element.ownerDocument.defaultView.KeyboardEvent("keydown",
     { key, bubbles: true, cancelable: true, ...modifiers }));

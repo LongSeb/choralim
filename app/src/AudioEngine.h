@@ -7,12 +7,18 @@
 //             │     ├─► Tap A capture hook ──► TakeTransport::processCapture (bounded mono DI take)
 //             │     ├─► Tap A: lock-free SPSC ring ──► shell::TapAWorker (calibration worker)
 //             │     └─► Tap B: direct monitor to output channels 0/1 (opt-in, default off)
+//             ├─► Tap B live monitor (CHORALIM_WITH_MONITOR): conditioned DI ──► MonitorHostClient
+//             │     ──► crash-isolated choralim-plugin-host (VST3) ──► wet stereo replaces the
+//             │     dry passthrough on outputs 0/1. Only while monitoring is enabled; any worker
+//             │     failure, bypass or reconfigure falls back to the dry passthrough.
 //             └─► TakeTransport::processPlayback (additive mono mix to outputs 0/1 when playing)
 //
 // Threading contract
 //  * audioDeviceIOCallbackWithContext : RT audio thread. Zero allocations, locks, I/O, exceptions.
 //  * start / stop / getDeviceStatus / createDeviceStateXml / setInputChannelIndex /
 //    applyAudioConfig / getAudioDevicesJson : message thread.
+//  * loadMonitorPlugin / unloadMonitorPlugin / bypassMonitorPlugin / showMonitorPluginEditor /
+//    monitorPluginState : message thread.
 //  * other parameter setters / getters / telemetry : any thread (atomics).
 //
 // Selected input: the user picks a 0-based *hardware* input channel. JUCE hands the RT callback
@@ -34,6 +40,8 @@
 #include <memory>
 
 namespace choralim::app {
+
+class MonitorHostClient;
 
 /// Snapshot of the open audio device, queried on the message thread.
 struct DeviceStatus {
@@ -126,6 +134,18 @@ public:
 
     [[nodiscard]] juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager_; }
 
+    // ---- Tap B live monitor effect (message thread) -------------------------------------------
+    /// Loads an explicit VST3 path into the crash-isolated choralim-plugin-host helper. The wet
+    /// signal is heard only while setMonitorEnabled(true); the monitor mute always wins.
+    void loadMonitorPlugin(const juce::File& path);
+    void unloadMonitorPlugin();
+    void bypassMonitorPlugin(bool bypassed);
+    void showMonitorPluginEditor();
+    /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, latencySamples, error,
+    ///  editorVisible, lateBlocks, processedBlocks}
+    [[nodiscard]] juce::var monitorPluginState() const;
+    [[nodiscard]] double monitorInsertDelayMs() const noexcept;
+
 private:
     // juce::AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext(const float* const* inputChannelData,
@@ -159,6 +179,14 @@ private:
     // Declared after router_, calibrationSession_ and sampleRate_ so destruction stops the
     // worker thread before those references go out of scope.
     std::unique_ptr<shell::TapAWorker> worker_;
+
+    // Tap B live monitor. monitorScratch_ receives the conditioned DI from the Tap A capture hook
+    // (allocated once, kMonitorScratchSamples floats) so the effect hears exactly what Tap A
+    // records, independent of the monitor passthrough mute.
+#if CHORALIM_WITH_MONITOR
+    std::unique_ptr<MonitorHostClient> monitor_;
+#endif
+    std::unique_ptr<float[]> monitorScratch_;
     bool callbackRegistered_ = false;
 };
 

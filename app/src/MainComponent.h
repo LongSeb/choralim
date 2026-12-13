@@ -9,6 +9,9 @@
 #pragma once
 
 #include "AudioEngine.h"
+#if CHORALIM_WITH_MONITOR
+#include "PluginPicker.h"
+#endif
 #include "TakeSession.h"
 
 #include <choralim/shell/CalibrationBridge.h>
@@ -69,6 +72,9 @@ private:
     // Declared before webView_: the browser's native-function lambdas reference the bridge.
     std::unique_ptr<shell::CalibrationBridge> calibrationBridge_;
     std::unique_ptr<StudioWebView> webView_;
+   #if CHORALIM_WITH_MONITOR
+    std::unique_ptr<PluginPicker> pluginPicker_ = std::make_unique<PluginPicker>(engine_);
+   #endif
     std::unique_ptr<juce::FileChooser> exportChooser_;
     ExportCallback exportCallback_;
     std::future<juce::Result> exportJob_;

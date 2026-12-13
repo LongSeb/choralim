@@ -300,7 +300,9 @@
       const resultId = this.nextPromiseId++;
       return new Promise((resolve, reject) => {
         // A native save picker may stay open until the player returns.
-        const timer = name === "exportTake" ? null : setTimeout(() => {
+        const picker = name === "exportTake" ||
+          (name === "monitorCommand" && params[0]?.action === "choose");
+        const timer = picker ? null : setTimeout(() => {
           if (this.pendingPromises.has(resultId)) {
             this.pendingPromises.delete(resultId);
             reject(new Error("Native function timed out: " + name));
@@ -407,6 +409,9 @@
   }
 
   const bridge = new JuceNativeBridge();
+  if (window.__JUCE__?.initialisationData?.__juce__functions?.includes("monitorCommand")) {
+    window.choralimMonitorCommand = request => bridge.invoke("monitorCommand", request);
+  }
   let takeStudio = null; // Only installed when the standalone host advertises take support.
 
   /* ------------------------------------------------------------------------
@@ -1062,7 +1067,7 @@
           dom.tapBIsolationNote.textContent = "PRE-FX INSERT \u00B7 ISOLATED FROM TAP A";
         }
       } else {
-        dom.tapBRouteTitle.textContent = "Direct Monitor";
+        dom.tapBRouteTitle.textContent = window.choralimMonitorCommand ? "Input monitor" : "Direct Monitor";
         dom.tapBRouteDest.textContent = "\u2192 Hardware Out";
         dom.tapBModeVal.textContent = state.monitorEnabled ? "Direct Passthrough" : "Monitor Muted";
         dom.tapBModeSub.textContent = hasLiveAudio ? "Hardware Output" : "Output Bus (Idle)";
@@ -1085,6 +1090,11 @@
     }
 
     const monitorMuted = !monitorLit;
+    const recordMonitor = document.getElementById("takeMonitor");
+    recordMonitor.hidden = !takeStudio || isDaw;
+    recordMonitor.disabled = !hasLiveAudio;
+    recordMonitor.setAttribute("aria-pressed", String(monitorLit));
+    recordMonitor.textContent = monitorLit ? "Monitor on" : "Monitor off";
     if (dom.tapBLane) dom.tapBLane.classList.toggle("is-muted", monitorMuted);
     if (dom.busPipeMonitor) dom.busPipeMonitor.classList.toggle("is-muted", monitorMuted);
     if (dom.busArrowMonitor) dom.busArrowMonitor.classList.toggle("is-muted", monitorMuted);
@@ -4212,7 +4222,7 @@
         if (state.hostMode === "daw") return;
         const next = !state.monitorEnabled;
         setMonitorEnabled(next, true);
-        announce("Direct Monitor " + (next ? "enabled" : "muted"));
+        announce("Input monitor " + (next ? "enabled" : "muted"));
       });
     }
   }
@@ -4284,6 +4294,8 @@
           applyNativeState(initial);
           if (initial.take && state.hostMode === "standalone") {
             takeStudio = createTakeStudio(initial.take);
+            document.getElementById("takeMonitor").addEventListener("click", () => dom.tapBMonitorBtn.click());
+            renderHostAndRuntimeMode();
             bridge.on("take", takeStudio.update);
             takeStudio.refresh();
             renderCalibrationTunerReadouts();
