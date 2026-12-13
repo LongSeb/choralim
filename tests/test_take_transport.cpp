@@ -690,3 +690,139 @@ TEST_CASE("TakeTransport captures bit-identical Tap A audio through DualPathRout
     CHECK(vectorsBitIdentical(monL, lastTapABlock));
     CHECK(vectorsBitIdentical(monR, lastTapABlock));
 }
+
+namespace {
+struct Segment {
+    std::size_t sourceStart = 0;
+    std::size_t length = 0;
+};
+} // namespace
+
+TEST_CASE("TakeTransport renders a non-destructive timeline and restores the original capture bit-identically",
+          "[take][transport][timeline]")
+{
+    constexpr double kRate = 48000.0;
+    const std::size_t total = 4800;
+    const std::vector<float> input = makeSignal(total, kRate);
+    ca::TakeTransport transport(0.15); // 7200-sample cap
+
+    CHECK_FALSE(transport.setTimeline(std::vector<Segment>{{0, 10}}, 0)); // no take
+    REQUIRE(transport.startRecording(kRate));
+    transport.processCapture(input.data(), input.size(), kRate, true);
+    CHECK_FALSE(transport.setTimeline(std::vector<Segment>{{0, 10}}, 0)); // still recording
+    transport.stopRecording();
+    REQUIRE(transport.sourceSampleCount() == total);
+    REQUIRE(transport.capacitySamples() == 7200);
+
+    // Invalid timelines change nothing.
+    for (const auto& bad : {std::vector<Segment>{}, std::vector<Segment>{{0, 0}},
+                            std::vector<Segment>{{4000, 1000}}, std::vector<Segment>{{4800, 1}},
+                            std::vector<Segment>{{0, 4800}, {0, 2401}}}) {
+        CHECK_FALSE(transport.setTimeline(bad, 0));
+        CHECK_FALSE(transport.timelineEdited());
+        CHECK(vectorsBitIdentical(transport.copySamples(), input));
+    }
+
+    // Contiguous clips (splits only) are the original capture and keep playback running.
+    REQUIRE(transport.play(0.0));
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, 1000}, {1000, 3800}}, 0));
+    CHECK(transport.isPlaying());
+    CHECK_FALSE(transport.timelineEdited());
+
+    // Delete [1000, 2000): playback pauses, playhead moves to the requested sample.
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, 1000}, {2000, 2800}}, 1500));
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(transport.timelineEdited());
+    CHECK(transport.sampleCount() == 3800);
+    CHECK(transport.sourceSampleCount() == total);
+    CHECK(transport.positionSample() == 1500);
+    CHECK(transport.durationSeconds() == Approx(3800.0 / kRate));
+    const auto edited = transport.copySamples();
+    REQUIRE(edited.size() == 3800);
+    const std::size_t fade = 144; // kJoinFadeSeconds at 48 kHz
+    CHECK(std::equal(input.begin(), input.begin() + 1000, edited.begin()));
+    CHECK(std::equal(input.begin() + 2000 + fade, input.end(), edited.begin() + 1000 + fade));
+    // The join crossfades from the audio that followed the outgoing clip to the incoming clip.
+    CHECK(edited[1000] == Approx(input[1000] * (1.0f - 0.5f / fade) + input[2000] * (0.5f / fade)).margin(1e-6));
+    for (std::size_t k = 0; k < fade; ++k)
+        CHECK(std::fabs(edited[1000 + k]) <= 0.81f);
+
+    // Playback reads the rendered timeline without allocating.
+    REQUIRE(transport.play(0.0));
+    std::vector<float> played(4096, 0.0f);
+    {
+        const ScopedSilentViolationHandler silent;
+        const cc::RTAllocGuard guard;
+        cc::resetRealTimeAllocationCount();
+        transport.processPlayback(played.data(), nullptr, played.size(), kRate);
+        CHECK(cc::getRealTimeAllocationCount() == 0);
+    }
+    CHECK(std::equal(edited.begin(), edited.end(), played.begin()));
+    CHECK(std::all_of(played.begin() + 3800, played.end(), [](float s) { return s == 0.0f; }));
+    CHECK_FALSE(transport.isPlaying());
+
+    // Paste-style growth up to the cap is allowed; beyond it is refused without change.
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, 4800}, {0, 2400}}, 99999));
+    CHECK(transport.sampleCount() == 7200);
+    CHECK(transport.positionSample() == 7200);
+    CHECK_FALSE(transport.setTimeline(std::vector<Segment>{{0, 4800}, {0, 2401}}, 0));
+    CHECK(transport.sampleCount() == 7200);
+
+    // A trimmed take fades in and out from silence at its new edges.
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{1000, 2000}}, 0));
+    const auto trimmed = transport.copySamples();
+    REQUIRE(trimmed.size() == 2000);
+    CHECK(trimmed.front() == Approx(input[1000] * (0.5f / fade)).margin(1e-6));
+    CHECK(trimmed.back() == Approx(input[2999] * (0.5f / fade)).margin(1e-6));
+    CHECK(std::equal(input.begin() + 1000 + fade, input.begin() + 3000 - fade, trimmed.begin() + fade));
+
+    // Returning to the original timeline restores the capture bit for bit.
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, 2000}, {2000, 2800}}, 10));
+    CHECK_FALSE(transport.timelineEdited());
+    CHECK(vectorsBitIdentical(transport.copySamples(), input));
+    CHECK(transport.positionSample() == 10);
+    CHECK(transport.peakEnvelope(16).size() == 16);
+
+    transport.clear();
+    CHECK_FALSE(transport.timelineEdited());
+    CHECK(transport.sourceSampleCount() == 0);
+    CHECK(transport.peakEnvelope(16).empty());
+}
+
+TEST_CASE("TakeTransport timeline swaps are race-free while the RT thread keeps calling playback",
+          "[take][transport][timeline][concurrency]")
+{
+    constexpr double kRate = 48000.0;
+    const std::size_t total = 9600;
+    const std::vector<float> input = makeSignal(total, kRate);
+    ca::TakeTransport transport(1.0);
+    REQUIRE(transport.startRecording(kRate));
+    transport.processCapture(input.data(), input.size(), kRate, true);
+    transport.stopRecording();
+
+    std::atomic<bool> running{true};
+    std::thread rt([&] {
+        std::vector<float> out(64);
+        while (running.load(std::memory_order_acquire)) {
+            transport.processPlayback(out.data(), nullptr, out.size(), kRate);
+            for (float s : out)
+                if (!(std::fabs(s) <= 1.0f))
+                    std::abort();
+            std::fill(out.begin(), out.end(), 0.0f);
+        }
+    });
+    for (int i = 0; i < 200; ++i) {
+        const std::size_t cut = 100 + static_cast<std::size_t>(i) * 40;
+        if (i % 3 == 0)
+            REQUIRE(transport.setTimeline(std::vector<Segment>{{0, total}}, 0));
+        else
+            REQUIRE(transport.setTimeline(std::vector<Segment>{{cut, total - cut}, {0, cut}}, 0));
+        (void) transport.play(0.0);
+        std::this_thread::yield();
+        (void) transport.copySamples();
+    }
+    running.store(false, std::memory_order_release);
+    rt.join();
+    transport.clear();
+    CHECK(transport.sampleCount() == 0);
+}

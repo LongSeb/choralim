@@ -17,6 +17,8 @@ class TakeTransport;
 
 // Message thread. A take freezes its recording-time tuning. The analysis task
 // owns independent copies and cannot reach the audio device, browser or session.
+// Timeline edits are non-destructive: the TabDocument owns clips, notes and one
+// undo history, and the transport renders those clips from the untouched capture.
 class TakeSession {
 public:
     explicit TakeSession(TakeTransport& transport) : transport_(transport) {}
@@ -37,8 +39,13 @@ private:
         core::TabDocument tab;
         std::vector<float> waveform;
     };
+    enum class Rollback { abandon, redo, undo };
+    static constexpr std::size_t kWaveformBins = 1024;
     static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile,
-                          int singleString);
+                          int singleString, std::size_t capacity);
+    /// Renders the document's clips into the transport after a timeline-changing edit,
+    /// undo or redo, and reverts the document if the audio cannot follow.
+    void syncTimeline(const core::TimelineEditResult& edit, Rollback rollback);
     void transcribe();
     void advance();
     void apply(const juce::var& request, const core::CalibrationSnapshot& calibration,

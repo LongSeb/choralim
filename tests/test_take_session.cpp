@@ -234,3 +234,189 @@ TEST_CASE("Per-string MIDI retains tuning offsets and releases a ringing note be
     CHECK(std::abs(notes[2].getTimeStamp() - 0.75) < 0.001);
     CHECK(std::abs(notes[3].getTimeStamp() - 1.5) < 0.001);
 }
+
+namespace {
+juce::var timelineRequest(const char* action, std::initializer_list<std::pair<const char*, double>> fields)
+{
+    auto value = request(action);
+    for (const auto& [name, number] : fields)
+        value.getDynamicObject()->setProperty(name, number);
+    return value;
+}
+
+std::vector<double> noteOnsets(const juce::var& state)
+{
+    std::vector<double> out;
+    for (int i = 0; i < state["notes"].size(); ++i)
+        out.push_back(static_cast<double>(state["notes"][i]["onsetSec"]));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::vector<float> decodeWav(const ca::TakeExport& wav)
+{
+    juce::TemporaryFile file(".wav");
+    REQUIRE(wav.write(file.getFile()).wasOk());
+    auto input = file.getFile().createInputStream();
+    std::unique_ptr<juce::AudioFormatReader> reader(juce::WavAudioFormat{}.createReaderFor(input.release(), true));
+    REQUIRE(reader != nullptr);
+    const auto length = static_cast<int>(reader->lengthInSamples);
+    juce::AudioBuffer<float> decoded(1, length);
+    REQUIRE(reader->read(&decoded, 0, length, 0, true, false));
+    return {decoded.getReadPointer(0), decoded.getReadPointer(0) + length};
+}
+}
+
+TEST_CASE("Timeline edits keep audio, waveform, playhead, notes and exports in sync through undo and redo")
+{
+    constexpr int rate = 48000;
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    auto send = [&](const juce::var& r) { return session.command(r, snapshot, rate, true); };
+    auto record = request("record");
+    record.getDynamicObject()->setProperty("singleString", 3);
+    REQUIRE(send(record)["phase"].toString() == "recording");
+    std::vector<float> take(72000);
+    for (int start : {9600, 38400}) {
+        for (int i = 0; i < 24000; ++i) {
+            const double t = i / 48000.0;
+            for (int k = 1; k <= 8; ++k)
+                take[static_cast<std::size_t>(start + i)] += static_cast<float>(
+                    0.2 * std::sin(2.0 * std::numbers::pi * 415.305 * k * t) * std::exp(-3.0 * t) / k);
+        }
+    }
+    transport.processCapture(take.data(), take.size(), rate);
+    send(request("stop"));
+    const auto ready = finishAnalysis(session);
+    REQUIRE(ready["phase"].toString() == "ready");
+    REQUIRE(ready["notes"].size() == 2);
+    CHECK(ready["splits"].size() == 0);
+    CHECK(static_cast<double>(ready["clipboardSeconds"]) == 0.0);
+    CHECK_FALSE(static_cast<bool>(ready["canUndo"]));
+    const auto original = noteOnsets(ready);
+    REQUIRE(std::abs(original[0] - 0.2) < 0.03);
+    REQUIRE(std::abs(original[1] - 0.8) < 0.03);
+
+    // A split adds a boundary without touching audio or notes.
+    auto state = send(timelineRequest("split", {{"seconds", 0.5}}));
+    REQUIRE(state["splits"].size() == 1);
+    CHECK(static_cast<double>(state["splits"][0]) == 0.5);
+    CHECK(static_cast<double>(state["durationSec"]) == 1.5);
+    CHECK(static_cast<bool>(state["canUndo"]));
+    CHECK(static_cast<int>(state["revision"]) > static_cast<int>(ready["revision"]));
+    CHECK(decodeWav(session.snapshotForExport("wav")) == take);
+
+    // Edits are refused during playback and leave the take untouched.
+    REQUIRE(static_cast<bool>(send(request("play"))["playing"]));
+    state = send(timelineRequest("deleteRange", {{"startSec", 0.1}, {"endSec", 0.7}}));
+    CHECK(state["error"].toString().contains("Pause"));
+    CHECK(static_cast<double>(state["durationSec"]) == 1.5);
+    CHECK(static_cast<bool>(state["playing"]));
+    send(request("pause"));
+
+    // Removing the whole take is never allowed.
+    state = send(timelineRequest("deleteRange", {{"startSec", 0.0}, {"endSec", 1.5}}));
+    CHECK(state["error"].toString().isNotEmpty());
+    CHECK(static_cast<double>(state["durationSec"]) == 1.5);
+
+    // Delete the first note: later audio and the second note move 0.6 s earlier together.
+    send(timelineRequest("seek", {{"seconds", 1.0}}));
+    state = send(timelineRequest("deleteRange", {{"startSec", 0.1}, {"endSec", 0.7}}));
+    INFO(state["error"].toString().toStdString());
+    REQUIRE(state["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(state["durationSec"]) - 0.9) < 1e-9);
+    CHECK(std::abs(static_cast<double>(state["positionSec"]) - 0.4) < 1e-9);
+    REQUIRE(state["notes"].size() == 1);
+    CHECK(std::abs(noteOnsets(state)[0] - (original[1] - 0.6)) < 1e-9);
+    REQUIRE(state["splits"].size() == 1);
+    CHECK(std::abs(static_cast<double>(state["splits"][0]) - 0.1) < 1e-9);
+    CHECK(state["waveform"].size() == 1024);
+    CHECK(state["waveform"] != ready["waveform"]);
+
+    const auto edited = decodeWav(session.snapshotForExport("wav"));
+    REQUIRE(edited.size() == 43200);
+    CHECK(std::equal(take.begin(), take.begin() + 4800, edited.begin()));        // before the join
+    CHECK(std::equal(take.begin() + 33600 + 480, take.end(), edited.begin() + 4800 + 480)); // after the fade
+    std::vector<float> played(edited.size());
+    send(timelineRequest("seek", {{"seconds", 0.0}}));
+    REQUIRE(static_cast<bool>(send(request("play"))["playing"]));
+    transport.processPlayback(played.data(), nullptr, played.size(), rate);
+    CHECK(played == edited);
+    CHECK_FALSE(transport.isPlaying());
+
+    const auto midiOf = [&] {
+        const auto midi = session.snapshotForExport("midi");
+        juce::MemoryInputStream input(midi.midi.data(), midi.midi.size(), false);
+        juce::MidiFile file;
+        REQUIRE(file.readFrom(input));
+        file.convertTimestampTicksToSeconds();
+        const auto* track = file.getTrack(3);
+        REQUIRE(track->getNumEvents() >= 2);
+        return track->getEventPointer(0)->message.getTimeStamp();
+    };
+    CHECK(std::abs(midiOf() - noteOnsets(state)[0]) < 0.001);
+    const auto pdf = session.snapshotForExport("pdf");
+    REQUIRE(pdf.score);
+    REQUIRE(std::count_if(pdf.score->notes.begin(), pdf.score->notes.end(),
+                          [](const auto& n) { return n.position.has_value(); }) == 1);
+
+    // A tab correction after the timeline edit joins the same history.
+    auto fix = request("edit");
+    fix.getDynamicObject()->setProperty("id", state["notes"][0]["id"]);
+    fix.getDynamicObject()->setProperty("stringNumber", 2);
+    fix.getDynamicObject()->setProperty("fret", 18);
+    const auto corrected = send(fix);
+    REQUIRE(corrected["error"].toString().isEmpty());
+    CHECK(corrected["ascii"].toString().contains("2|-18-"));
+
+    state = send(request("undo"));
+    CHECK(static_cast<double>(state["durationSec"]) == static_cast<double>(corrected["durationSec"]));
+    CHECK_FALSE(state["ascii"].toString().contains("2|-18-"));
+    state = send(request("undo"));
+    CHECK(static_cast<double>(state["durationSec"]) == 1.5);
+    CHECK(noteOnsets(state) == original);
+    CHECK(state["waveform"] == ready["waveform"]);
+    CHECK(decodeWav(session.snapshotForExport("wav")) == take); // bit-identical original
+    state = send(request("undo"));
+    CHECK(state["splits"].size() == 0);
+    CHECK_FALSE(static_cast<bool>(state["canUndo"]));
+
+    send(request("redo"));
+    send(request("redo"));
+    state = send(request("redo"));
+    CHECK_FALSE(static_cast<bool>(state["canRedo"]));
+    CHECK(state["ascii"] == corrected["ascii"]);
+    CHECK(std::abs(static_cast<double>(state["durationSec"]) - 0.9) < 1e-9);
+    CHECK(decodeWav(session.snapshotForExport("wav")) == edited);
+
+    // Copy, paste and the two-second capture cap.
+    state = send(timelineRequest("copy", {{"startSec", 0.0}, {"endSec", 0.9}}));
+    CHECK(std::abs(static_cast<double>(state["clipboardSeconds"]) - 0.9) < 1e-9);
+    state = send(timelineRequest("paste", {{"seconds", 0.9}}));
+    REQUIRE(state["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(state["durationSec"]) - 1.8) < 1e-9);
+    CHECK(state["notes"].size() == 2);
+    CHECK(decodeWav(session.snapshotForExport("wav")).size() == 86400);
+    state = send(timelineRequest("paste", {{"seconds", 0.0}}));
+    CHECK(state["error"].toString().isNotEmpty());
+    CHECK(std::abs(static_cast<double>(state["durationSec"]) - 1.8) < 1e-9);
+
+    // Move the pasted copy to the front, then trim to it.
+    state = send(timelineRequest("move", {{"startSec", 0.9}, {"endSec", 1.8}, {"seconds", 0.0}}));
+    REQUIRE(state["error"].toString().isEmpty());
+    CHECK(state["notes"].size() == 2);
+    state = send(timelineRequest("trim", {{"startSec", 0.0}, {"endSec", 0.9}}));
+    REQUIRE(state["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(state["durationSec"]) - 0.9) < 1e-9);
+    REQUIRE(state["notes"].size() == 1);
+    CHECK(decodeWav(session.snapshotForExport("wav")).size() == 43200);
+
+    // Discarding the take releases the timeline; a new take starts unedited.
+    send(request("clear"));
+    CHECK_FALSE(transport.timelineEdited());
+    state = send(request("get"));
+    CHECK(state["splits"].size() == 0);
+    CHECK_FALSE(static_cast<bool>(state["canUndo"]));
+}

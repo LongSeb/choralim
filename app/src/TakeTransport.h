@@ -11,7 +11,7 @@
 //  * Message thread (serialized caller):
 //      startRecording(), stopRecording(), play(), pause(), seek(), clear(),
 //      copySamples(), error(), onDeviceAboutToStart(), onDeviceStopped(),
-//      setDeviceSampleRate(), setInputConnected()
+//      setDeviceSampleRate(), setInputConnected(), setTimeline(), peakEnvelope()
 //
 // Synchronization design
 //  * Sample storage is allocated once on the message thread in startRecording() for up to
@@ -21,6 +21,15 @@
 //    reconfiguration transitions state_ away from Recording/Playing and spins/yields until
 //    rtInFlight_ reaches 0 (quiesce), guaranteeing a full happens-before barrier with zero
 //    locks on the RT thread and zero races on stopRecording() -> copySamples() handoff.
+//
+// Non-destructive timeline
+//  * The captured recording in samples_ is never modified after capture stops. setTimeline()
+//    renders an ordered list of source segments into a separate edited buffer on the message
+//    thread, pausing and quiescing playback before the swap, so the RT callbacks keep reading
+//    one contiguous buffer through activeData_ / writtenSamples_ exactly as for a raw take.
+//  * The edited buffer is allocated once, at the capture cap, before any state changes; an
+//    allocation failure leaves the transport untouched. An identity timeline (for example only
+//    splits) plays the original capture directly, bit for bit.
 #pragma once
 
 #include <choralim/core/rt_safety.hpp>
@@ -48,6 +57,8 @@ public:
     static constexpr double kDefaultMaxDurationSeconds = 120.0;
     static constexpr double kMaxSampleRate = 384000.0;
     static constexpr double kSampleRateToleranceHz = 0.5;
+    /// Crossfade applied at discontinuous clip joins and at trimmed take edges.
+    static constexpr double kJoinFadeSeconds = 0.003;
 
     explicit TakeTransport(double maxDurationSeconds = kDefaultMaxDurationSeconds) noexcept
         : maxDurationSeconds_(sanitizeMaxDuration(maxDurationSeconds))
@@ -108,6 +119,7 @@ public:
         // Stop any active playback and quiesce RT before reconfiguring storage.
         state_.store(State::Idle, std::memory_order_seq_cst);
         waitForRtQuiesce();
+        resetTimelineStorage();
 
         try {
             samples_.assign(maxSamples, 0.0f);
@@ -273,7 +285,132 @@ public:
         limitReached_.store(false, std::memory_order_release);
         clearError();
 
+        resetTimelineStorage();
         std::vector<float>{}.swap(samples_);
+    }
+
+    // ---- Non-destructive timeline (message thread) -------------------------------------------
+
+    /// Number of samples in the immutable original capture (0 while recording or empty).
+    [[nodiscard]] std::size_t sourceSampleCount() const noexcept
+    {
+        const State currentState = state_.load(std::memory_order_acquire);
+        if (currentState == State::Idle || currentState == State::Recording)
+            return 0;
+        return timelineEdited_ ? sourceSamples_ : writtenSamples_.load(std::memory_order_acquire);
+    }
+
+    /// Maximum timeline length in samples (the capture cap for the current take).
+    [[nodiscard]] std::size_t capacitySamples() const noexcept
+    {
+        return maxSamples_.load(std::memory_order_acquire);
+    }
+
+    /// Current playback position in samples of the active timeline.
+    [[nodiscard]] std::size_t positionSample() const noexcept
+    {
+        const State currentState = state_.load(std::memory_order_acquire);
+        if (currentState == State::Idle || currentState == State::Recording)
+            return 0;
+        const std::size_t pending = pendingSeekSample_.load(std::memory_order_acquire);
+        const std::size_t pos =
+            (pending != kNoPendingSeek) ? pending : playheadSamples_.load(std::memory_order_acquire);
+        return std::min(pos, writtenSamples_.load(std::memory_order_acquire));
+    }
+
+    [[nodiscard]] bool timelineEdited() const noexcept { return timelineEdited_; }
+
+    /// Replaces the playable timeline with `segments`, an ordered range of objects exposing
+    /// `sourceStart` and `length` in samples of the original capture. Pauses playback (never
+    /// resumes it) and places the playhead at `playheadSample`. Returns false with no change
+    /// when there is no stopped take, a segment is out of bounds or empty, the total exceeds the
+    /// capture cap, or the edited buffer cannot be allocated.
+    template <class Segments>
+    bool setTimeline(const Segments& segments, std::size_t playheadSample)
+    {
+        const State currentState = state_.load(std::memory_order_acquire);
+        if (currentState == State::Idle || currentState == State::Recording)
+            return false;
+        const std::size_t source = sourceSampleCount();
+        const std::size_t capacity = maxSamples_.load(std::memory_order_acquire);
+        if (source == 0 || source > samples_.size())
+            return false;
+
+        std::vector<Span> next;
+        std::size_t total = 0;
+        for (const auto& segment : segments) {
+            const std::size_t start = static_cast<std::size_t>(segment.sourceStart);
+            const std::size_t length = static_cast<std::size_t>(segment.length);
+            if (length == 0 || start >= source || length > source - start || length > capacity - total)
+                return false;
+            if (!next.empty() && next.back().start + next.back().length == start)
+                next.back().length += length; // contiguous clips render as one span
+            else
+                next.push_back({start, length});
+            total += length;
+        }
+        if (next.empty())
+            return false;
+
+        const bool identity = next.size() == 1 && next.front().start == 0 && next.front().length == source;
+        if (identity ? !timelineEdited_ : (timelineEdited_ && next == spans_)) {
+            // Audio is unchanged (for example a split): keep playback and position untouched.
+            if (!isPlaying())
+                seekSample(playheadSample);
+            return true;
+        }
+
+        if (!identity && edited_.size() < capacity) {
+            try {
+                std::vector<float> storage(capacity, 0.0f);
+                // Not yet visible to RT: edited_ is only published below, after quiescing.
+                pauseAndQuiesce();
+                edited_.swap(storage);
+            } catch (...) {
+                setMessageError("Not enough memory to edit this take.");
+                return false;
+            }
+        }
+
+        pauseAndQuiesce();
+        const std::size_t sourceCount = source;
+        if (identity) {
+            activeData_.store(samples_.data(), std::memory_order_release);
+            writtenSamples_.store(source, std::memory_order_release);
+            timelineEdited_ = false;
+            spans_.clear();
+        } else {
+            renderSpans(next, sourceCount);
+            sourceSamples_ = sourceCount;
+            timelineEdited_ = true;
+            spans_ = std::move(next);
+            activeData_.store(edited_.data(), std::memory_order_release);
+            writtenSamples_.store(total, std::memory_order_release);
+        }
+        pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
+        playheadSamples_.store(std::min(playheadSample, writtenSamples_.load(std::memory_order_acquire)),
+                               std::memory_order_release);
+        return true;
+    }
+
+    /// Peak envelope of the active timeline in `bins` equal slices (message thread).
+    [[nodiscard]] std::vector<float> peakEnvelope(std::size_t bins) const
+    {
+        const State currentState = state_.load(std::memory_order_acquire);
+        if (currentState == State::Idle || currentState == State::Recording)
+            return {};
+        const std::size_t count = writtenSamples_.load(std::memory_order_acquire);
+        const float* data = timelineEdited_ ? edited_.data() : samples_.data();
+        bins = std::min(bins, count);
+        std::vector<float> peaks(bins);
+        for (std::size_t i = 0; i < bins; ++i) {
+            float peak = 0.0f;
+            const std::size_t end = (i + 1) * count / bins;
+            for (std::size_t j = i * count / bins; j < end; ++j)
+                peak = std::max(peak, std::fabs(data[j]));
+            peaks[i] = std::min(1.0f, peak);
+        }
+        return peaks;
     }
 
     // ---- Status & safe sample snapshot ------------------------------------------------------
@@ -322,7 +459,7 @@ public:
         return static_cast<double>(pos) / sr;
     }
 
-    /// Returns a standalone copy of the captured mono take once recording has stopped
+    /// Returns a standalone copy of the active (possibly edited) mono timeline once recording has stopped
     /// (including after reaching the bounded duration limit or while playing back).
     /// Returns an empty vector while recording is still active or when no audio is stored.
     [[nodiscard]] std::vector<float> copySamples() const
@@ -332,12 +469,13 @@ public:
             return {};
 
         const std::size_t written = writtenSamples_.load(std::memory_order_acquire);
-        const std::size_t count = std::min(written, samples_.size());
+        const auto& active = timelineEdited_ ? edited_ : samples_;
+        const std::size_t count = std::min(written, active.size());
         if (count == 0)
             return {};
 
-        return std::vector<float>(samples_.begin(),
-                                  samples_.begin() + static_cast<std::ptrdiff_t>(count));
+        return std::vector<float>(active.begin(),
+                                  active.begin() + static_cast<std::ptrdiff_t>(count));
     }
 
     [[nodiscard]] std::string error() const
@@ -634,6 +772,71 @@ private:
 
     static constexpr std::size_t kNoPendingSeek = (std::numeric_limits<std::size_t>::max)();
 
+    struct Span {
+        std::size_t start = 0;
+        std::size_t length = 0;
+        bool operator==(const Span&) const = default;
+    };
+
+    void pauseAndQuiesce() noexcept
+    {
+        State expected = State::Playing;
+        (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst);
+        waitForRtQuiesce();
+    }
+
+    void seekSample(std::size_t sample) noexcept
+    {
+        pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
+        playheadSamples_.store(std::min(sample, writtenSamples_.load(std::memory_order_acquire)),
+                               std::memory_order_release);
+    }
+
+    void resetTimelineStorage() noexcept
+    {
+        timelineEdited_ = false;
+        sourceSamples_ = 0;
+        spans_.clear();
+        std::vector<float>{}.swap(edited_);
+    }
+
+    // Message thread, RT quiesced and not reading edited_. Concatenates spans of the original
+    // capture and crossfades each discontinuous join with the audio that originally followed
+    // the outgoing span, so joins neither click nor dip. Trimmed edges fade from/to silence.
+    void renderSpans(const std::vector<Span>& spans, std::size_t sourceCount) noexcept
+    {
+        const double rate = takeSampleRate_.load(std::memory_order_acquire);
+        const auto fadeLength = static_cast<std::size_t>(std::max(1.0, std::round(rate * kJoinFadeSeconds)));
+        const float* src = samples_.data();
+        float* out = edited_.data();
+        std::size_t cursor = 0;
+        for (std::size_t i = 0; i < spans.size(); ++i) {
+            const Span& span = spans[i];
+            std::memcpy(out + cursor, src + span.start, span.length * sizeof(float));
+            const std::size_t fade = std::min(fadeLength, span.length);
+            if (i == 0) {
+                if (span.start > 0)
+                    for (std::size_t k = 0; k < fade; ++k)
+                        out[k] *= static_cast<float>((static_cast<double>(k) + 0.5) / static_cast<double>(fade));
+            } else {
+                const Span& prev = spans[i - 1];
+                const std::size_t tail = prev.start + prev.length;
+                for (std::size_t k = 0; k < fade; ++k) {
+                    const float gain = static_cast<float>((static_cast<double>(k) + 0.5) / static_cast<double>(fade));
+                    const float outgoing = tail + k < sourceCount ? src[tail + k] : 0.0f;
+                    out[cursor + k] = out[cursor + k] * gain + outgoing * (1.0f - gain);
+                }
+            }
+            cursor += span.length;
+        }
+        const Span& last = spans.back();
+        if (last.start + last.length < sourceCount) {
+            const std::size_t fade = std::min(fadeLength, last.length);
+            for (std::size_t k = 0; k < fade; ++k)
+                out[cursor - 1 - k] *= static_cast<float>((static_cast<double>(k) + 0.5) / static_cast<double>(fade));
+        }
+    }
+
     class RtInFlightGuard {
     public:
         explicit RtInFlightGuard(std::atomic<std::uint32_t>& counter) noexcept CHORALIM_NONBLOCKING
@@ -748,7 +951,11 @@ private:
     const double maxDurationSeconds_ = kDefaultMaxDurationSeconds;
 
     // Message-thread-owned backing storage (never mutated while RT can observe it).
-    std::vector<float> samples_;
+    std::vector<float> samples_;   // immutable original capture once recording stops
+    std::vector<float> edited_;    // rendered non-destructive timeline (capacity = capture cap)
+    std::vector<Span> spans_;      // merged source spans currently rendered into edited_
+    std::size_t sourceSamples_ = 0;
+    bool timelineEdited_ = false;
     std::string messageError_;
 
     // Shared control / RT state on its own cache line.

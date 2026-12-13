@@ -2,19 +2,147 @@
 #include <choralim/core/tab_document.hpp>
 #include <choralim/core/fretboard_solver.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
+#include <variant>
 #include <utility>
 
 namespace choralim::core {
 namespace {
+
+constexpr double kMaxSampleRate = 384000.0;
+constexpr double kDefaultCapSeconds = 120.0;
+constexpr double kEndpointToleranceSec = 1e-6;
+constexpr double kBoundaryEpsSec = 1e-9;
+constexpr double kMinNoteDurationSec = 1e-4;
+
 void validate(TabPosition p, int strings)
 {
     if (p.stringNumber < 1 || p.stringNumber > strings || p.fret < 0 || p.fret > 24)
         throw std::invalid_argument("Choose a string on this guitar and a fret from 0 to 24.");
 }
+
+std::vector<TimelineClip> sliceClips(const std::vector<TimelineClip>& clips,
+                                     std::size_t startSample,
+                                     std::size_t endSample)
+{
+    std::vector<TimelineClip> out;
+    if (startSample >= endSample)
+        return out;
+    std::size_t cursor = 0;
+    for (const auto& clip : clips) {
+        const std::size_t clipBegin = clip.timelineStart;
+        const std::size_t clipEnd = clipBegin + clip.length;
+        if (clipEnd <= startSample)
+            continue;
+        if (clipBegin >= endSample)
+            break;
+        const std::size_t overlapBegin = std::max(clipBegin, startSample);
+        const std::size_t overlapEnd = std::min(clipEnd, endSample);
+        const std::size_t len = overlapEnd - overlapBegin;
+        if (len == 0)
+            continue;
+        const std::size_t srcOffset = overlapBegin - clipBegin;
+        out.push_back(TimelineClip{clip.sourceStart + srcOffset, len, cursor});
+        cursor += len;
+    }
+    return out;
 }
+
+std::vector<TimelineClip> concatClips(std::initializer_list<const std::vector<TimelineClip>*> parts)
+{
+    std::size_t totalCount = 0;
+    for (const auto* part : parts)
+        totalCount += part->size();
+    if (totalCount > TabDocument::kMaxTimelineClips)
+        throw std::length_error("Too many timeline clips; undo or simplify edits before adding more.");
+    std::vector<TimelineClip> out;
+    out.reserve(totalCount);
+    std::size_t cursor = 0;
+    for (const auto* part : parts) {
+        for (auto clip : *part) {
+            clip.timelineStart = cursor;
+            cursor += clip.length;
+            out.push_back(clip);
+        }
+    }
+    return out;
+}
+
+void appendSlicedNotes(std::vector<TabNote>& dest,
+                       const std::vector<TabNote>& source,
+                       double startSec,
+                       double endSec,
+                       double shiftSec,
+                       bool openUpperBound,
+                       bool clampOffsetToEnd,
+                       bool assignFreshIds,
+                       int& nextId)
+{
+    for (const auto& note : source) {
+        if (!note.position)
+            continue;
+        const double onsetCheck = note.onsetSec + kBoundaryEpsSec;
+        if (onsetCheck < startSec)
+            continue;
+        if (!openUpperBound && onsetCheck >= endSec)
+            continue;
+
+        TabNote copy = note;
+        const double minOnset = std::max(0.0, startSec + shiftSec);
+        copy.onsetSec = std::max(minOnset, note.onsetSec + shiftSec);
+
+        double rawOffset = note.offsetSec;
+        if (clampOffsetToEnd && rawOffset > endSec)
+            rawOffset = endSec;
+        copy.offsetSec = rawOffset + shiftSec;
+
+        if (copy.offsetSec <= copy.onsetSec) {
+            const double maxEnd = clampOffsetToEnd ? (endSec + shiftSec) : (copy.onsetSec + kMinNoteDurationSec);
+            if (maxEnd > copy.onsetSec + 1e-7)
+                copy.offsetSec = std::min(maxEnd, copy.onsetSec + kMinNoteDurationSec);
+            else
+                continue;
+        }
+        if (assignFreshIds) {
+            if (nextId == std::numeric_limits<int>::max())
+                throw std::length_error("Too many notes in this take.");
+            copy.id = nextId++;
+        }
+        dest.push_back(std::move(copy));
+    }
+}
+
+// Notes move in time after a timeline edit, so chords are regrouped exactly as
+// the constructor groups inference, except a string collision opens a new chord.
+void rebuildChords(std::vector<TabNote>& notes) noexcept
+{
+    std::stable_sort(notes.begin(), notes.end(),
+                     [](const TabNote& a, const TabNote& b) { return a.onsetSec < b.onsetSec; });
+    double anchor = -1.0;
+    int chord = 0;
+    unsigned occupied = 0;
+    const double tolerance = SolverOptions{}.chordOnsetToleranceSec;
+    for (auto& note : notes) {
+        if (!note.position) {
+            note.chord = chord;
+            continue;
+        }
+        const unsigned mask = 1u << note.position->stringNumber;
+        if (anchor < 0.0 || note.onsetSec - anchor > tolerance || (occupied & mask) != 0) {
+            anchor = note.onsetSec;
+            ++chord;
+            occupied = 0;
+        }
+        occupied |= mask;
+        note.chord = chord;
+    }
+}
+
+} // namespace
 
 TabDocument::TabDocument(int stringCount, std::vector<TranscribedNote> notes)
     : stringCount_(stringCount)
@@ -49,48 +177,486 @@ TabDocument::TabDocument(int stringCount, std::vector<TranscribedNote> notes)
         notes_.push_back({static_cast<int>(notes_.size()) + 1, chord, note.onsetSec, note.offsetSec,
                           note.velocity, source.position, std::move(source.alternatives), pos});
     }
+    nextNoteId_ = static_cast<int>(notes_.size()) + 1;
+}
+
+TabDocument::TabDocument(int stringCount,
+                         std::vector<TranscribedNote> notes,
+                         double sampleRate,
+                         std::size_t sourceSamples,
+                         std::size_t maxSamples)
+    : TabDocument(stringCount, std::move(notes))
+{
+    if (!std::isfinite(sampleRate) || !(sampleRate > 0.0) || sampleRate > kMaxSampleRate)
+        throw std::invalid_argument("Invalid timeline sample rate.");
+    if (sourceSamples == 0)
+        throw std::invalid_argument("Timeline requires at least one audio sample.");
+    std::size_t resolvedCap = maxSamples;
+    if (resolvedCap == 0) {
+        const double defaultRaw = std::round(kDefaultCapSeconds * sampleRate);
+        const auto defaultCap = static_cast<std::size_t>(std::max(1.0, defaultRaw));
+        resolvedCap = std::max(sourceSamples, defaultCap);
+    } else if (sourceSamples > resolvedCap) {
+        throw std::invalid_argument("Recorded take exceeds maximum timeline capacity.");
+    }
+    sampleRate_ = sampleRate;
+    sourceSamples_ = sourceSamples;
+    maxSamples_ = resolvedCap;
+    totalSamples_ = sourceSamples;
+    clips_.push_back(TimelineClip{0, sourceSamples, 0});
+}
+
+std::vector<double> TabDocument::splits() const
+{
+    std::vector<double> out;
+    if (!(sampleRate_ > 0.0) || clips_.size() <= 1)
+        return out;
+    out.reserve(clips_.size() - 1);
+    for (std::size_t i = 1; i < clips_.size(); ++i)
+        out.push_back(static_cast<double>(clips_[i].timelineStart) / sampleRate_);
+    return out;
+}
+
+TabNote* TabDocument::findNote(int id) noexcept
+{
+    if (id < 1)
+        return nullptr;
+    for (auto& note : notes_)
+        if (note.id == id)
+            return &note;
+    return nullptr;
+}
+
+void TabDocument::pushHistory(HistoryEntry entry)
+{
+    // Reserve first so a failed allocation leaves the redo branch intact.
+    history_.reserve(cursor_ + 1);
+    history_.erase(history_.begin() + static_cast<std::ptrdiff_t>(cursor_), history_.end());
+    history_.push_back(std::move(entry));
+
+    const auto weight = [](const HistoryEntry& e) noexcept -> std::size_t {
+        const auto* t = std::get_if<TimelineEditRecord>(&e);
+        return t ? t->before.notes.size() + t->after.notes.size() : 0;
+    };
+    std::size_t retainedNotes = 0;
+    for (const auto& e : history_)
+        retainedNotes += weight(e);
+    std::size_t drop = history_.size() > kMaxHistoryEntries ? history_.size() - kMaxHistoryEntries : 0;
+    for (std::size_t i = 0; i < drop; ++i)
+        retainedNotes -= weight(history_[i]);
+    // Always keep the newest entry so the edit just made can be undone.
+    while (retainedNotes > kMaxHistorySnapshotNotes && drop + 1 < history_.size())
+        retainedNotes -= weight(history_[drop++]);
+    history_.erase(history_.begin(), history_.begin() + static_cast<std::ptrdiff_t>(drop));
+    cursor_ = history_.size();
+}
+
+void TabDocument::discardRedo() noexcept
+{
+    history_.erase(history_.begin() + static_cast<std::ptrdiff_t>(cursor_), history_.end());
+}
+
+void TabDocument::requireTimeline() const
+{
+    if (!(sampleRate_ > 0.0) || totalSamples_ == 0 || clips_.empty())
+        throw std::logic_error("Timeline editing requires an active audio take.");
+}
+
+std::size_t TabDocument::toSampleIndex(double seconds) const
+{
+    if (!std::isfinite(seconds))
+        throw std::invalid_argument("Expected a finite timeline position.");
+    const double dur = durationSeconds();
+    if (seconds < -kEndpointToleranceSec || seconds > dur + kEndpointToleranceSec)
+        throw std::invalid_argument("Timeline position is outside the take.");
+    const double clamped = std::clamp(seconds, 0.0, dur);
+    const double raw = std::round(clamped * sampleRate_);
+    if (raw <= 0.0)
+        return 0;
+    if (raw >= static_cast<double>(totalSamples_))
+        return totalSamples_;
+    return static_cast<std::size_t>(raw);
+}
+
+std::pair<std::size_t, std::size_t> TabDocument::toRange(double startSec, double endSec) const
+{
+    const std::size_t startSample = toSampleIndex(startSec);
+    const std::size_t endSample = toSampleIndex(endSec);
+    if (endSample <= startSample)
+        throw std::invalid_argument("Select a non-empty time range within the take.");
+    return {startSample, endSample};
+}
+
+TabDocument::Clipboard TabDocument::captureClipboard(std::size_t startSample,
+                                                     std::size_t endSample) const
+{
+    Clipboard clip;
+    clip.clips = sliceClips(clips_, startSample, endSample);
+    clip.totalSamples = endSample - startSample;
+    const double aSec = static_cast<double>(startSample) / sampleRate_;
+    const double bSec = static_cast<double>(endSample) / sampleRate_;
+    int dummyId = 0;
+    appendSlicedNotes(clip.notes,
+                      notes_,
+                      aSec,
+                      bSec,
+                      -aSec,
+                      /*openUpperBound=*/(endSample == totalSamples_),
+                      /*clampOffsetToEnd=*/true,
+                      /*assignFreshIds=*/false,
+                      dummyId);
+    return clip;
+}
+
+TabDocument::TimelineSnapshot TabDocument::captureSnapshot(std::size_t playheadSample) const
+{
+    return TimelineSnapshot{
+        clips_,
+        totalSamples_,
+        notes_,
+        nextNoteId_,
+        std::min(playheadSample, totalSamples_),
+    };
+}
+
+void TabDocument::applySnapshot(const TimelineSnapshot& snapshot)
+{
+    // Copy before assigning so an allocation failure leaves the document unchanged.
+    auto clips = snapshot.clips;
+    auto notes = snapshot.notes;
+    clips_ = std::move(clips);
+    notes_ = std::move(notes);
+    totalSamples_ = snapshot.totalSamples;
+    nextNoteId_ = snapshot.nextNoteId;
+}
+
+TimelineEditResult TabDocument::commitTimelineEdit(std::size_t beforePlayhead,
+                                                   std::vector<TimelineClip> nextClips,
+                                                   std::size_t nextTotalSamples,
+                                                   std::vector<TabNote> nextNotes,
+                                                   int nextNoteId,
+                                                   std::size_t nextPlayhead,
+                                                   bool notesChanged)
+{
+    if (notesChanged)
+        rebuildChords(nextNotes);
+    const std::size_t clampedNextPlayhead = std::min(nextPlayhead, nextTotalSamples);
+
+    // Everything that can throw happens before the document changes.
+    TimelineEditRecord record;
+    record.before = captureSnapshot(beforePlayhead);
+    record.after = TimelineSnapshot{nextClips, nextTotalSamples, nextNotes, nextNoteId, clampedNextPlayhead};
+    pushHistory(std::move(record));
+
+    clips_ = std::move(nextClips);
+    totalSamples_ = nextTotalSamples;
+    notes_ = std::move(nextNotes);
+    nextNoteId_ = nextNoteId;
+    return TimelineEditResult{true, clampedNextPlayhead};
 }
 
 void TabDocument::change(int id, std::optional<TabPosition> next)
 {
-    if (id < 1 || static_cast<std::size_t>(id) > notes_.size())
+    auto* note = findNote(id);
+    if (note == nullptr)
         throw std::invalid_argument("Select a note in this take.");
-    const auto index = static_cast<std::size_t>(id - 1);
-    auto& note = notes_[index];
-    if (!note.position)
+    if (!note->position)
         throw std::invalid_argument("That note has been removed.");
-    if (note.position == next)
+    if (note->position == next)
         return;
     if (next) {
         validate(*next, stringCount_);
         for (const auto& other : notes_)
-            if (other.id != id && other.chord == note.chord && other.position &&
+            if (other.id != id && other.chord == note->chord && other.position &&
                 other.position->stringNumber == next->stringNumber)
                 throw std::invalid_argument("That string is already in use in this chord.");
     }
-    history_.resize(cursor_);
-    history_.push_back({index, *note.position, next});
-    ++cursor_;
-    note.position = next;
+    pushHistory(TabEditRecord{id, *note->position, next});
+    note->position = next;
 }
 
 void TabDocument::edit(int id, TabPosition position) { change(id, position); }
 void TabDocument::remove(int id) { change(id, std::nullopt); }
 
-void TabDocument::undo()
+TimelineEditResult TabDocument::split(double seconds, std::size_t playheadSample)
 {
-    if (canUndo()) {
-        const auto& cmd = history_[--cursor_];
-        notes_[cmd.index].position = cmd.before;
-    }
+    requireTimeline();
+    const std::size_t splitSample = toSampleIndex(seconds);
+    if (splitSample == 0 || splitSample >= totalSamples_)
+        throw std::invalid_argument("Choose a split point inside the take.");
+    const std::size_t clampedPlayhead = std::min(playheadSample, totalSamples_);
+    const bool alreadySplit = std::any_of(clips_.begin(), clips_.end(),
+                                          [splitSample](const TimelineClip& c) {
+                                              return c.timelineStart == splitSample;
+                                          });
+    if (alreadySplit)
+        return TimelineEditResult{false, clampedPlayhead};
+
+    auto left = sliceClips(clips_, 0, splitSample);
+    auto right = sliceClips(clips_, splitSample, totalSamples_);
+    auto nextClips = concatClips({&left, &right});
+    return commitTimelineEdit(clampedPlayhead, std::move(nextClips), totalSamples_, notes_,
+                              nextNoteId_, clampedPlayhead, /*notesChanged=*/false);
 }
 
-void TabDocument::redo()
+void TabDocument::copy(double startSec, double endSec)
 {
-    if (canRedo()) {
-        const auto& cmd = history_[cursor_++];
-        notes_[cmd.index].position = cmd.after;
+    requireTimeline();
+    const auto [startSample, endSample] = toRange(startSec, endSec);
+    clipboard_ = captureClipboard(startSample, endSample);
+}
+
+TimelineEditResult TabDocument::deleteRange(double startSec, double endSec, std::size_t playheadSample)
+{
+    requireTimeline();
+    const auto [startSample, endSample] = toRange(startSec, endSec);
+    if (startSample == 0 && endSample == totalSamples_)
+        throw std::invalid_argument("Cannot remove the entire take. Discard the take instead.");
+
+    auto leftClips = sliceClips(clips_, 0, startSample);
+    auto rightClips = sliceClips(clips_, endSample, totalSamples_);
+    auto nextClips = concatClips({&leftClips, &rightClips});
+
+    const std::size_t removed = endSample - startSample;
+    const std::size_t nextTotal = totalSamples_ - removed;
+    const double aSec = static_cast<double>(startSample) / sampleRate_;
+    const double bSec = static_cast<double>(endSample) / sampleRate_;
+    const double durSec = durationSeconds();
+
+    std::vector<TabNote> nextNotes;
+    nextNotes.reserve(notes_.size());
+    int nextId = nextNoteId_;
+    if (startSample > 0) {
+        appendSlicedNotes(nextNotes, notes_, 0.0, aSec, 0.0,
+                          /*openUpperBound=*/false, /*clampOffsetToEnd=*/true,
+                          /*assignFreshIds=*/false, nextId);
     }
+    if (endSample < totalSamples_) {
+        appendSlicedNotes(nextNotes, notes_, bSec, durSec, -(bSec - aSec),
+                          /*openUpperBound=*/true, /*clampOffsetToEnd=*/false,
+                          /*assignFreshIds=*/false, nextId);
+    }
+
+    const std::size_t beforePlayhead = std::min(playheadSample, totalSamples_);
+    std::size_t nextPlayhead = beforePlayhead;
+    if (beforePlayhead >= endSample)
+        nextPlayhead = beforePlayhead - removed;
+    else if (beforePlayhead >= startSample)
+        nextPlayhead = startSample;
+    nextPlayhead = std::min(nextPlayhead, nextTotal);
+
+    return commitTimelineEdit(beforePlayhead, std::move(nextClips), nextTotal,
+                              std::move(nextNotes), nextId, nextPlayhead);
+}
+
+TimelineEditResult TabDocument::cut(double startSec, double endSec, std::size_t playheadSample)
+{
+    requireTimeline();
+    const auto [startSample, endSample] = toRange(startSec, endSec);
+    if (startSample == 0 && endSample == totalSamples_)
+        throw std::invalid_argument("Cannot remove the entire take. Discard the take instead.");
+    auto captured = captureClipboard(startSample, endSample);
+    auto result = deleteRange(startSec, endSec, playheadSample);
+    clipboard_ = std::move(captured);
+    return result;
+}
+
+TimelineEditResult TabDocument::trim(double startSec, double endSec, std::size_t playheadSample)
+{
+    requireTimeline();
+    const auto [startSample, endSample] = toRange(startSec, endSec);
+    const std::size_t beforePlayhead = std::min(playheadSample, totalSamples_);
+    if (startSample == 0 && endSample == totalSamples_)
+        return TimelineEditResult{false, beforePlayhead};
+
+    auto nextClips = sliceClips(clips_, startSample, endSample);
+    const std::size_t nextTotal = endSample - startSample;
+    const double aSec = static_cast<double>(startSample) / sampleRate_;
+    const double bSec = static_cast<double>(endSample) / sampleRate_;
+
+    std::vector<TabNote> nextNotes;
+    nextNotes.reserve(notes_.size());
+    int nextId = nextNoteId_;
+    appendSlicedNotes(nextNotes, notes_, aSec, bSec, -aSec,
+                      /*openUpperBound=*/(endSample == totalSamples_),
+                      /*clampOffsetToEnd=*/(endSample < totalSamples_),
+                      /*assignFreshIds=*/false, nextId);
+
+    const std::size_t nextPlayhead = std::clamp(beforePlayhead, startSample, endSample) - startSample;
+    return commitTimelineEdit(beforePlayhead, std::move(nextClips), nextTotal,
+                              std::move(nextNotes), nextId, nextPlayhead);
+}
+
+TimelineEditResult TabDocument::paste(double seconds, std::size_t playheadSample)
+{
+    requireTimeline();
+    if (clipboard_.clips.empty() || clipboard_.totalSamples == 0)
+        throw std::logic_error("Clipboard is empty. Copy or cut a range first.");
+    const std::size_t pasteSample = toSampleIndex(seconds);
+    if (clipboard_.totalSamples > maxSamples_ - totalSamples_)
+        throw std::invalid_argument("Pasting would exceed the maximum take length.");
+
+    auto leftClips = sliceClips(clips_, 0, pasteSample);
+    auto rightClips = sliceClips(clips_, pasteSample, totalSamples_);
+    auto nextClips = concatClips({&leftClips, &clipboard_.clips, &rightClips});
+
+    const std::size_t clipSamples = clipboard_.totalSamples;
+    const std::size_t nextTotal = totalSamples_ + clipSamples;
+    const double pSec = static_cast<double>(pasteSample) / sampleRate_;
+    const double clipDurSec = static_cast<double>(clipSamples) / sampleRate_;
+    const double durSec = durationSeconds();
+
+    std::vector<TabNote> nextNotes;
+    nextNotes.reserve(notes_.size() + clipboard_.notes.size());
+    int nextId = nextNoteId_;
+    if (pasteSample > 0) {
+        appendSlicedNotes(nextNotes, notes_, 0.0, pSec, 0.0,
+                          /*openUpperBound=*/false, /*clampOffsetToEnd=*/true,
+                          /*assignFreshIds=*/false, nextId);
+    }
+    appendSlicedNotes(nextNotes, clipboard_.notes, 0.0, clipDurSec, pSec,
+                      /*openUpperBound=*/true, /*clampOffsetToEnd=*/true,
+                      /*assignFreshIds=*/true, nextId);
+    if (pasteSample < totalSamples_) {
+        appendSlicedNotes(nextNotes, notes_, pSec, durSec, clipDurSec,
+                          /*openUpperBound=*/true, /*clampOffsetToEnd=*/false,
+                          /*assignFreshIds=*/false, nextId);
+    }
+
+    const std::size_t beforePlayhead = std::min(playheadSample, totalSamples_);
+    const std::size_t nextPlayhead =
+        (beforePlayhead <= pasteSample) ? beforePlayhead : beforePlayhead + clipSamples;
+
+    return commitTimelineEdit(beforePlayhead, std::move(nextClips), nextTotal,
+                              std::move(nextNotes), nextId, nextPlayhead);
+}
+
+TimelineEditResult TabDocument::move(double startSec,
+                                     double endSec,
+                                     double destinationSec,
+                                     std::size_t playheadSample)
+{
+    requireTimeline();
+    const auto [a, b] = toRange(startSec, endSec);
+    const std::size_t d = toSampleIndex(destinationSec);
+    const std::size_t beforePlayhead = std::min(playheadSample, totalSamples_);
+    if (d > a && d < b)
+        throw std::invalid_argument("Choose a move destination outside the selected range.");
+    if (d == a || d == b)
+        return TimelineEditResult{false, beforePlayhead};
+
+    const std::size_t len = b - a;
+    const double aSec = static_cast<double>(a) / sampleRate_;
+    const double bSec = static_cast<double>(b) / sampleRate_;
+    const double dSec = static_cast<double>(d) / sampleRate_;
+    const double lenSec = static_cast<double>(len) / sampleRate_;
+    const double durSec = durationSeconds();
+
+    std::vector<TimelineClip> nextClips;
+    std::vector<TabNote> nextNotes;
+    nextNotes.reserve(notes_.size());
+    int nextId = nextNoteId_;
+    std::size_t nextPlayhead = beforePlayhead;
+
+    if (d < a) {
+        auto p1 = sliceClips(clips_, 0, d);
+        auto m  = sliceClips(clips_, a, b);
+        auto p2 = sliceClips(clips_, d, a);
+        auto p3 = sliceClips(clips_, b, totalSamples_);
+        nextClips = concatClips({&p1, &m, &p2, &p3});
+
+        if (d > 0) {
+            appendSlicedNotes(nextNotes, notes_, 0.0, dSec, 0.0,
+                              /*openUpperBound=*/false, /*clampOffsetToEnd=*/true,
+                              /*assignFreshIds=*/false, nextId);
+        }
+        appendSlicedNotes(nextNotes, notes_, aSec, bSec, dSec - aSec,
+                          /*openUpperBound=*/(b == totalSamples_), /*clampOffsetToEnd=*/true,
+                          /*assignFreshIds=*/false, nextId);
+        appendSlicedNotes(nextNotes, notes_, dSec, aSec, lenSec,
+                          /*openUpperBound=*/false, /*clampOffsetToEnd=*/true,
+                          /*assignFreshIds=*/false, nextId);
+        if (b < totalSamples_) {
+            appendSlicedNotes(nextNotes, notes_, bSec, durSec, 0.0,
+                              /*openUpperBound=*/true, /*clampOffsetToEnd=*/false,
+                              /*assignFreshIds=*/false, nextId);
+        }
+
+        if (beforePlayhead >= a && beforePlayhead < b)
+            nextPlayhead = d + (beforePlayhead - a);
+        else if (beforePlayhead >= d && beforePlayhead < a)
+            nextPlayhead = beforePlayhead + len;
+    } else {
+        // d > b: destination measured in original timeline before removal.
+        auto p1 = sliceClips(clips_, 0, a);
+        auto p2 = sliceClips(clips_, b, d);
+        auto m  = sliceClips(clips_, a, b);
+        auto p3 = sliceClips(clips_, d, totalSamples_);
+        nextClips = concatClips({&p1, &p2, &m, &p3});
+
+        if (a > 0) {
+            appendSlicedNotes(nextNotes, notes_, 0.0, aSec, 0.0,
+                              /*openUpperBound=*/false, /*clampOffsetToEnd=*/true,
+                              /*assignFreshIds=*/false, nextId);
+        }
+        appendSlicedNotes(nextNotes, notes_, bSec, dSec, -lenSec,
+                          /*openUpperBound=*/(d == totalSamples_), /*clampOffsetToEnd=*/true,
+                          /*assignFreshIds=*/false, nextId);
+        appendSlicedNotes(nextNotes, notes_, aSec, bSec, dSec - bSec,
+                          /*openUpperBound=*/false, /*clampOffsetToEnd=*/true,
+                          /*assignFreshIds=*/false, nextId);
+        if (d < totalSamples_) {
+            appendSlicedNotes(nextNotes, notes_, dSec, durSec, 0.0,
+                              /*openUpperBound=*/true, /*clampOffsetToEnd=*/false,
+                              /*assignFreshIds=*/false, nextId);
+        }
+
+        if (beforePlayhead >= a && beforePlayhead < b)
+            nextPlayhead = (d - len) + (beforePlayhead - a);
+        else if (beforePlayhead >= b && beforePlayhead < d)
+            nextPlayhead = beforePlayhead - len;
+    }
+
+    return commitTimelineEdit(beforePlayhead, std::move(nextClips), totalSamples_,
+                              std::move(nextNotes), nextId, nextPlayhead);
+}
+
+TimelineEditResult TabDocument::undo()
+{
+    if (!canUndo())
+        return {};
+    const auto& entry = history_[cursor_ - 1];
+    TimelineEditResult result;
+    if (const auto* tabEdit = std::get_if<TabEditRecord>(&entry)) {
+        // Linear history guarantees later timeline edits were undone first,
+        // so the note is present again whenever its correction is undone.
+        if (auto* note = findNote(tabEdit->noteId))
+            note->position = tabEdit->before;
+    } else {
+        const auto& timelineEdit = std::get<TimelineEditRecord>(entry);
+        applySnapshot(timelineEdit.before);
+        result = {true, timelineEdit.before.playheadSample};
+    }
+    --cursor_;
+    return result;
+}
+
+TimelineEditResult TabDocument::redo()
+{
+    if (!canRedo())
+        return {};
+    const auto& entry = history_[cursor_];
+    TimelineEditResult result;
+    if (const auto* tabEdit = std::get_if<TabEditRecord>(&entry)) {
+        if (auto* note = findNote(tabEdit->noteId))
+            note->position = tabEdit->after;
+    } else {
+        const auto& timelineEdit = std::get<TimelineEditRecord>(entry);
+        applySnapshot(timelineEdit.after);
+        result = {true, timelineEdit.after.playheadSample};
+    }
+    ++cursor_;
+    return result;
 }
 
 std::string TabDocument::ascii() const

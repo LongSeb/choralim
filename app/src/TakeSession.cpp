@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <utility>
 
@@ -81,23 +83,19 @@ TakeExport TakeSession::snapshotForExport(const juce::String& format) const
 }
 
 TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
-                                         const core::GuitarProfile& profile, int singleString)
+                                         const core::GuitarProfile& profile, int singleString,
+                                         std::size_t capacity)
 {
     if (audio.empty() || !(rate >= 8000 && rate <= 384000))
         throw std::invalid_argument("No usable audio was recorded.");
+    const auto sourceSamples = audio.size();
     auto samples = resample(std::move(audio), rate);
     auto transcription = core::transcribeGuitar(samples, profile, {}, singleString);
-    Result result{core::TabDocument(profile.instrument.stringCount, std::move(transcription.notes)), {}};
-    const auto bins = std::min<std::size_t>(1024, samples.size());
-    result.waveform.resize(bins);
-    for (std::size_t i = 0; i < bins; ++i) {
-        float peak = 0;
-        const auto end = (i + 1) * samples.size() / bins;
-        for (auto j = i * samples.size() / bins; j < end; ++j)
-            peak = std::max(peak, std::abs(samples[j]));
-        result.waveform[i] = std::min(1.0f, peak);
-    }
-    return result;
+    // The timeline is measured in samples of the captured take, not of the analysis rate,
+    // so clip edits map one to one onto the audio the transport plays and exports.
+    return {core::TabDocument(profile.instrument.stringCount, std::move(transcription.notes), rate,
+                              sourceSamples, std::max(capacity, sourceSamples)),
+            {}};
 }
 
 void TakeSession::transcribe()
@@ -110,7 +108,7 @@ void TakeSession::transcribe()
         if (samples.empty())
             throw std::runtime_error("No audio captured. Check the input and record again.");
         pending_ = std::async(std::launch::async, analyze, std::move(samples), transport_.sampleRate(),
-                              profile_, singleString_);
+                              profile_, singleString_, transport_.capacitySamples());
         phase_ = Phase::transcribing;
     } catch (const std::exception& e) {
         error_ = juce::String::fromUTF8(e.what());
@@ -127,6 +125,7 @@ void TakeSession::advance()
     if (phase_ == Phase::transcribing && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
             result_ = pending_.get();
+            result_->waveform = transport_.peakEnvelope(kWaveformBins);
             phase_ = Phase::ready;
             error_.clear();
         } catch (const std::exception& e) {
@@ -223,21 +222,75 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
         transport_.seek(std::clamp(numeric(request.getProperty("seconds", {})), 0.0, transport_.durationSeconds()));
     } else if (result_) {
         auto& tab = result_->tab;
-        if (action == "edit")
+        const auto seconds = [&](const char* name) { return numeric(request.getProperty(name, {})); };
+        static constexpr const char* timelineActions[] = {"split", "cut", "copy", "trim", "deleteRange",
+                                                          "paste", "move"};
+        if (std::any_of(std::begin(timelineActions), std::end(timelineActions),
+                        [&](const char* name) { return action == name; })) {
+            // The UI locks clip tools during playback; enforce it so an edit never lands
+            // at a stale playhead or splices audio the listener is hearing.
+            if (transport_.isPlaying())
+                throw std::logic_error("Pause playback before editing the take.");
+            const auto playhead = transport_.positionSample();
+            core::TimelineEditResult edit;
+            if (action == "split")
+                edit = tab.split(seconds("seconds"), playhead);
+            else if (action == "copy")
+                tab.copy(seconds("startSec"), seconds("endSec"));
+            else if (action == "cut")
+                edit = tab.cut(seconds("startSec"), seconds("endSec"), playhead);
+            else if (action == "trim")
+                edit = tab.trim(seconds("startSec"), seconds("endSec"), playhead);
+            else if (action == "deleteRange")
+                edit = tab.deleteRange(seconds("startSec"), seconds("endSec"), playhead);
+            else if (action == "paste")
+                edit = tab.paste(seconds("seconds"), playhead);
+            else
+                edit = tab.move(seconds("startSec"), seconds("endSec"), seconds("seconds"), playhead);
+            syncTimeline(edit, Rollback::abandon);
+        } else if (action == "edit") {
             tab.edit(integer(request.getProperty("id", {})), {integer(request.getProperty("stringNumber", {})),
                                                               integer(request.getProperty("fret", {}))});
-        else if (action == "delete")
+        } else if (action == "delete") {
             tab.remove(integer(request.getProperty("id", {})));
-        else if (action == "undo")
-            tab.undo();
-        else if (action == "redo")
-            tab.redo();
-        else
+        } else if (action == "undo") {
+            syncTimeline(tab.undo(), Rollback::redo);
+        } else if (action == "redo") {
+            syncTimeline(tab.redo(), Rollback::undo);
+        } else {
             throw std::invalid_argument("Unknown take command.");
+        }
     } else {
         throw std::logic_error("Retry transcription or discard the take.");
     }
     ++revision_;
+}
+
+void TakeSession::syncTimeline(const core::TimelineEditResult& edit, Rollback rollback)
+{
+    if (!edit.timelineChanged)
+        return;
+    auto& tab = result_->tab;
+    bool applied = false;
+    try {
+        applied = transport_.setTimeline(tab.clips(), edit.playheadSample);
+    } catch (const std::bad_alloc&) {
+        // Thrown before the transport changes anything; roll the document back below.
+    }
+    if (!applied) {
+        // Keep the document, audio and exports describing the same timeline.
+        if (rollback == Rollback::abandon) {
+            tab.undo();
+            tab.discardRedo();
+        } else if (rollback == Rollback::redo) {
+            tab.redo();
+        } else {
+            tab.undo();
+        }
+        const auto problem = transport_.error();
+        throw std::runtime_error(problem.empty() ? "Could not apply this edit to the take audio." : problem);
+    }
+    result_->waveform = transport_.peakEnvelope(kWaveformBins);
 }
 
 juce::var TakeSession::notePayload(const core::TabNote& note) const
@@ -290,8 +343,15 @@ juce::var TakeSession::state(bool full) const
     obj.setProperty("error", error_.isEmpty() ? shell::toJuceString(transport_.error()) : error_);
     obj.setProperty("canUndo", result_ && result_->tab.canUndo());
     obj.setProperty("canRedo", result_ && result_->tab.canRedo());
+    obj.setProperty("clipboardSeconds", result_ ? result_->tab.clipboardSeconds() : 0.0);
     if (!full)
         return value;
+
+    juce::Array<juce::var> splits;
+    if (result_)
+        for (double second : result_->tab.splits())
+            splits.add(second);
+    obj.setProperty("splits", splits);
 
     juce::Array<juce::var> strings, notes, waveform;
     for (const auto& s : profile_.strings) {

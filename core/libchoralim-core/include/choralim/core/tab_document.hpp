@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace choralim::core {
@@ -35,33 +37,136 @@ struct TabNote {
     }
 };
 
-// Offline only. Retains the original inference separately from user edits.
+/// Non-destructive slice of the immutable captured take audio.
+struct TimelineClip {
+    std::size_t sourceStart = 0;   ///< Sample index in the immutable source recording.
+    std::size_t length = 0;        ///< Sample count in this clip (> 0).
+    std::size_t timelineStart = 0; ///< Cumulative sample index in the edited timeline.
+    bool operator==(const TimelineClip&) const = default;
+};
+
+struct TimelineEditResult {
+    bool timelineChanged = false;
+    std::size_t playheadSample = 0;
+};
+
+// Offline only. Retains the original inference separately from user edits and
+// tracks non-destructive single-take timeline clips with unified undo/redo.
 // Commands reference stable note IDs even when earlier notes are deleted.
 class TabDocument {
 public:
+    static constexpr std::size_t kMaxTimelineClips = 4096;
+    static constexpr std::size_t kMaxHistoryEntries = 256;
+    /// Bounds memory held by timeline undo snapshots (sum of snapshot note copies).
+    static constexpr std::size_t kMaxHistorySnapshotNotes = std::size_t{1} << 18;
+
     TabDocument(int stringCount, std::vector<TranscribedNote> notes);
+    TabDocument(int stringCount,
+                std::vector<TranscribedNote> notes,
+                double sampleRate,
+                std::size_t sourceSamples,
+                std::size_t maxSamples = 0);
+
     const std::vector<TabNote>& notes() const noexcept { return notes_; }
+    const std::vector<TimelineClip>& clips() const noexcept { return clips_; }
+    double sampleRate() const noexcept { return sampleRate_; }
+    std::size_t sourceSampleCount() const noexcept { return sourceSamples_; }
+    std::size_t sampleCount() const noexcept { return totalSamples_; }
+    std::size_t maxSampleCount() const noexcept { return maxSamples_; }
+    double durationSeconds() const noexcept
+    {
+        return sampleRate_ > 0.0 ? static_cast<double>(totalSamples_) / sampleRate_ : 0.0;
+    }
+    /// Interior clip boundaries in seconds, strictly inside (0, durationSeconds()).
+    std::vector<double> splits() const;
+    double clipboardSeconds() const noexcept
+    {
+        return sampleRate_ > 0.0 ? static_cast<double>(clipboard_.totalSamples) / sampleRate_ : 0.0;
+    }
+    bool hasClipboard() const noexcept { return clipboard_.totalSamples > 0; }
     bool canUndo() const noexcept { return cursor_ > 0; }
     bool canRedo() const noexcept { return cursor_ < history_.size(); }
+    bool hasTimeline() const noexcept { return sampleRate_ > 0.0 && !clips_.empty(); }
+
     void edit(int id, TabPosition position);
     void remove(int id);
-    void undo();
-    void redo();
+
+    TimelineEditResult split(double seconds, std::size_t playheadSample = 0);
+    void copy(double startSec, double endSec);
+    TimelineEditResult cut(double startSec, double endSec, std::size_t playheadSample = 0);
+    TimelineEditResult trim(double startSec, double endSec, std::size_t playheadSample = 0);
+    TimelineEditResult deleteRange(double startSec, double endSec, std::size_t playheadSample = 0);
+    TimelineEditResult paste(double seconds, std::size_t playheadSample = 0);
+    /// Moves [startSec, endSec) to `destinationSec` measured in the original timeline before removal.
+    TimelineEditResult move(double startSec,
+                            double endSec,
+                            double destinationSec,
+                            std::size_t playheadSample = 0);
+
+    /// Undo and redo walk one history shared by tab corrections and timeline edits.
+    /// `timelineChanged` tells the caller to resynchronise audio with clips().
+    TimelineEditResult undo();
+    TimelineEditResult redo();
+    /// Drops every redo entry. Used with undo() to abandon an edit the caller could not apply.
+    void discardRedo() noexcept;
+
     /// Event-based ASCII, one column per chord, without inferred tempo or bar lines.
     std::string ascii() const;
     /// SMF type 1, one channel per string. 120 BPM is a time base, not a tempo estimate.
     std::vector<std::uint8_t> midi(const GuitarProfile& tuning) const;
 
 private:
-    struct Change {
-        std::size_t index;
+    struct TabEditRecord {
+        int noteId = 0;
         TabPosition before;
         std::optional<TabPosition> after;
     };
+    struct TimelineSnapshot {
+        std::vector<TimelineClip> clips;
+        std::size_t totalSamples = 0;
+        std::vector<TabNote> notes;
+        int nextNoteId = 1;
+        std::size_t playheadSample = 0;
+    };
+    struct TimelineEditRecord {
+        TimelineSnapshot before;
+        TimelineSnapshot after;
+    };
+    using HistoryEntry = std::variant<TabEditRecord, TimelineEditRecord>;
+
+    struct Clipboard {
+        std::vector<TimelineClip> clips;
+        std::size_t totalSamples = 0;
+        std::vector<TabNote> notes; // onsetSec/offsetSec relative to 0, active notes only
+    };
+
     void change(int id, std::optional<TabPosition> next);
+    void requireTimeline() const;
+    std::size_t toSampleIndex(double seconds) const;
+    std::pair<std::size_t, std::size_t> toRange(double startSec, double endSec) const;
+    Clipboard captureClipboard(std::size_t startSample, std::size_t endSample) const;
+    TimelineSnapshot captureSnapshot(std::size_t playheadSample) const;
+    void applySnapshot(const TimelineSnapshot& snapshot);
+    void pushHistory(HistoryEntry entry);
+    TabNote* findNote(int id) noexcept;
+    TimelineEditResult commitTimelineEdit(std::size_t beforePlayhead,
+                                          std::vector<TimelineClip> nextClips,
+                                          std::size_t nextTotalSamples,
+                                          std::vector<TabNote> nextNotes,
+                                          int nextNoteId,
+                                          std::size_t nextPlayhead,
+                                          bool notesChanged = true);
+
     int stringCount_;
+    double sampleRate_ = 0.0;
+    std::size_t sourceSamples_ = 0;
+    std::size_t maxSamples_ = 0;
+    std::vector<TimelineClip> clips_;
+    std::size_t totalSamples_ = 0;
     std::vector<TabNote> notes_;
-    std::vector<Change> history_;
+    int nextNoteId_ = 1;
+    Clipboard clipboard_;
+    std::vector<HistoryEntry> history_;
     std::size_t cursor_ = 0;
 };
 
