@@ -681,3 +681,107 @@ TEST_CASE("Acoustic mic G-string fret 13 plucks with detuned profile resist harm
         CHECK(std::abs(restrikeNotes[1].onsetSec - 0.42) < 0.035);
     }
 }
+
+namespace {
+
+// Decaying pure sinusoid: an acoustic body or room mode excited by a pluck.
+void addBodyMode(std::span<float> audio, double hz, double onset, double amplitude, double decayPerSec = 14.0)
+{
+    const auto start = samples(onset);
+    const auto stop = std::min(audio.size(), samples(onset + 0.45));
+    for (std::size_t i = start; i < stop; ++i) {
+        const double t = static_cast<double>(i - start) / cc::kAnalysisRate;
+        audio[i] += static_cast<float>(amplitude * (1 - std::exp(-900.0 * t)) * std::exp(-decayPerSec * t) *
+                                       std::sin(kTwoPi * hz * t));
+    }
+}
+
+std::size_t countNear(std::span<const cc::NoteObservation> notes, double hz, double toleranceCents)
+{
+    return static_cast<std::size_t>(std::count_if(notes.begin(), notes.end(), [&](const auto& note) {
+        return std::abs(cents(note.pitchHz, hz)) <= toleranceCents;
+    }));
+}
+
+} // namespace
+
+TEST_CASE("A recurring body mode excited by every pluck is learned from the take and suppressed",
+          "[transcription-dsp][acoustic-mic]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    // Pitches without a partial near the mode, so every candidate at the mode
+    // frequency comes from the body alone.
+    constexpr std::array<double, 6> line{110.0, 146.8324, 246.9417, 329.6276, 184.9972, 277.1826};
+    constexpr double mode = 196.4;
+    constexpr double g3 = 195.9977;
+    constexpr double spacing = 0.40;
+
+    const auto render = [&](int plucks, bool withRealG3) {
+        std::vector<float> audio(samples(0.6 + plucks * spacing));
+        std::vector<double> realG3;
+        for (int i = 0; i < plucks; ++i) {
+            const double onset = 0.30 + i * spacing;
+            if (withRealG3 && i % 5 == 2) {
+                // A played G3 with its own harmonic series at the mode pitch.
+                addAcousticMicPluck(audio, g3, onset, onset + 0.36, profile.predictFletcherB(3, 0), 0.16,
+                                    false, false);
+                realG3.push_back(onset);
+            } else {
+                const double hz = line[static_cast<std::size_t>(i) % line.size()];
+                addAcousticMicPluck(audio, hz, onset, onset + 0.36, 0.0002, 0.16, false, false);
+            }
+            addBodyMode(audio, mode, onset + 0.003, 0.10);
+        }
+        applyRoomReflectionsAndMicNoise(audio, 0.002f, 707);
+        return std::pair{audio, realG3};
+    };
+
+    SECTION("Ghosts at the mode are removed while every pluck is kept")
+    {
+        constexpr int plucks = 48;
+        const auto [audio, realG3] = render(plucks, false);
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        INFO(describeNotes(notes));
+        CHECK(countNear(notes, mode, 45) <= 2);
+        for (std::size_t p = 0; p < line.size(); ++p)
+            CHECK(countNear(notes, line[p], 35) >= plucks / line.size() - 1);
+    }
+
+    SECTION("Played notes at the mode pitch keep their harmonics and survive")
+    {
+        constexpr int plucks = 50;
+        const auto [audio, realG3] = render(plucks, true);
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        INFO(describeNotes(notes));
+        std::size_t found = 0;
+        for (const double onset : realG3) {
+            found += std::any_of(notes.begin(), notes.end(), [onset](const auto& note) {
+                return std::abs(note.onsetSec - onset) < 0.04 && std::abs(cents(note.pitchHz, g3)) < 45;
+            });
+        }
+        CHECK(found == realG3.size());
+        // Ghosts between the played G3 notes are still removed.
+        CHECK(countNear(notes, mode, 45) <= realG3.size() + 2);
+    }
+
+    SECTION("A softly repeated lone pitch has no other string exciting a body mode")
+    {
+        constexpr int repeats = 14;
+        std::vector<float> audio(samples(0.6 + repeats * spacing));
+        for (int i = 0; i < repeats; ++i)
+            addBodyMode(audio, mode, 0.3 + i * spacing, 0.10);
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        CHECK(countNear(notes, mode, 45) == repeats);
+    }
+
+    SECTION("A short take does not accumulate enough evidence to learn a mode")
+    {
+        // Only five excitations: the take-level rule must stay inert, so the
+        // result matches a detector that never learned the mode.
+        const auto [audio, realG3] = render(5, false);
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        INFO(describeNotes(notes));
+        for (std::size_t p = 0; p < 5; ++p)
+            CHECK(countNear(notes, line[p], 35) >= 1);
+    }
+}

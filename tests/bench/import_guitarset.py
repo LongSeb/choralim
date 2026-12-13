@@ -21,6 +21,9 @@ PIECES = {
     "fresh": ("04_Funk3-98-A", "05_SS1-68-E", "04_Jazz1-200-B", "05_BN3-154-E"),
     "verification": ("00_SS2-107-Ab", "01_BN2-131-B", "02_Funk2-108-Eb",
                      "03_Jazz2-187-F#", "04_Rock2-85-F", "05_SS3-98-C"),
+    # Drawn once from the remaining sorted IDs, one per player (seed 20261212).
+    "resonance": ("00_Funk2-119-G", "01_Funk3-98-A", "02_Funk3-112-C#",
+                  "03_BN2-166-Ab", "04_BN3-154-E", "05_SS2-107-Ab"),
 }
 OPEN_MIDI = (40, 45, 50, 55, 59, 64)
 RECORDINGS = {

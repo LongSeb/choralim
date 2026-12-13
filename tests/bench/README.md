@@ -133,6 +133,20 @@ python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/
 python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/gs-verification --json-out build/gs-verification.json
 ```
 
+### Recurring acoustic resonances
+
+The detector looks for a weak harmonic series that keeps appearing at the same pitch alongside plucks at several other pitches. It leaves lone attacks and ambiguous chord attacks alone. An earlier, more aggressive filter lost genuine notes and failed the onset regression check. The final version passed the relative checks on all five splits. The absolute release gates still fail.
+
+To repeat the check, run the commands above for each of `development`, `holdout`, `fresh`, `verification` and `resonance`. Use the same preset and audio files with the CLI from `88caada` and the current build. Supply the earlier JSON to the current CLI evaluation via `--baseline`. Pool the match counts before computing F1.
+
+| 56 performances, 9,078 reference notes | Extra pitches | Missed pitches | Exact position matches | Exact tab F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Microphone, earlier | 3,403 | 3,288 | 4,085 | 44.72% |
+| Microphone, current | 3,312 | 3,288 | 4,095 | 45.05% |
+| Pickup mix, both builds | 1,570 | 2,458 | 5,193 | 60.15% |
+
+The first four splits informed development. The additional `resonance` split uses twelve previously unscored takes from the same six players. It contributed 2,256 reference notes. On that split, the microphone run removed 21 extra pitches with the missed count unchanged at 905. Exact tab F1 reached 40.59% on microphone and 60.81% on pickup mix. These are uncalibrated DSP results. They do not predict performance on a specific calibrated guitar.
+
 ## Run a golden suite
 
 ```sh

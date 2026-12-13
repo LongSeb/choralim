@@ -1653,6 +1653,146 @@ std::vector<NoteObservation> reconcileNotes(std::span<const FeatureFrame> frames
     return splitSustainedRestrikes(frames, candidates, alive, byPitch, localEnvelope, noiseFloor);
 }
 
+// Mean level of a note's own partials 2..6 relative to its fundamental over
+// the first 150 ms. Partials that coincide with any other sounding note are
+// skipped, so only energy this note must explain by itself is measured. A
+// plucked string radiates a harmonic series; a body or room mode excited by
+// other strings rings as a nearly pure sinusoid. When all partials are
+// masked by other notes we cannot distinguish the two reliably.
+std::optional<double> independentHarmonicSupport(std::span<const FeatureFrame> frames,
+                                                 std::span<const NoteObservation> notes,
+                                                 std::size_t index,
+                                                 std::vector<const NoteObservation*>& overlapping)
+{
+    constexpr double kWindowSec = 0.150;
+    constexpr double kGuardSec = 0.020;
+    const auto& note = notes[index];
+    if (frames.empty() || !(note.pitchHz > 0))
+        return std::nullopt;
+    const double endSec = std::min(note.offsetSec, note.onsetSec + kWindowSec);
+    overlapping.clear();
+    for (std::size_t j = 0; j < notes.size(); ++j) {
+        if (j != index && notes[j].pitchHz > 0 && notes[j].onsetSec - kGuardSec <= endSec &&
+            notes[j].offsetSec + kGuardSec >= note.onsetSec)
+            overlapping.push_back(&notes[j]);
+    }
+
+    const int last = static_cast<int>(frames.size()) - 1;
+    const int first = std::clamp(static_cast<int>(std::lround(note.onsetSec / kHopSec)), 0, last);
+    const int stop = std::clamp(static_cast<int>(std::lround(endSec / kHopSec)), first, last);
+    double support = 0;
+    int bands = 0;
+    for (int f = first; f <= stop; ++f) {
+        const auto& frame = frames[static_cast<std::size_t>(f)];
+        const double fundamental = peakInBand(frame.peaks, 0.975 * note.pitchHz, 1.025 * note.pitchHz);
+        if (!(fundamental > 0))
+            continue;
+        const double time = sampleTime(frame);
+        for (int k = 2; k <= 6; ++k) {
+            const double hz = k * note.pitchHz;
+            const bool shared = std::any_of(overlapping.begin(), overlapping.end(), [&](const auto* other) {
+                if (time < other->onsetSec - kGuardSec || time > other->offsetSec + kGuardSec)
+                    return false;
+                const double ratio = hz / other->pitchHz;
+                const double order = std::round(ratio);
+                return order >= 1 && order <= kMaxPartial &&
+                    std::abs(ratio - order) <= std::max(0.025 * order, 3.0 / other->pitchHz);
+            });
+            if (shared)
+                continue;
+            support += std::min(1.0, peakInBand(frame.peaks, 0.985 * hz, 1.015 * hz) / fundamental);
+            ++bands;
+        }
+    }
+    if (bands == 0)
+        return std::nullopt;
+    return support / bands;
+}
+
+// A body or room mode is excited by plucks on any string, so across a take
+// it produces many candidates at one fixed frequency that lack an
+// independent harmonic series. Learn such modes from the take itself and
+// remove only the harmonic-poor candidates at them. A real note at the same
+// pitch keeps its own overtones, or rises well above the mode's typical
+// excitation level, and survives. The accumulated evidence requirements keep
+// short takes and direct-input recordings unchanged.
+void suppressRecurrentResonances(std::span<const FeatureFrame> frames, std::vector<NoteObservation>& notes)
+{
+    constexpr double kWeakSupport = 0.03;
+    constexpr double kNeighborhoodCents = 45;
+    constexpr int kMinWeakNotes = 10;
+    constexpr double kMinWeakPerSec = 0.6;
+    constexpr double kMinWeakFraction = 0.3;
+    constexpr double kPlayedOverMode = 1.8;
+    if (notes.size() < static_cast<std::size_t>(kMinWeakNotes) || frames.empty())
+        return;
+    const double takeSec = static_cast<double>(frames.size()) * kHopSec;
+
+    std::vector<std::uint8_t> weak(notes.size(), 0);
+    std::vector<const NoteObservation*> overlapping;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        const auto support = independentHarmonicSupport(frames, notes, i, overlapping);
+        weak[i] = support && *support < kWeakSupport;
+    }
+
+    // Plucks at many different pitches can excite the same body mode, while
+    // repeating a particular chord can hide the same partials every time.
+    // Require multiple independent sources before learning a mode.
+    const double neighborhood = kNeighborhoodCents / 1200.0;
+    std::vector<int> source(notes.size(), -1);
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        if (!weak[i])
+            continue;
+        for (std::size_t j = 0; j < notes.size(); ++j) {
+            if (weak[j] || !(notes[j].pitchHz > 0) || !(notes[j].velocity > 0) ||
+                std::abs(notes[j].onsetSec - notes[i].onsetSec) > 0.040 ||
+                std::abs(std::log2(notes[j].pitchHz / notes[i].pitchHz)) <= neighborhood)
+                continue;
+            // Multiple attacks can bury the upper partials of a real chord
+            // voice. Keep it and exclude it from the learned mode.
+            if (source[i] >= 0) {
+                source[i] = -1;
+                break;
+            }
+            source[i] = static_cast<int>(std::lround(69.0 + 12.0 * std::log2(notes[j].pitchHz / 440.0)));
+        }
+    }
+    std::vector<std::uint8_t> resonant(notes.size(), 0);
+    std::vector<double> modeLevels;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        if (source[i] < 0)
+            continue;
+        int nearby = 0;
+        std::array<bool, 128> sources{};
+        modeLevels.clear();
+        for (std::size_t j = 0; j < notes.size(); ++j) {
+            if (!(notes[j].pitchHz > 0) ||
+                std::abs(std::log2(notes[j].pitchHz / notes[i].pitchHz)) > neighborhood)
+                continue;
+            ++nearby;
+            if (source[j] >= 0 && source[j] < 128) {
+                sources[static_cast<std::size_t>(source[j])] = true;
+                modeLevels.push_back(notes[j].velocity);
+            }
+        }
+        if (std::count(sources.begin(), sources.end(), true) < 3)
+            continue;
+        const auto weakNearby = static_cast<double>(modeLevels.size());
+        if (weakNearby < kMinWeakNotes || weakNearby < kMinWeakFraction * nearby ||
+            weakNearby < kMinWeakPerSec * takeSec)
+            continue;
+        const auto middle = modeLevels.begin() + static_cast<std::ptrdiff_t>(modeLevels.size() / 2);
+        std::nth_element(modeLevels.begin(), middle, modeLevels.end());
+        resonant[i] = notes[i].velocity < kPlayedOverMode * *middle;
+    }
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        if (!resonant[i])
+            notes[kept++] = notes[i];
+    }
+    notes.resize(kept);
+}
+
 struct WeightedRegression {
     double w = 0, x = 0, y = 0, xx = 0, xy = 0;
 
@@ -1975,7 +2115,9 @@ std::vector<NoteObservation> detectGuitarNotes(std::span<const FeatureFrame> fra
     std::stable_sort(notes.begin(), notes.end(), [](const auto& a, const auto& b) {
         return a.note.onsetSec < b.note.onsetSec;
     });
-    return reconcileNotes(frames, notes, noiseFloor);
+    auto reconciled = reconcileNotes(frames, notes, noiseFloor);
+    suppressRecurrentResonances(frames, reconciled);
+    return reconciled;
 }
 
 void measureNotePartials(std::span<const FeatureFrame> frames, std::span<NoteObservation> notes)
