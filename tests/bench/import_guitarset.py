@@ -10,13 +10,17 @@ import zipfile
 from eval_golden_wav import (SUITE_FORMAT, VERSION, inspect_wav, load_suite,
                              midi_to_hz, sha256_file)
 
-# Choose performances by ID, before scoring. Each player contributes both parts
-# of one piece. The holdout uses different pieces and the same six players.
+# Choose performances by ID, before scoring. Each piece contributes both parts.
+# The fresh split was used to check the first body-resonance filter.
+# Verification uses six further pieces, one from each player.
 PIECES = {
     "development": ("00_BN1-129-Eb", "01_Funk1-114-Ab", "02_Jazz1-130-D",
                     "03_Rock1-130-A", "04_SS1-100-C#", "05_BN1-147-Gb"),
     "holdout": ("00_Jazz3-137-Eb", "01_Rock3-117-Bb", "02_SS3-84-Bb",
                 "03_BN3-119-G", "04_Funk3-112-C#", "05_Jazz3-150-C"),
+    "fresh": ("04_Funk3-98-A", "05_SS1-68-E", "04_Jazz1-200-B", "05_BN3-154-E"),
+    "verification": ("00_SS2-107-Ab", "01_BN2-131-B", "02_Funk2-108-Eb",
+                     "03_Jazz2-187-F#", "04_Rock2-85-F", "05_SS3-98-C"),
 }
 OPEN_MIDI = (40, 45, 50, 55, 59, 64)
 RECORDINGS = {

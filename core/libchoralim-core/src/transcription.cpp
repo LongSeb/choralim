@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -18,7 +20,8 @@ namespace {
 // A pick excites the guitar body and room as well as the string. A broad
 // resonance wanders between neighbouring FFT peaks. A played string either
 // holds a stable fundamental or has overtones that follow its pitch motion.
-bool hasStringEvidence(std::span<const FeatureFrame> frames, const NoteObservation& note)
+bool hasStringEvidence(std::span<const FeatureFrame> frames, const NoteObservation& note,
+                       bool strongerAttack)
 {
     // Inspect up to 240 ms. A longer window would be more likely to
     // mistake an intentional slide or bend for an unstable attack.
@@ -28,6 +31,9 @@ bool hasStringEvidence(std::span<const FeatureFrame> frames, const NoteObservati
     const bool sustained = note.offsetSec - note.onsetSec > 0.12;
     int observed = 0, supported = 0;
     double deviation = 0, motion = 0, last = 0;
+    const bool possibleBodyMode = strongerAttack && note.pitchHz < 300 && note.offsetSec - note.onsetSec < 0.20;
+    int interior = 0, aligned = 0;
+    double fundamental = 0, strongest = 0;
     for (auto i = first; i < end; ++i) {
         const auto& peaks = frames[i].peaks;
         const auto find = [&](double lo, double hi) -> const SpectralPeak* {
@@ -52,13 +58,58 @@ bool hasStringEvidence(std::span<const FeatureFrame> frames, const NoteObservati
         }
         if (matches >= (sustained ? 1 : 2))
             ++supported;
+        // Ignore the smeared edges of the analysis window. Check how
+        // closely the upper partials follow the candidate's fundamental.
+        const double time = static_cast<double>(frames[i].sample) / kAnalysisRate;
+        if (possibleBodyMode && time >= note.onsetSec + 0.015 &&
+            time < std::min(note.offsetSec - 0.010, note.onsetSec + 0.17)) {
+            ++interior;
+            fundamental += base->magnitude;
+            strongest += std::max_element(peaks.begin(), peaks.end(),
+                [](const auto& a, const auto& b) { return a.magnitude < b.magnitude; })->magnitude;
+            for (int h = 2; h <= 10; ++h) {
+                const double hz = base->hz * h;
+                const auto* peak = find(hz * 0.996, hz * (1.004 + 0.00016 * (h * h - 1)));
+                if (peak && peak->magnitude > 0.04 * base->magnitude)
+                    ++aligned;
+            }
+        }
     }
+    // A brief body resonance can be quite loud under a real pluck. Do
+    // not suppress a lone damped note, a steady tone or a supported chord
+    // voice just because its upper partials are weak.
+    const bool steady = motion <= observed * 0.0015;
+    if (!steady && interior >= 3 && fundamental < 0.70 * strongest && 2 * aligned < 3 * interior)
+        return false;
     // Preserve sparse observations and pure tones. On the 256-sample
     // hop, allow more motion when partials corroborate at least a third
     // of the frames. This also preserves vibrato with no fixed centre.
-    const bool stable = deviation <= observed * 0.004 || motion <= observed * 0.0015;
+    const bool stable = deviation <= observed * 0.004 || steady;
     const bool movingString = supported * 3 >= observed && motion <= observed * 0.007;
     return observed < 3 || stable || movingString;
+}
+
+// Compare against the original onset-sorted detections so the result does
+// not depend on the order in which simultaneous voices are filtered.
+void filterStringEvidence(std::span<const FeatureFrame> frames, std::vector<NoteObservation>& notes)
+{
+    constexpr double window = 0.04;
+    std::vector<NoteObservation> kept;
+    kept.reserve(notes.size());
+    auto first = notes.begin();
+    auto last = first;
+    for (const auto& note : notes) {
+        while (first != notes.end() && first->onsetSec < note.onsetSec - window)
+            ++first;
+        while (last != notes.end() && last->onsetSec <= note.onsetSec + window)
+            ++last;
+        const bool stronger = std::any_of(first, last, [&](const auto& other) {
+            return other.velocity > note.velocity;
+        });
+        if (hasStringEvidence(frames, note, stronger))
+            kept.push_back(note);
+    }
+    notes = std::move(kept);
 }
 
 // Compare the new harmonic energy with the sound already in the room.
@@ -347,6 +398,98 @@ std::vector<TranscribedNote> singleStringLine(std::span<const float> samples,
     return line;
 }
 
+constexpr int kReliablePartialCount = 6;
+
+// The generic preset assumes a plain third string. A wound third has much
+// lower stiffness, so its fretted notes can be mistaken for notes on the
+// first two strings. Test that hypothesis across the take before trusting it.
+std::optional<GuitarProfile> estimateWoundSet(std::span<const NoteObservation> notes,
+                                              const GuitarProfile& profile,
+                                              const SolverOptions& options)
+{
+    // Broad starting points from the GuitarSet development recordings, high
+    // E first. There is no seventh-string evidence in that corpus.
+    constexpr std::array openB{2.6e-5, 6.8e-5, 2.5e-5, 6.0e-5, 8.0e-5, 1.0e-4};
+    struct Evidence {
+        std::vector<double> estimates;
+        int firstFret = -1;
+        bool multipleFrets = false;
+    };
+    std::array<Evidence, openB.size()> evidence{};
+    constexpr double logTolerance = 0.23; // within a factor of about 1.26
+    std::size_t presetMatches = 0;
+    std::size_t woundMatches = 0;
+    for (const auto& note : notes) {
+        if (!note.fletcherB || *note.fletcherB <= 0 || note.cleanPartials < kReliablePartialCount ||
+            note.offsetSec - note.onsetSec < options.minDurationForBSec)
+            continue;
+
+        // Undo the fret scaling. A given attack can support at most one
+        // string, even when a custom tuning makes two slots indistinguishable.
+        std::size_t match = openB.size();
+        double bestError = logTolerance;
+        bool fitsPreset = false;
+        double estimate = 0;
+        int fret = 0;
+        for (const auto& string : profile.strings) {
+            const auto i = static_cast<std::size_t>(string.stringIndex - 1);
+            if (i >= openB.size())
+                continue;
+            const double position = 12 * std::log2(note.pitchHz / string.targetHz);
+            const double nearest = std::round(position);
+            if (nearest < 0 || nearest > options.maxFret ||
+                std::abs(position - nearest) * 100 > options.pitchToleranceCents)
+                continue;
+            const double b = *note.fletcherB * std::exp2(-string.fretScalingGamma * nearest / 12);
+            if (string.fletcherB0 > 0 && std::abs(std::log(b / string.fletcherB0)) < logTolerance)
+                fitsPreset = true;
+            const double error = std::abs(std::log(b / openB[i]));
+            if (error < bestError) {
+                match = i;
+                bestError = error;
+                estimate = b;
+                fret = static_cast<int>(nearest);
+            }
+        }
+        if (fitsPreset)
+            ++presetMatches;
+        if (match == openB.size())
+            continue;
+        ++woundMatches;
+        auto& e = evidence[match];
+        if (e.estimates.empty())
+            e.firstFret = fret;
+        e.multipleFrets |= fret != e.firstFret;
+        e.estimates.push_back(estimate);
+    }
+
+    // Keep the preset if it explains more notes. Require six treble matches
+    // across multiple frets on the third string and at least one neighbour.
+    const auto treble = evidence[0].estimates.size() + evidence[1].estimates.size()
+                      + evidence[2].estimates.size();
+    if (woundMatches < presetMatches || treble < 6 || !evidence[2].multipleFrets ||
+        !(evidence[0].multipleFrets || evidence[1].multipleFrets))
+        return std::nullopt;
+
+    auto inferred = profile;
+    for (auto& string : inferred.strings) {
+        const auto i = static_cast<std::size_t>(string.stringIndex - 1);
+        if (i >= openB.size())
+            continue;
+        string.fletcherB0 = openB[i];
+        auto& e = evidence[i];
+        if (e.multipleFrets) {
+            // Shrink the median towards the prior to limit the influence
+            // of a few imperfect fits in a short recording.
+            auto& values = e.estimates;
+            const auto mid = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
+            std::nth_element(values.begin(), mid, values.end());
+            string.fletcherB0 = (openB[i] + *mid) / 2;
+        }
+    }
+    return inferred;
+}
+
 } // namespace
 
 Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfile& profile,
@@ -387,7 +530,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         }
         if (modelPath.empty()) {
             const auto before = notes.size();
-            std::erase_if(notes, [&](const auto& note) { return !hasStringEvidence(frames, note); });
+            filterStringEvidence(frames, notes);
             reconcileAttacks(frames, notes, profile);
             result.rejectedCandidates += before - notes.size();
         }
@@ -430,8 +573,9 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
                 options.posteriorTemperature = 2.0;
             }
         }
-        if (modelPath.empty() && std::none_of(profile.strings.begin(), profile.strings.end(),
-                                            [](const auto& s) { return s.calibrated; })) {
+        const bool usePreset = modelPath.empty() && std::none_of(profile.strings.begin(),
+            profile.strings.end(), [](const auto& s) { return s.calibrated; });
+        if (usePreset) {
             // The default profile has identical timbre values on every string.
             // Fret-dependent corrections to those placeholders can bias a whole
             // phrase. Retain the weaker stiffness prior and favour low positions.
@@ -454,7 +598,14 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         }
         const auto playable = selectPlayableNotes(notes, profile, options);
         result.rejectedCandidates += notes.size() - playable.size();
-        result.notes = solveFretboard(playable, profile, options);
+        const auto inferred = usePreset ? estimateWoundSet(playable, profile, options) : std::nullopt;
+        if (inferred) {
+            options.minCleanPartialsForB = kReliablePartialCount;
+            options.uncalibratedLogBStd = 0.30;
+            options.inharmonicityWeight = 2.0;
+            options.maxEvidencePenalty = 4.0;
+        }
+        result.notes = solveFretboard(playable, inferred ? *inferred : profile, options);
     }
     return result;
 }

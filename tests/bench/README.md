@@ -32,7 +32,7 @@ python -B tests/bench/import_guitarset.py --source build/guitarset --recording m
 python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/mic-dev --json-out build/mic-dev.json
 ```
 
-Each split contains a solo and accompaniment from each of six players. Use the development set to diagnose failures. Reserve the second set of pieces for checking changes after tuning. Both use E Standard without a measured instrument profile, so they cannot establish calibrated electric DI accuracy. The same numerical gates apply and can return exit code 1. Per-case `rejectedCandidates` counts proposed pitches dropped before fingering. Missed reference notes still reduce recall.
+Development, holdout and verification each contain a solo and accompaniment from each of six players. The smaller `fresh` split contains four pieces by two of those players. Every split uses E Standard without a measured instrument profile, so these recordings cannot establish calibrated electric DI accuracy. The same numerical gates apply and can return exit code 1. Per-case `rejectedCandidates` counts proposed pitches dropped before fingering. Missed reference notes still reduce recall.
 
 ### M1.3 DSP regression baselines
 
@@ -104,6 +104,34 @@ The [previous detector](https://github.com/LongSeb/choralim/commit/d8e6556e6c185
 | Pickup, reserved | 322 → 325 | 817 → 788 | 73.69% → 74.48% | 35.02% → 35.08% |
 
 On the 2,412 reserved notes, fully correct positions rose from 653 to 654 for microphone and from 758 to 765 for pickup. The extra microphone predictions lowered exact tab F1 slightly. All four runs pass the relative regression checks and fail the absolute release thresholds. The two inputs capture the same performances. We used the reserved recordings to check revisions, so these comparisons measure regression on known material.
+
+### Wound-string identification and competing attacks
+
+The DSP solver tests whether the measured overtone spacing fits a wound third string across several frets. The starting stiffness estimates came from the development split. A take needs at least six matching treble notes and evidence at different frets on two strings. The estimate exists only for that take. The solver keeps measured profiles intact. A separate filter checks for brief, drifting body resonances within 40 ms of a stronger attack.
+
+These Windows x64 results compare [the previous build](https://github.com/LongSeb/choralim/commit/e70b525907b1dd213815d266b324824e5f1a7a50) with both changes. Fingering accuracy counts only matched pitches. Exact tab F1 also penalizes missing and extra notes. All runs still fail the absolute release gates.
+
+| Input and split | Onset F1 | Pitch F1 | Fingering accuracy | Exact tab F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Microphone, development | 76.85% → 77.05% | 64.97% → 65.70% | 74.10% → 80.96% | 48.14% → 53.19% |
+| Pickup, development | 84.74% → 84.76% | 78.76% → 78.84% | 70.68% → 89.70% | 55.67% → 70.73% |
+| Microphone, holdout | 73.27% → 73.03% | 58.46% → 59.13% | 48.16% → 67.35% | 28.15% → 39.83% |
+| Pickup, holdout | 78.88% → 78.78% | 74.48% → 74.45% | 47.11% → 70.38% | 35.08% → 52.39% |
+| Microphone, fresh | 77.20% → 77.16% | 64.36% → 64.97% | 44.31% → 69.33% | 28.52% → 45.04% |
+| Pickup, fresh | 83.82% → 83.59% | 77.23% → 77.15% | 42.68% → 72.27% | 32.96% → 55.76% |
+| Microphone, verification | 75.67% → 76.06% | 67.90% → 68.59% | 56.00% → 71.23% | 38.02% → 48.86% |
+| Pickup, verification | 82.38% → 82.48% | 78.74% → 78.83% | 59.81% → 80.09% | 47.09% → 63.13% |
+
+The holdout and fresh runs exposed timing regressions in the first resonance filter. The verification pieces were selected after the final filter change. They share players with development and contain 1,718 reference notes across 12 performances. The microphone run reduced extra notes from 714 to 673 while missed notes rose from 468 to 470. The pickup run reduced extra notes from 378 to 374 with 357 misses in both builds.
+
+To reproduce the last two rows, prepare each input once, then run both CLI builds against the same suites.
+
+```sh
+python -B tests/bench/import_guitarset.py --source build/guitarset --split verification --recording mic --out build/mic-verification
+python -B tests/bench/import_guitarset.py --source build/guitarset --split verification --recording pickup --out build/gs-verification
+python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/mic-verification --json-out build/mic-verification.json
+python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/gs-verification --json-out build/gs-verification.json
+```
 
 ## Run a golden suite
 

@@ -300,3 +300,170 @@ TEST_CASE("Offline transcription preserves simultaneous chords and octave interv
         check(std::array<VoicedNote, 2>{{{4, 0, 0.180, 0.22}, {2, 3, 0.186, 0.24}}});
     }
 }
+
+TEST_CASE("A brief body resonance under a ringing string needs its own harmonic evidence",
+          "[transcription]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(1.0));
+    constexpr std::array<double, 2> soft{1, 0.4};
+    addStringPluck(audio, profile, 1, 0, 0.12, 0.63, 0.20, soft);
+
+    SECTION("Nearby modes beating around G sharp do not produce a second note")
+    {
+        // Two damped modes rise after the pick. Their combined peak drifts
+        // around G sharp without a matching series of overtones.
+        for (auto i = toSamples(0.137); i < toSamples(0.307); ++i) {
+            const double t = static_cast<double>(i) / cc::kAnalysisRate - 0.137;
+            const double phase = kTwoPi * 209 * t;
+            const double env = (1 - std::exp(-1400 * t)) * std::min(1.0, (0.170 - t) / 0.015);
+            audio[i] += static_cast<float>(0.115 * env * (
+                std::exp(-10 * t) * (std::sin(phase) + 0.25 * std::sin(2 * phase)) +
+                0.72 * std::exp(-12 * t) * std::sin(1.035 * phase)));
+        }
+        const auto take = cc::transcribeGuitar(audio, profile);
+        REQUIRE(take.notes.size() == 1);
+        CHECK(std::abs(centsDelta(take.notes[0].note.pitchHz, 329.63)) < 25);
+    }
+
+    SECTION("A real, quieter G sharp at the same time survives")
+    {
+        addStringPluck(audio, profile, 3, 1, 0.137, 0.307, 0.10, kStandardPartials);
+        const auto take = cc::transcribeGuitar(audio, profile);
+        REQUIRE(take.notes.size() == 2);
+        CHECK(std::abs(centsDelta(take.notes[1].note.pitchHz, 207.65)) < 25);
+    }
+}
+
+TEST_CASE("Uncalibrated wound-G acoustic transcription solves mid-neck positions from stiffness evidence",
+          "[transcription]")
+{
+    auto acoustic = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    acoustic.instrument.name = "Synthetic Wound-G Acoustic";
+    acoustic.instrument.type = "acoustic_mic";
+    // Physically plausible open-string Fletcher B0 values for a six-string
+    // steel-string acoustic guitar with a wound G (much lower B0 than the
+    // default plain-G electric prior).
+    constexpr std::array<double, 6> kAcousticOpenB{
+        2.5e-5, // string 1: plain E4
+        6.8e-5, // string 2: plain B3
+        2.5e-5, // string 3: wound G3
+        4.5e-5, // string 4: wound D3
+        5.5e-5, // string 5: wound A2
+        6.8e-5, // string 6: wound E2
+    };
+    for (std::uint8_t string = 1; string <= kAcousticOpenB.size(); ++string) {
+        auto* spec = acoustic.findString(string);
+        REQUIRE(spec != nullptr);
+        spec->fletcherB0 = kAcousticOpenB[string - 1];
+        spec->constructionInferred = string >= 3 ? "wound" : "plain";
+    }
+
+    const auto uncalibrated = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    REQUIRE_FALSE(uncalibrated.isFullyCalibrated());
+
+    struct Pluck {
+        std::uint8_t stringNumber;
+        int fret;
+        double onsetSec;
+        double offsetSec;
+    };
+
+    SECTION("Sustained 15-pluck take resolves an independent mid-neck line on strings 2 and 3")
+    {
+        // Phrase 1 (open position on strings 3, 2, 1) followed by a 0.55 s rest
+        // (> phraseRestSec = 0.40 s) so no hand anchor carries into Phrase 2.
+        // Phrase 2 is a coherent 5th-position line on strings 2 and 3 whose
+        // pitches (C4, D4, E4, F#4, G4) are all also playable in open position.
+        constexpr std::array<Pluck, 15> expected{{
+            {3, 0, 0.15, 0.37}, // G3
+            {3, 2, 0.43, 0.65}, // A3
+            {2, 0, 0.71, 0.93}, // B3
+            {2, 3, 0.99, 1.21}, // D4
+            {1, 0, 1.27, 1.49}, // E4
+            {1, 3, 1.55, 1.77}, // G4
+            {3, 5, 2.32, 2.54}, // C4  (open alt: 2:1)
+            {2, 5, 2.60, 2.82}, // E4  (open alt: 1:0)
+            {2, 7, 2.88, 3.10}, // F#4 (open alt: 1:2)
+            {3, 7, 3.16, 3.38}, // D4  (open alt: 2:3)
+            {2, 7, 3.44, 3.66}, // F#4 (open alt: 1:2)
+            {2, 8, 3.72, 3.94}, // G4  (open alt: 1:3)
+            {2, 5, 4.00, 4.22}, // E4  (open alt: 1:0)
+            {3, 5, 4.28, 4.50}, // C4  (open alt: 2:1)
+            {3, 7, 4.56, 4.78}, // D4  (open alt: 2:3)
+        }};
+
+        std::vector<float> audio(toSamples(5.00));
+        for (const auto& pluck : expected) {
+            addStringPluck(audio, acoustic, pluck.stringNumber, pluck.fret,
+                           pluck.onsetSec, pluck.offsetSec, 0.20, kStandardPartials);
+        }
+
+        const auto take = cc::transcribeGuitar(audio, uncalibrated);
+        CHECK(take.provider == "dsp");
+        REQUIRE(take.notes.size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& actual = take.notes[i];
+            const double expectedHz = acoustic.predictPartialHz(expected[i].stringNumber, expected[i].fret, 1);
+            const double expectedB = acoustic.predictFletcherB(expected[i].stringNumber, expected[i].fret);
+            const int expectedString = expected[i].stringNumber;
+            const double measuredB = actual.note.fletcherB.value_or(0.0);
+            CAPTURE(i, expectedString, expected[i].fret, actual.note.onsetSec, actual.note.pitchHz,
+                    measuredB, expectedB, actual.position.stringNumber, actual.position.fret,
+                    actual.position.confidence);
+            CHECK(std::abs(centsDelta(actual.note.pitchHz, expectedHz)) < 30.0);
+            CHECK(std::abs(actual.note.onsetSec - expected[i].onsetSec) < 0.04);
+            REQUIRE(actual.note.fletcherB.has_value());
+            CHECK(std::abs(*actual.note.fletcherB / expectedB - 1.0) < 0.15);
+            CHECK(actual.position.stringNumber == expected[i].stringNumber);
+            CHECK(actual.position.fret == expected[i].fret);
+            if (i >= 6)
+                CHECK_FALSE(actual.alternatives.empty());
+        }
+    }
+
+    SECTION("Sparse-harmonic control without stiffness evidence falls back to open position")
+    {
+        constexpr std::array<Pluck, 4> played{{
+            {3, 5, 0.15, 0.33}, // C4
+            {2, 5, 0.39, 0.57}, // E4
+            {2, 8, 0.63, 0.81}, // G4
+            {3, 7, 0.87, 1.05}, // D4
+        }};
+        struct Position {
+            int stringNumber;
+            int fret;
+        };
+        constexpr std::array<Position, 4> expectedOpen{{
+            {2, 1},
+            {1, 0},
+            {1, 3},
+            {2, 3},
+        }};
+        // Only three partials: cleanly detectable, but below the 4th-partial
+        // stiffness fit requirement so Fletcher B evidence stays absent.
+        constexpr std::array<double, 3> kSparsePartials{1.0, 0.35, 0.12};
+
+        std::vector<float> audio(toSamples(1.25));
+        for (const auto& pluck : played) {
+            addStringPluck(audio, acoustic, pluck.stringNumber, pluck.fret,
+                           pluck.onsetSec, pluck.offsetSec, 0.20, kSparsePartials);
+        }
+
+        const auto control = cc::transcribeGuitar(audio, uncalibrated);
+        CHECK(control.provider == "dsp");
+        REQUIRE(control.notes.size() == played.size());
+        for (std::size_t i = 0; i < played.size(); ++i) {
+            const auto& actual = control.notes[i];
+            const double expectedHz = acoustic.predictPartialHz(played[i].stringNumber, played[i].fret, 1);
+            CAPTURE(i, actual.note.onsetSec, actual.note.pitchHz,
+                    actual.position.stringNumber, actual.position.fret, actual.position.confidence);
+            CHECK(std::abs(centsDelta(actual.note.pitchHz, expectedHz)) < 30.0);
+            CHECK(std::abs(actual.note.onsetSec - played[i].onsetSec) < 0.04);
+            CHECK_FALSE(actual.note.fletcherB.has_value());
+            CHECK(actual.position.stringNumber == expectedOpen[i].stringNumber);
+            CHECK(actual.position.fret == expectedOpen[i].fret);
+            CHECK_FALSE(actual.alternatives.empty());
+        }
+    }
+}
