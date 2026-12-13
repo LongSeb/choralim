@@ -456,6 +456,7 @@
     dom.ioInputChannelSelect = document.getElementById("ioInputChannelSelect");
     dom.ioSampleRateGroup = document.getElementById("ioSampleRateGroup");
     dom.ioBufferSizeGroup = document.getElementById("ioBufferSizeGroup");
+    dom.ioLowLatencyBtn = document.getElementById("ioLowLatencyBtn");
     dom.ioBufferLatencyMeta = document.getElementById("ioBufferLatencyMeta");
     dom.ioRefreshBtn = document.getElementById("ioRefreshBtn");
     dom.ioApplyBtn = document.getElementById("ioApplyBtn");
@@ -1009,6 +1010,8 @@
       dom.ioPopoverRtl.textContent = !hasLiveAudio ? "Offline" :
         !isDaw && state.latencyMs > 0 ? state.latencyMs.toFixed(1) + " ms est. round trip" :
         bufferDurationMs(state.sampleRate, state.bufferSize).toFixed(2) + " ms per buffer";
+      dom.ioPopoverRtl.title = hasLiveAudio && !isDaw && state.latencyMs > 0 ?
+        "Estimated delay through the current devices and active monitor effects." : "";
     }
 
     if (dom.ioModeBadge) {
@@ -1195,7 +1198,8 @@
     }
 
     if (dom.tapABallisticRms) dom.tapABallisticRms.style.width = rmsPct.toFixed(1) + "%";
-    window.choralimMonitorLevels?.(peakPct, rmsPct, state.deviceOpen ? state.sampleRate : 0);
+    window.choralimMonitorLevels?.(peakPct, rmsPct, state.deviceOpen ? state.sampleRate : 0,
+      state.deviceOpen && state.monitorEnabled ? state.latencyMs : null);
 
     const isDeviceReady = hasInput();
     const signalPresent = isDeviceReady && hasSignal(state.rmsDb);
@@ -1254,6 +1258,13 @@
     }
   }
 
+  function lowLatencyBuffer(io) {
+    // Scale 32 samples at 48 kHz with the clock. The host list is sorted smallest first.
+    const target = 32 * Math.max(1, Math.round(io.selectedSampleRate / 48000));
+    const sizes = io.availableBufferSizes.filter(size => Number.isInteger(size) && size >= 32);
+    return sizes.filter(size => size <= target).pop() || sizes[0];
+  }
+
   function renderAudioIoPopover() {
     const io = state.audioIo;
     const isDaw = state.hostMode === "daw";
@@ -1291,6 +1302,9 @@
     dom.ioInputChannelSelect.disabled = locked || changingDevice || !io.inputChannels.length;
     renderAudioChoices(dom.ioSampleRateGroup, changingDevice ? [] : io.availableSampleRates, "selectedSampleRate", locked);
     renderAudioChoices(dom.ioBufferSizeGroup, changingDevice ? [] : io.availableBufferSizes, "selectedBufferSize", locked);
+    const preset = !changingDevice && state.deviceOpen && io.selectedSampleRate && lowLatencyBuffer(io);
+    dom.ioLowLatencyBtn.disabled = locked || !preset || !io.selectedInputDevice;
+    dom.ioLowLatencyBtn.title = preset ? "Select " + preset + " samples, then apply audio settings." : "";
     const duration = bufferDurationMs(io.selectedSampleRate, io.selectedBufferSize);
     dom.ioBufferLatencyMeta.textContent = duration && !changingDevice ? duration.toFixed(2) + " ms per buffer" : "samples";
     dom.ioApplyBtn.disabled = locked || !io.selectedDriver || !io.selectedInputDevice;
@@ -1301,7 +1315,8 @@
       capturing ? "Stop calibration before changing audio settings." :
       io.loading ? "Reading audio devices…" :
       changingDevice ? "Apply the device to see its channels, sample rates and buffer sizes." :
-      !io.selectedInputDevice ? "Connect an audio input, then refresh." : "";
+      !io.selectedInputDevice ? "Connect an audio input, then refresh." :
+      preset ? "Smaller buffers reduce delay. Raise the buffer size if you hear crackles." : "";
   }
 
   function applyAudioDevicesResponse(res) {
@@ -3262,18 +3277,30 @@
     const staff = byId("scoreNotes");
     const alternatives = byId("tabAlternatives");
     const fretField = byId("tabFret");
+    const durationField = byId("tabDuration");
+    const durationMark = document.createElement("span");
+    durationMark.className = "note-span";
+    durationMark.setAttribute("aria-hidden", "true");
     const confirm = byId("takeConfirm");
     const textDialog = byId("tabTextDialog");
     const pdfDialog = byId("pdfDialog");
     const shortcutDialog = byId("shortcutDialog");
     const replay = byId("takeReplay");
     const noteButtons = new Map();
+    const links = new Map();
+    const nextOnString = new Map();
     let gaps = [];
     const sounding = new Set();
     const gutter = byId("timelineGutter");
     const ruler = byId("scoreRuler");
     const rangeBox = byId("clipRange");
     const maxSeconds = initial.maxDurationSec || 300;
+    const envelope = byId("takeEnvelope");
+    let liveBinCount = -1;
+    // Show individual 50 ms attacks while tracking. Advance in overlapping
+    // windows so a long take never compresses the first riff into a few pixels.
+    const captureSpan = Math.min(50, maxSeconds);
+    let captureStart = 0;
     const inset = 18; // Keep the first and last fret clear of the viewport edges.
     let timelineWidth = 0;
     let viewWidth = 0;
@@ -3300,6 +3327,8 @@
     let fault = "";
     const requests = [];
     const projectButtons = [byId("recordProject"), byId("tabProject")];
+    const saveAllButtons = [byId("recordSaveAll"), byId("tabSaveAll")];
+    const canSaveAll = () => ready() && take.canSaveAll === true && take.takes?.length > 1;
     const openButtons = [byId("recordOpenProject"), byId("tabOpenProject")];
     const closeButtons = [byId("takeClear"), byId("tabCloseProject")];
     let closeAfterSave = false;
@@ -3313,7 +3342,8 @@
     let copyTimer = 0;
     const active = () => !!projectAction || take.phase === "recording" || take.playing;
     const ready = () => take.phase === "ready";
-    const uncertain = note => !note.edited && note.confidence < 0.85;
+    const dead = note => note.technique === "x";
+    const uncertain = note => !dead(note) && !note.edited && note.confidence < 0.85;
     const pitch = note => strings[note.stringNumber - 1].midiNote + note.fret;
     const tempo = () => take.bpm ?? 120;
     const meter = () => take.beatsPerBar ?? 4;
@@ -3325,8 +3355,8 @@
     const position = note => "String " + note.stringNumber + ", fret " + note.fret;
     const percent = seconds => clamp(seconds / (take.durationSec || 1), 0, 1) * 100 + "%";
     const label = note => (uncertain(note) ? "Uncertain voicing. " : "") +
-      midiToNoteName(pitch(note)) + ", " + position(note) + " at " + takeTime(note.onsetSec) +
-      (note.technique ? ", " + techniqueName(note) : "");
+      (dead(note) ? "Dead note, string " + note.stringNumber : midiToNoteName(pitch(note)) + ", " + position(note)) +
+      " at " + takeTime(note.onsetSec) + (note.technique && !dead(note) ? ", " + techniqueName(note) : "");
     const neck = window.ChoralimFretboard(byId("tabFretboard"), { preview: previewPosition, commit: edit });
     const map = window.ChoralimTabMap(byId("tabMap"), {
       seek: seekTo,
@@ -3391,7 +3421,7 @@
           picker.replaceChildren(...options, add);
         }
         picker.value = String(take.takeId);
-        picker.title = (picker.selectedOptions[0]?.textContent || "") + " · * Unsaved. Save each take separately.";
+        picker.title = (picker.selectedOptions[0]?.textContent || "") + " · * Unsaved changes";
       }
       pickerKey = key;
       return show;
@@ -3415,9 +3445,16 @@
       for (const button of openButtons) {
         button.hidden = !ready();
         button.disabled = !!projectAction || exporting || busy;
-        button.title = "Open another project and keep this take (Ctrl / Cmd + O)";
+        button.title = "Open a project or session and keep this take (Ctrl / Cmd + O)";
         button.setAttribute("aria-keyshortcuts", "Control+O Meta+O");
         button.textContent = projectAction === "open" ? "Opening…" : "Open project";
+      }
+      for (const button of saveAllButtons) {
+        button.hidden = !ready() || !showingTakes || take.takes.length < 2 || typeof take.canSaveAll !== "boolean";
+        button.disabled = !canSaveAll() || !!projectAction || exporting;
+        button.title = take.canSaveAll ? "Save all open takes together in a .choralimset file (Ctrl / Cmd + Shift + S)" :
+          "These takes exceed the 512 MiB audio limit. Save each project separately.";
+        button.textContent = projectAction === "saveAll" ? "Saving takes…" : "Save all takes";
       }
       for (const button of closeButtons) {
         button.hidden = !ready() && take.phase !== "error";
@@ -3432,7 +3469,7 @@
         const key = empty ? "O" : "S";
         const mac = /Mac|iPad|iPhone/.test(navigator.platform);
         button.setAttribute("aria-keyshortcuts", (mac ? "Meta+" : "Control+") + key);
-        button.title = (empty ? "Open a .choralim project" : "Save edited dry audio and tablature together") +
+        button.title = (empty ? "Open a .choralim project or .choralimset file" : "Save only this take’s audio and tab") +
           (mac ? " (Cmd+" : " (Ctrl+") + key + ")";
       }
       for (const label of [byId("recordProjectName"), byId("tabProjectName")]) {
@@ -3442,8 +3479,11 @@
         label.title = name + (dirty ? " · Unsaved changes" : " · Saved");
         label.setAttribute("aria-label", label.title);
       }
-      byId("projectHint").textContent = take.takes?.length > 1 || (empty && showingTakes) ?
-        "Switch takes above. Save each take separately before quitting. An asterisk marks unsaved changes." : empty ? "Open a .choralim project to continue editing a previous take." :
+      byId("projectHint").textContent = empty && showingTakes ? "Select a take above to save it. An asterisk marks unsaved changes." :
+        empty ? "Open a project or a set of takes to continue editing." :
+        canSaveAll() ? "Save all takes together or save this project separately. An asterisk marks unsaved changes." :
+        ready() && take.canSaveAll === false && take.takes?.length > 1 ? "Over 512 MiB of audio. Save each take separately." :
+        ready() && take.takes?.length > 1 ? "Save each take separately. An asterisk marks unsaved changes." :
         ready() ? dirty ? "Save the edited audio and tab together. Undo history stays in this session." :
           "Project saved. Reopen the file to continue editing." :
         take.phase === "error" ? "Save the WAV before discarding this take." : "";
@@ -3478,16 +3518,20 @@
 
     async function chooseProject() {
       const opening = projectAction === "open";
+      const savingAll = projectAction === "saveAll";
       let closeSaved = false;
       try {
         if (opening ? !ready() && take.phase !== "empty" : !ready()) return;
+        if (savingAll && !canSaveAll()) throw new Error("Save each take separately.");
         const previousId = take.takeId;
         const result = await bridge.invoke("projectFile", { action: projectAction });
         if (result?.cancelled) return;
-        if (!result?.ok || (opening && result.take?.phase !== "ready")) {
+        if (!result?.ok || ((opening || savingAll) && result.take?.phase !== "ready")) {
           throw new Error(result?.error || (opening ? "Could not open the project." : "Could not save the project."));
         }
-        update({ ...take, projectName: result.name, projectDirty: false, ...result.take }, true);
+        // A set's filename never replaces an individual take's name.
+        if (savingAll || (opening && /\.choralimset$/i.test(result.name))) update(result.take, true);
+        else update({ projectName: result.name, projectDirty: false, ...result.take }, true);
         closeSaved = !opening && closeAfterSave && previousId === take.takeId && !take.projectDirty;
         if (opening) {
           setWorkspace("tablature");
@@ -3513,7 +3557,7 @@
           refresh();
           return;
         }
-      } else if (!ready()) return;
+      } else if (!ready() || (action === "saveAll" && !canSaveAll())) return;
       // Commit a pending fret or tempo before taking the snapshot.
       if (document.activeElement === fretField || document.activeElement === byId("takeBpm")) document.activeElement.blur();
       if (digitTimer && selected) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
@@ -3526,6 +3570,7 @@
       button.addEventListener("click", () => requestProject(ready() ? "save" : "open"));
     }
     for (const button of openButtons) button.addEventListener("click", () => requestProject("open"));
+    for (const button of saveAllButtons) button.addEventListener("click", () => requestProject("saveAll"));
 
     // Serialize fast key sequences. A seek issued by selecting a note must
     // not swallow the first fret edit while the host is answering.
@@ -3559,7 +3604,7 @@
           }
           update(result, true);
           if (completed === "selectTake" && !result.error && !result.takeId) setWorkspace("record");
-          if (completed === "edit" && result.error) inspectNote();
+          if (result.error && (completed === "edit" || completed === "duration")) inspectNote();
           if (completed === "insert" && !result.error && selected) {
             reveal(selected.onsetSec);
             noteButtons.get(notes.indexOf(selected))?.focus({ preventScroll: true });
@@ -3588,6 +3633,7 @@
       const previous = take;
       take = { ...take, ...delta };
       const switched = previous.takeId !== take.takeId;
+      if (switched || previous.phase !== take.phase) take.livePeaks = delta.livePeaks;
       if (switched) {
         scoreKey = "";
         selected = null;
@@ -3612,7 +3658,9 @@
           if (shortcutDialog.open) shortcutDialog.close();
         }
       }
-      if (changed || (fromCommand && delta.insertedId)) {
+      // Transport polling can publish the new revision before the full edit
+      // reply arrives. The score key filters unchanged note snapshots.
+      if (changed || (fromCommand && (delta.notes || delta.insertedId))) {
         if (previous.bpm !== take.bpm || previous.beatsPerBar !== take.beatsPerBar) {
           byId("pdfBpm").value = tempo();
           byId("pdfBeats").value = meter();
@@ -3631,6 +3679,27 @@
       } else if (!scrubbing) moveHeads();
     }
 
+    // Completed bins are immutable and arrive on the recording clock.
+    function drawCapture() {
+      const peaks = take.livePeaks;
+      const capacity = Math.round(captureSpan * 20);
+      const first = captureStart * 20;
+      const count = Array.isArray(peaks) ?
+        Math.min(peaks.length, Math.floor(take.durationSec * 20 + 1e-6), first + capacity) : 0;
+      if (count === liveBinCount) return;
+      liveBinCount = count;
+      let path = "";
+      for (let i = first; i < count; i++) {
+        const peak = peaks[i];
+        if (!Number.isFinite(peak) || peak <= 0) continue;
+        const y = Math.min(47, 47 * peak);
+        const x = i - first;
+        path += "M" + (1000 * x / capacity) + "," + (50 - y).toFixed(2) +
+          "H" + (1000 * (x + 1) / capacity) + "V" + (50 + y).toFixed(2) + "H" + (1000 * x / capacity) + "z";
+      }
+      envelope.setAttribute("d", path);
+    }
+
     function moveHeads() {
       const recording = take.phase === "recording";
       const seconds = scrubbing ? Number(seek.value) : recording ? take.durationSec : take.positionSec;
@@ -3638,7 +3707,14 @@
       byId("takePosition").textContent = time;
       if (!scrubbing) seek.value = seconds;
       seek.setAttribute("aria-valuetext", time);
-      byId("takeHead").style.left = recording ? seconds / maxSeconds * 100 + "%" : percent(seconds);
+      const start = recording ? clamp(30 * Math.floor((seconds - 15) / 30), 0, maxSeconds - captureSpan) : 0;
+      if (start !== captureStart) {
+        captureStart = start;
+        liveBinCount = -1;
+        drawTicks();
+      }
+      byId("takeHead").style.left = recording ? (seconds - captureStart) / captureSpan * 100 + "%" : percent(seconds);
+      if (recording) drawCapture();
       if (!ready()) return;
       byId("scoreHead").style.left = percent(seconds);
       const barLength = beat() * meter();
@@ -3731,7 +3807,7 @@
 
     function drawTicks() {
       if (!rulerStep) return;
-      const duration = ready() ? take.durationSec : maxSeconds;
+      const duration = ready() ? take.durationSec : captureSpan;
       const bars = rulerStep < 0;
       const step = bars ? -rulerStep * beat() * meter() : rulerStep;
       const count = Math.ceil(duration / step - 1e-9);
@@ -3741,14 +3817,14 @@
       const scale = timelineWidth * step / duration;
       const first = virtual ? Math.max(0, Math.floor(scrollPosition / scale) - 2) : 0;
       const end = virtual ? Math.min(count, Math.ceil((scrollPosition + viewWidth) / scale) + 2) : count;
-      const key = [duration, rulerStep, step, first, end].join(" ");
+      const key = [duration, rulerStep, step, first, end, captureStart].join(" ");
       if (key === rulerWindow && ruler.childElementCount) return;
       rulerWindow = key;
       ruler.replaceChildren();
       for (let i = first; i < end; i++) {
         const mark = document.createElement("span");
         mark.style.left = i * step / duration * 100 + "%";
-        mark.textContent = bars ? 1 - i * rulerStep : takeTime(i * step).slice(0, step >= 1 ? 5 : 8);
+        mark.textContent = bars ? 1 - i * rulerStep : takeTime(captureStart + i * step).slice(0, step >= 1 ? 5 : 8);
         if (bars) mark.title = "Bar " + mark.textContent + " · " + takeTime(i * step);
         ruler.append(mark);
       }
@@ -3758,7 +3834,7 @@
       if (!scroll.clientWidth) return;
       const width = Math.max(1, scroll.clientWidth - gutter.offsetWidth - 2 * inset);
       if (!ready() || !take.durationSec) {
-        drawRuler(maxSeconds, width);
+        drawRuler(captureSpan, width);
         return;
       }
       // Start a dense score at a readable scale once. An explicit zoom or Fit
@@ -3773,7 +3849,7 @@
           .filter(gap => gap > 0.05).sort((a, b) => a - b);
         const gap = gaps[Math.floor(gaps.length / 4)];
         const bars = take.durationSec / (beat() * meter());
-        const spacing = bars > 8 ? 28 : 32;
+        const spacing = notes.some(n => n.technique && !dead(n)) ? 36 : (bars > 8 ? 28 : 32);
         if (gap > 0) factor = Math.max(1, Math.min(380, spacing / gap) * take.durationSec / width);
         if (bars > 8) {
           const perView = [8, 4, 2, 1].find(n => n <= bars / (factor || 1)) || 1;
@@ -4004,13 +4080,16 @@
       strings = [...take.strings].sort((a, b) => a.stringNumber - b.stringNumber);
       notes = ready() ? [...take.notes].sort((a, b) => a.onsetSec - b.onsetSec) : [];
       selected = notes.find(n => n.id === selected?.id) || notes[clamp(index, 0, notes.length - 1)] || null;
-      byId("takeEnvelope").setAttribute("d", take.waveform.map((peak, i, peaks) => {
+      liveBinCount = -1;
+      envelope.setAttribute("d", take.waveform.map((peak, i, peaks) => {
         const x = i * 1000 / peaks.length;
         const y = 47 * clamp(peak, 0, 1);
         return "M" + x + "," + (50 - y) + "h" + (1000 / peaks.length) + "v" + (2 * y) + "H" + x + "z";
       }).join(""));
       byId("takeOnsets").setAttribute("d", notes.map(n => "M" + (1000 * n.onsetSec / take.durationSec) + ",94v6").join(""));
       staff.replaceChildren();
+      nextOnString.clear();
+      links.clear();
       sounding.clear();
       noteButtons.clear();
       byId("scoreLabels").replaceChildren();
@@ -4043,9 +4122,8 @@
       notes.forEach((note, i) => {
         const previous = last.get(note.stringNumber);
         if (previous !== undefined) {
-          // Reserve room on the right for a technique printed after a fret.
-          const allowance = notes[previous].technique ? 28 / (notes[previous].technique === "PM" ? 42 : 36) : 1;
-          gaps[i] = (note.onsetSec - notes[previous].onsetSec) * allowance;
+          nextOnString.set(notes[previous], note);
+          gaps[i] = note.onsetSec - notes[previous].onsetSec;
           gaps[previous] = Math.min(gaps[previous], gaps[i]);
         }
         last.set(note.stringNumber, i);
@@ -4064,7 +4142,7 @@
       const note = notes[i];
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = note.fret;
+      button.textContent = dead(note) ? "x" : note.fret;
       if (note.technique) button.dataset.technique = note.technique;
       button.title = label(note);
       button.classList.toggle("uncertain", uncertain(note));
@@ -4080,7 +4158,41 @@
       });
       noteButtons.set(i, button);
       staff.append(button);
+      mountTechnique(i, button);
       return button;
+    }
+
+    // Anchor both ends to the same timeline as the frets. Keep a standalone
+    // technique mark if the next attack can't be its destination.
+    function mountTechnique(i, button) {
+      const source = notes[i];
+      const kind = source.technique;
+      if (!["h", "p", "/", "\\", "PM"].includes(kind)) return;
+      const target = nextOnString.get(source);
+      if (!target || dead(target) || target.onsetSec - source.offsetSec > beat() / 2) return;
+      if (kind === "PM" && target.technique !== "PM") return;
+      if ((kind === "h" || kind === "/") && target.fret <= source.fret) return;
+      if ((kind === "p" || kind === "\\") && target.fret >= source.fret) return;
+      const link = document.createElement("span");
+      link.className = "note-link";
+      link.dataset.kind = kind;
+      link.setAttribute("aria-hidden", "true");
+      link.style.left = button.style.left;
+      link.style.top = button.style.top;
+      link.style.width = percent(target.onsetSec - source.onsetSec);
+      if (kind === "/" || kind === "\\") {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 100 12");
+        svg.setAttribute("preserveAspectRatio", "none");
+        const path = document.createElementNS(svg.namespaceURI, "path");
+        path.setAttribute("d", kind === "/" ? "M0,11 L100,1" : "M0,1 L100,11");
+        path.setAttribute("vector-effect", "non-scaling-stroke");
+        svg.append(path);
+        link.append(svg);
+      }
+      button.classList.add("linked");
+      links.set(i, { link, target });
+      staff.append(link);
     }
 
     // Keep the selected note mounted so panning never steals keyboard focus.
@@ -4113,8 +4225,28 @@
         if (visible.has(i)) continue;
         button.remove();
         noteButtons.delete(i);
+        links.get(i)?.link.remove();
+        links.delete(i);
       }
-      for (const i of visible) mountNote(i).classList.toggle("dense", scale > 0 && gaps[i] * scale < 28);
+      for (const i of visible) {
+        const button = mountNote(i);
+        const space = gaps[i] * scale;
+        button.classList.toggle("dense", scale > 0 && space < 22);
+        button.classList.toggle("compact-mark", scale > 0 && space < 35);
+      }
+      // Restart the PM indication at the first visible note of a long run.
+      const continuation = new Set();
+      for (const [i, { link, target }] of links) {
+        const gap = (target.onsetSec - notes[i].onsetSec) * scale;
+        link.hidden = gap < 35;
+        noteButtons.get(i).classList.toggle("linked", !link.hidden);
+        if (!link.hidden && notes[i].technique === "PM" && notes[i].onsetSec * scale >= scrollPosition)
+          continuation.add(target);
+      }
+      for (const [i, button] of noteButtons) {
+        if (notes[i].technique !== "PM") continue;
+        button.classList.toggle("pm-continued", continuation.has(notes[i]));
+      }
     }
 
     function occupiedStrings() {
@@ -4124,6 +4256,7 @@
     }
 
     function voicings(candidate = selected) {
+      if (dead(selected)) return [];
       const midi = pitch(candidate);
       const options = [];
       const occupied = occupiedStrings();
@@ -4139,6 +4272,34 @@
       return options;
     }
 
+    function showDuration() {
+      const length = selected.offsetSec - selected.onsetSec;
+      const ms = Math.round(length * 1000) + " ms";
+      const next = nextOnString.get(selected);
+      const available = (next?.onsetSec ?? take.durationSec) - selected.onsetSec;
+      durationField.options[0].textContent = ms;
+      durationField.value = "";
+      for (const option of durationField.options) {
+        if (!option.value) continue;
+        const seconds = Number(option.value) * beat();
+        option.disabled = seconds > available + 1e-6;
+        if (Math.abs(seconds - length) < 1e-6) durationField.value = option.value;
+      }
+      durationField.title = "Note length · " + ms + " at " + tempo() + " BPM";
+      if (available < beat() / 4 - 1e-6) {
+        durationField.title += next ? ". Less than a sixteenth before the next note on this string." :
+          ". Less than a sixteenth before the end of the take.";
+      }
+      const count = Number(durationField.value);
+      const dotted = [3, 1.5, 0.75].includes(count);
+      durationField.parentElement.dataset.length = count ? String((dotted ? 6 : 4) / count) : "";
+      durationField.parentElement.classList.toggle("dotted", dotted);
+      durationMark.style.left = percent(selected.onsetSec);
+      durationMark.style.top = (selected.stringNumber - 0.5) / strings.length * 100 + "%";
+      durationMark.style.width = percent(length);
+      staff.append(durationMark);
+    }
+
     function inspectNote() {
       byId("tabInspector").hidden = !selected;
       trackMap();
@@ -4151,7 +4312,10 @@
       byId("prevNote").disabled = index <= 0;
       byId("nextNote").disabled = index === notes.length - 1;
       byId("tabTime").textContent = takeTime(selected.onsetSec) + " – " + takeTime(selected.offsetSec);
+      showDuration();
       for (const b of techniqueButtons) b.setAttribute("aria-pressed", String(b.dataset.technique === selected.technique));
+      byId("tabFretboard").toggleAttribute("inert", dead(selected));
+      byId("neckGuide").hidden = fretField.disabled = dead(selected);
       neck.update(selected, strings, voicings, occupiedStrings());
       previewPosition(null);
     }
@@ -4162,13 +4326,13 @@
       const button = noteButtons.get(notes.indexOf(selected));
       if (!button) return;
       button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
-      button.textContent = note.fret;
-      byId("tabPitch").textContent = midiToNoteName(pitch(note));
+      button.textContent = dead(selected) ? "x" : note.fret;
+      byId("tabPitch").textContent = dead(selected) ? "Dead" : midiToNoteName(pitch(note));
       byId("tabString").textContent = "String " + note.stringNumber + " · Fret";
-      if (!keepField) fretField.value = note.fret;
+      if (!keepField) fretField.value = dead(selected) ? "x" : note.fret;
       alternatives.replaceChildren();
       const options = voicings(note);
-      byId("tabMove").textContent = options.length ? "Move to" : "Only position";
+      byId("tabMove").textContent = dead(selected) ? "Press X to restore the fret." : options.length ? "Move to" : "Only position";
       for (const option of options) {
         const button = document.createElement("button");
         button.className = "btn-hairline mono";
@@ -4226,7 +4390,7 @@
     function cancelDigits() {
       clearTimeout(digitTimer);
       digitTimer = 0;
-      if (selected) fretField.value = selected.fret;
+      if (selected) fretField.value = dead(selected) ? "x" : selected.fret;
     }
 
     function edit({ stringNumber, fret }) {
@@ -4463,9 +4627,9 @@
     function shortcuts(event) {
       if (event.defaultPrevented || event.isComposing || state.audioIo.open || document.querySelector("dialog[open]")) return;
       const fileKey = event.key.toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ["o", "s"].includes(fileKey)) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && (fileKey === "s" || (fileKey === "o" && !event.shiftKey))) {
         event.preventDefault();
-        if (!event.repeat) requestProject(fileKey === "o" ? "open" : "save");
+        if (!event.repeat) requestProject(fileKey === "o" ? "open" : event.shiftKey ? "saveAll" : "save");
         return;
       }
       if (projectAction) return;
@@ -4528,7 +4692,10 @@
       else if (selection && !direction && !["[", "]"].includes(key)) return;
       else if (plain && letter === "i") run = () => insertAt(cursor(), selected?.stringNumber || 1);
       else if (!selected) return;
-      else if (plain && ["h", "p", "b", "/", "\\", "v"].includes(letter)) {
+      else if (event.shiftKey && !modifier && !event.altKey && letter === "m") {
+        run = () => techniqueButtons.find(b => b.dataset.technique === "PM").click();
+      }
+      else if (plain && ["h", "p", "b", "/", "\\", "v", "x"].includes(letter)) {
         run = () => techniqueButtons.find(b => b.dataset.technique === (letter === "v" ? "~" : letter)).click();
       }
       else if (plain && (key === "[" || key === "]")) run = () => review(key === "]" ? 1 : -1);
@@ -4538,10 +4705,10 @@
           const edge = !visible(selected) && (direction > 0 ? notes.find(visible) : notes.findLast(visible));
           selectNote(edge || notes[notes.indexOf(selected) + direction]);
         };
-      } else if (plain && /^\d$/.test(key)) run = () => typeDigit(key);
+      } else if (plain && /^\d$/.test(key) && !dead(selected)) run = () => typeDigit(key);
       else if (plain && (key === "Delete" || key === "Backspace")) run = () => byId("tabDelete").click();
       else if (plain && key === "Escape" && digitTimer) run = cancelDigits;
-      else if (event.shiftKey && !event.altKey && !modifier && (key === "ArrowUp" || key === "ArrowDown")) {
+      else if (event.shiftKey && !event.altKey && !modifier && !dead(selected) && (key === "ArrowUp" || key === "ArrowDown")) {
         run = () => edit({ stringNumber: selected.stringNumber, fret: selected.fret + (key === "ArrowUp" ? 1 : -1) });
       }
       else if (event.altKey && !modifier && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown")) {
@@ -4558,10 +4725,18 @@
       if (!event.repeat || key === "ArrowLeft" || key === "ArrowRight") run();
     }
 
+    durationField.addEventListener("change", () => {
+      if (!selected || !durationField.value) return;
+      const bpm = requests.findLast(request => request.action === "rhythm")?.fields.bpm ?? tempo();
+      command("duration", { id: selected.id, durationSec: Number(durationField.value) * 60 / bpm });
+    });
+
     for (const b of techniqueButtons) {
       b.addEventListener("click", () => {
         if (!selected) return;
-        const technique = b.dataset.technique === selected.technique ? "" : b.dataset.technique;
+        const pending = requests.findLast(r => r.action === "technique" && r.fields.id === selected.id);
+        const current = pending?.fields.technique ?? selected.technique;
+        const technique = b.dataset.technique === current ? "" : b.dataset.technique;
         command("technique", { id: selected.id, technique });
       });
     }
@@ -4652,7 +4827,8 @@
         artist: byId("pdfArtist").value.trim(),
         bpm: Number(byId("pdfBpm").value),
         beatsPerBar: Number(byId("pdfBeats").value),
-        showStaff: byId("pdfStaff").checked
+        showStaff: byId("pdfStaff").checked,
+        keepLeadIn: byId("pdfLeadIn").checked
       });
     });
     byId("tabCopy").addEventListener("click", copyTab);
@@ -4829,6 +5005,14 @@
       select.addEventListener("change", () => { state.audioIo.selectedInputChannel = Number(select.value); });
     }
     dom.ioDawApplyBtn.addEventListener("click", submitAudioConfig);
+    dom.ioLowLatencyBtn.addEventListener("click", () => {
+      const size = lowLatencyBuffer(state.audioIo);
+      const choice = dom.ioBufferSizeGroup.querySelector('[value="' + size + '"]');
+      if (!choice || choice.disabled) return;
+      choice.click();
+      choice.focus();
+      announce(size + " samples selected. Apply Audio I/O to use this buffer.");
+    });
     dom.audioIoPopover.addEventListener("focusout", (event) => {
       if (event.relatedTarget && !dom.audioIoPopover.parentElement.contains(event.relatedTarget)) {
         setAudioPopoverOpen(false);

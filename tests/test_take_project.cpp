@@ -288,14 +288,14 @@ TEST_CASE("TakeProject supports 7-string profiles, empty/tombstone-only notes, a
         project.bpm = 300;
         project.beatsPerBar = 12;
 
-        const std::array<const char*, 8> techniques{"", "h", "p", "/", "\\", "b", "~", "PM"};
+        const std::array<const char*, 9> techniques{"", "h", "p", "/", "\\", "b", "~", "PM", "x"};
         for (int i = 0; i < static_cast<int>(techniques.size()); ++i) {
             cc::TabNote n;
             n.id = i + 1;
             n.chord = i + 1;
             n.onsetSec = 0.05 * i;
             n.offsetSec = 0.05 * i + 0.04;
-            n.velocity = (i == 0) ? 0.0 : (i == 7 ? 1.0 : 0.5);
+            n.velocity = (i == 0) ? 0.0 : (i == 8 ? 1.0 : 0.5);
             n.original = {7, (i % 2 == 0) ? 0 : 24, 1.0};
             n.position = cc::TabPosition{7, (i % 2 == 0) ? 0 : 24};
             n.technique = techniques[static_cast<std::size_t>(i)];
@@ -310,9 +310,10 @@ TEST_CASE("TakeProject supports 7-string profiles, empty/tombstone-only notes, a
         CHECK(loaded.singleString == 7);
         CHECK(loaded.bpm == 300);
         CHECK(loaded.beatsPerBar == 12);
-        REQUIRE(loaded.notes.size() == 8);
+        REQUIRE(loaded.notes.size() == 9);
         for (std::size_t i = 0; i < techniques.size(); ++i)
             CHECK(loaded.notes[i].technique == techniques[i]);
+        CHECK(loaded.notes[8].position->fret == 0);
     }
 
     SECTION("Exact 300s duration at 8 kHz with tombstone-only note list")
@@ -475,6 +476,7 @@ TEST_CASE("TakeProject::write rejects invalid target paths and invalid project f
         checkNoteRejected([](auto& n) { n[0].velocity = 1.1; });
         checkNoteRejected([](auto& n) { n[0].velocity = std::numeric_limits<double>::quiet_NaN(); });
         checkNoteRejected([](auto& n) { n[0].technique = "invalid"; });
+        checkNoteRejected([](auto& n) { n[0].technique = "X"; });
 
         // Original fingering vs inserted flag
         checkNoteRejected([](auto& n) { n[0].original.stringNumber = 0; }); // non-inserted with string 0
@@ -673,8 +675,9 @@ TEST_CASE("TakeProject::read throws std::exception on bad, corrupted, truncated,
         // Invalid inserted byte (2)
         testMutatedPayload([&](auto& b) { b[note0 + 56u] = 2u; });
 
-        // Unsupported technique ("x")
-        testMutatedPayload([&](auto& b) { b[note0 + 58u] = 'x'; });
+        // Unsupported technique ("z" and uppercase "X")
+        testMutatedPayload([&](auto& b) { b[note0 + 58u] = 'z'; });
+        testMutatedPayload([&](auto& b) { b[note0 + 58u] = 'X'; });
 
         // Excessive alternative count claiming more bytes than remain in metadata
         testMutatedPayload([&](auto& b) { writeU16LE(b.data() + note0 + 59u, 64u); });
@@ -745,4 +748,561 @@ TEST_CASE("Project section bookmarks roundtrip separately from audio and reject 
     song.sections.clear();
     REQUIRE(song.write(file).wasOk());
     CHECK(ca::TakeProject::read(file).sections.empty());
+}
+
+namespace {
+
+constexpr std::uint32_t kSetHeaderSize = 32u;
+constexpr std::uint32_t kSetHeaderCrcOffset = 28u;
+constexpr std::uint32_t kSetTrailerSize = 4u;
+
+void fixSetHeaderAndPayloadCrcs(std::vector<std::uint8_t>& bytes)
+{
+    REQUIRE(bytes.size() >= kSetHeaderSize + kSetTrailerSize);
+    writeU32LE(bytes.data() + kSetHeaderCrcOffset, crc32(bytes.data(), kSetHeaderCrcOffset));
+    const std::size_t payloadSize = bytes.size() - kSetHeaderSize - kSetTrailerSize;
+    writeU32LE(bytes.data() + bytes.size() - kSetTrailerSize,
+               crc32(bytes.data() + kSetHeaderSize, payloadSize));
+}
+
+std::uint64_t readU64LE(const std::uint8_t* src)
+{
+    std::uint64_t v = 0;
+    for (unsigned i = 0; i < 8u; ++i)
+        v |= static_cast<std::uint64_t>(src[i]) << (i * 8u);
+    return v;
+}
+
+ca::TakeProject makeCompactTake(double sampleRate, std::size_t sampleCount, int bpm, int beatsPerBar,
+                                bool sevenString = false)
+{
+    ca::TakeProject project;
+    project.sampleRate = sampleRate;
+    project.samples.resize(sampleCount);
+    for (std::size_t i = 0; i < sampleCount; ++i)
+        project.samples[i] = static_cast<float>(0.25 * std::cos(0.03 * static_cast<double>(i)));
+    project.profile = cc::makeDefaultGuitarProfile(
+        sevenString ? cc::Tuning::fromPreset("drop-a-7") : cc::Tuning::fromPreset("standard"));
+    project.singleString = sevenString ? 7 : 0;
+    project.bpm = bpm;
+    project.beatsPerBar = beatsPerBar;
+
+    cc::TabNote n;
+    n.id = 1;
+    n.chord = 1;
+    n.onsetSec = 0.02;
+    n.offsetSec = 0.08;
+    n.velocity = 0.75;
+    n.original = {sevenString ? 7 : 1, 3, 0.91};
+    n.position = cc::TabPosition{sevenString ? 7 : 1, 3};
+    n.technique = "b";
+    project.notes.push_back(n);
+    return project;
+}
+
+ca::TakeSet makeSampleTakeSet()
+{
+    ca::TakeSet set;
+    auto take0 = makeSampleProject();
+    take0.sections = {{1, "Intro"}, {8, "Chorus"}};
+    const double dur0 = static_cast<double>(take0.samples.size()) / take0.sampleRate;
+
+    auto take1 = makeCompactTake(44100.0, 22050u, 96, 4, true);
+    const double dur1 = static_cast<double>(take1.samples.size()) / take1.sampleRate;
+
+    set.takes.push_back({std::move(take0), {}, 0.125});
+    set.takes.push_back({std::move(take1), juce::String::fromUTF8("Pr\xc3\xa9-refrain"), dur1});
+    REQUIRE(dur0 > 0.125);
+    set.activeIndex = 1u;
+    return set;
+}
+
+} // namespace
+
+TEST_CASE("TakeSet roundtrips 1..6 takes, empty and UTF-8 names, playheads, activeIndex, and embedded v1 takes")
+{
+    TempDirGuard tmp;
+
+    SECTION("Full 6-take set with mixed profiles, sections, tombstones, and boundary playheads")
+    {
+        ca::TakeSet input;
+        auto t0 = makeSampleProject();
+        t0.sections = {{1, "Verse"}, {12, juce::String::fromUTF8("Pont \xc3\xa9lectrique")}};
+        input.takes.push_back({std::move(t0), {}, 0.0});
+
+        auto t1 = makeCompactTake(44100.0, 22050u, 110, 4, true);
+        const double t1Dur = static_cast<double>(t1.samples.size()) / t1.sampleRate;
+        input.takes.push_back({std::move(t1), juce::String::fromUTF8("Pr\xc3\xa9-refrain"), t1Dur});
+
+        input.takes.push_back({makeCompactTake(8000.0, 4000u, 30, 2), "Low rate take", 0.25});
+        input.takes.push_back({makeCompactTake(96000.0, 19200u, 180, 7), "Odd meter 7/4", 0.1});
+        input.takes.push_back({makeCompactTake(48000.0, 24000u, 120, 4), {}, 0.5});
+        input.takes.push_back({makeCompactTake(48000.0, 12000u, 240, 12), "Final pass.choralim", 0.05});
+        input.activeIndex = 4u;
+
+        const auto file = tmp.child("session.choralimset");
+        const auto res = input.write(file);
+        INFO(res.getErrorMessage().toStdString());
+        REQUIRE(res.wasOk());
+
+        // Single-take reader must reject a multi-take .choralimset file.
+        CHECK_THROWS_AS(ca::TakeProject::read(file), std::exception);
+
+        const auto loaded = ca::TakeSet::read(file);
+        REQUIRE(loaded.takes.size() == 6u);
+        CHECK(loaded.activeIndex == 4u);
+
+        for (std::size_t i = 0; i < input.takes.size(); ++i) {
+            CHECK(loaded.takes[i].name == input.takes[i].name);
+            CHECK(loaded.takes[i].positionSeconds == input.takes[i].positionSeconds);
+            CHECK(loaded.takes[i].project.sampleRate == input.takes[i].project.sampleRate);
+            CHECK(loaded.takes[i].project.singleString == input.takes[i].project.singleString);
+            CHECK(loaded.takes[i].project.bpm == input.takes[i].project.bpm);
+            CHECK(loaded.takes[i].project.beatsPerBar == input.takes[i].project.beatsPerBar);
+            CHECK(loaded.takes[i].project.sections == input.takes[i].project.sections);
+            REQUIRE(loaded.takes[i].project.samples.size() == input.takes[i].project.samples.size());
+            CHECK(std::memcmp(loaded.takes[i].project.samples.data(),
+                              input.takes[i].project.samples.data(),
+                              input.takes[i].project.samples.size() * sizeof(float)) == 0);
+        }
+
+        // Tombstone in take 0 was stripped; 3 active notes remain.
+        CHECK(loaded.takes[0].project.notes.size() == 3u);
+        CHECK(loaded.takes[1].project.profile.instrument.stringCount == 7u);
+
+        // Verify the embedded take 0 slice is a self-contained valid .choralim v1 stream.
+        const auto raw = loadBytes(file);
+        const std::uint32_t manifestBytes = readU32LE(raw.data() + 24u);
+        const std::uint64_t take0Bytes = readU64LE(raw.data() + kSetHeaderSize);
+        const std::size_t take0Offset = kSetHeaderSize + manifestBytes;
+        REQUIRE(take0Offset + take0Bytes <= raw.size() - kSetTrailerSize);
+        const auto extracted = tmp.child("extracted-take0.choralim");
+        saveBytes(extracted, {raw.begin() + static_cast<std::ptrdiff_t>(take0Offset),
+                              raw.begin() + static_cast<std::ptrdiff_t>(take0Offset + take0Bytes)});
+        const auto standalone = ca::TakeProject::read(extracted);
+        CHECK(standalone.samples == loaded.takes[0].project.samples);
+        CHECK(standalone.sections == loaded.takes[0].project.sections);
+        CHECK(standalone.notes.size() == 3u);
+    }
+
+    SECTION("Single-take .choralimset with empty name and non-zero cursor")
+    {
+        ca::TakeSet single;
+        single.takes.push_back({makeCompactTake(48000.0, 12000u, 125, 4), {}, 0.125});
+        single.activeIndex = 0u;
+
+        const auto file = tmp.child("single.choralimset");
+        REQUIRE(single.write(file).wasOk());
+
+        const auto loaded = ca::TakeSet::read(file);
+        REQUIRE(loaded.takes.size() == 1u);
+        CHECK(loaded.activeIndex == 0u);
+        CHECK(loaded.takes[0].name.isEmpty());
+        CHECK(loaded.takes[0].positionSeconds == 0.125);
+        CHECK(loaded.takes[0].project.bpm == 125);
+    }
+}
+
+TEST_CASE("TakeSet::read loads a single regular .choralim as one entry named file.getFileName() with cursor 0")
+{
+    TempDirGuard tmp;
+    const auto file = tmp.child("Blues Riff 01.choralim");
+
+    auto project = makeSampleProject();
+    project.sections = {{1, "Intro"}, {4, "Turnaround"}};
+    REQUIRE(project.write(file).wasOk());
+
+    const auto loaded = ca::TakeSet::read(file);
+    REQUIRE(loaded.takes.size() == 1u);
+    CHECK(loaded.activeIndex == 0u);
+    CHECK(loaded.takes[0].name == "Blues Riff 01.choralim");
+    CHECK(loaded.takes[0].positionSeconds == 0.0);
+    CHECK(loaded.takes[0].project.sampleRate == project.sampleRate);
+    CHECK(loaded.takes[0].project.bpm == project.bpm);
+    CHECK(loaded.takes[0].project.beatsPerBar == project.beatsPerBar);
+    CHECK(loaded.takes[0].project.sections == project.sections);
+    CHECK(loaded.takes[0].project.notes.size() == 3u);
+    REQUIRE(loaded.takes[0].project.samples.size() == project.samples.size());
+    CHECK(std::memcmp(loaded.takes[0].project.samples.data(), project.samples.data(),
+                      project.samples.size() * sizeof(float)) == 0);
+
+    // Corrupted .choralim must also be rejected by TakeSet::read.
+    auto bytes = loadBytes(file);
+    bytes.back() ^= 0x01u;
+    saveBytes(file, bytes);
+    CHECK_THROWS_AS(ca::TakeSet::read(file), std::exception);
+}
+
+TEST_CASE("TakeSet writes atomically and preserves existing files when a subsequent write fails")
+{
+    TempDirGuard tmp;
+    const auto file = tmp.child("atomic.choralimset");
+
+    const auto valid = makeSampleTakeSet();
+    REQUIRE(valid.write(file).wasOk());
+    const auto originalBytes = loadBytes(file);
+
+    auto invalid = valid;
+    invalid.activeIndex = invalid.takes.size();
+    CHECK(invalid.write(file).failed());
+    CHECK(loadBytes(file) == originalBytes);
+
+    auto invalidTake = valid;
+    invalidTake.takes[1].positionSeconds = std::numeric_limits<double>::quiet_NaN();
+    CHECK(invalidTake.write(file).failed());
+    CHECK(loadBytes(file) == originalBytes);
+
+    auto updated = valid;
+    updated.activeIndex = 0u;
+    updated.takes[0].name = "Updated Take 1";
+    REQUIRE(updated.write(file).wasOk());
+    const auto reloaded = ca::TakeSet::read(file);
+    CHECK(reloaded.activeIndex == 0u);
+    CHECK(reloaded.takes[0].name == "Updated Take 1");
+}
+
+TEST_CASE("TakeSet::write rejects invalid target paths, bounds, metadata, and >512 MiB audio")
+{
+    TempDirGuard tmp;
+    const auto out = tmp.child("rejected.choralimset");
+    const auto base = makeSampleTakeSet();
+
+    SECTION("Bad target paths")
+    {
+        CHECK(base.write(juce::File{}).failed());
+        CHECK(base.write(tmp.dir).failed());
+        CHECK(base.write(tmp.dir.getChildFile("missing-dir").getChildFile("s.choralimset")).failed());
+    }
+
+    SECTION("Take count and activeIndex bounds")
+    {
+        ca::TakeSet empty;
+        CHECK(empty.write(out).failed());
+
+        ca::TakeSet tooMany;
+        for (int i = 0; i < 7; ++i)
+            tooMany.takes.push_back({makeCompactTake(48000.0, 4800u, 120, 4), "T", 0.0});
+        CHECK(tooMany.write(out).failed());
+
+        auto badActive = base;
+        badActive.activeIndex = badActive.takes.size();
+        CHECK(badActive.write(out).failed());
+
+        badActive.activeIndex = 99u;
+        CHECK(badActive.write(out).failed());
+    }
+
+    SECTION("Invalid take names, playheads, and inner take fields")
+    {
+        for (const auto& badName : {juce::String("line\nbreak"), juce::String("ret\rchar"),
+                                    juce::String("has\ttab"), juce::String::repeatedString("a", 1025)}) {
+            auto s = base;
+            s.takes[0].name = badName;
+            CHECK(s.write(out).failed());
+        }
+
+        const double dur0 =
+            static_cast<double>(base.takes[0].project.samples.size()) / base.takes[0].project.sampleRate;
+        for (double badPos : {-0.001, dur0 + 0.001,
+                              std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity(),
+                              -std::numeric_limits<double>::infinity()}) {
+            auto s = base;
+            s.takes[0].positionSeconds = badPos;
+            CHECK(s.write(out).failed());
+        }
+
+        auto badInner = base;
+        badInner.takes[1].project.bpm = 999;
+        CHECK(badInner.write(out).failed());
+    }
+
+    SECTION("Total rendered mono audio exceeding 512 MiB across set")
+    {
+        constexpr std::size_t kHalfLimitSamples =
+            static_cast<std::size_t>(ca::TakeSet::kMaxTotalAudioBytes / sizeof(float) / 2u);
+        ca::TakeSet oversized;
+        ca::TakeProject p0;
+        p0.sampleRate = 384000.0;
+        p0.samples.assign(kHalfLimitSamples, 0.0f);
+        p0.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+
+        ca::TakeProject p1;
+        p1.sampleRate = 384000.0;
+        p1.samples.assign(kHalfLimitSamples + 1u, 0.0f); // 512 MiB + 4 bytes total
+        p1.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+
+        oversized.takes.push_back({std::move(p0), "A", 0.0});
+        oversized.takes.push_back({std::move(p1), "B", 0.0});
+        CHECK(oversized.write(out).failed());
+    }
+
+    CHECK_FALSE(out.exists());
+}
+
+TEST_CASE("TakeSet::read throws std::exception on bad, corrupted, truncated, and adversarial files")
+{
+    TempDirGuard tmp;
+    const auto validFile = tmp.child("valid.choralimset");
+    const auto base = makeSampleTakeSet();
+    REQUIRE(base.write(validFile).wasOk());
+    const auto validBytes = loadBytes(validFile);
+    const std::uint32_t manifestBytes = readU32LE(validBytes.data() + 24u);
+    const std::size_t take0Offset = kSetHeaderSize + manifestBytes;
+    const std::uint64_t take0Bytes = readU64LE(validBytes.data() + kSetHeaderSize);
+
+    SECTION("Missing, directory, empty, and short files")
+    {
+        CHECK_THROWS_AS(ca::TakeSet::read(juce::File{}), std::exception);
+        CHECK_THROWS_AS(ca::TakeSet::read(tmp.child("missing.choralimset")), std::exception);
+        CHECK_THROWS_AS(ca::TakeSet::read(tmp.dir), std::exception);
+
+        const auto emptyFile = tmp.child("empty.choralimset");
+        saveBytes(emptyFile, {});
+        CHECK_THROWS_AS(ca::TakeSet::read(emptyFile), std::exception);
+
+        const auto shortFile = tmp.child("short.choralimset");
+        saveBytes(shortFile, std::vector<std::uint8_t>(validBytes.begin(), validBytes.begin() + 50));
+        CHECK_THROWS_AS(ca::TakeSet::read(shortFile), std::exception);
+    }
+
+    SECTION("Wrong magic, set header corruption, unsupported version, flags, and oversized header claims")
+    {
+        const auto bad = tmp.child("bad-set-header.choralimset");
+
+        auto bytes = validBytes;
+        bytes[0] = 'X';
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Header bit flip (header CRC mismatch)
+        bytes = validBytes;
+        bytes[10] ^= 0x01u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        auto testHeaderMut = [&](auto mutate) {
+            auto b = validBytes;
+            mutate(b);
+            writeU32LE(b.data() + kSetHeaderCrcOffset, crc32(b.data(), kSetHeaderCrcOffset));
+            saveBytes(bad, b);
+            CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+        };
+
+        for (std::uint32_t ver : {0u, 2u, 99u})
+            testHeaderMut([&](auto& b) { writeU32LE(b.data() + 8u, ver); });
+
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 12u, 1u); });         // non-zero flags
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 16u, 0u); });         // takeCount == 0
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 16u, 7u); });         // takeCount > 6
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 16u, 100000u); });    // huge takeCount
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 20u, 2u); });         // activeIndex == takeCount
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 24u, 0u); });         // manifestBytes == 0
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 24u, 10u); });        // manifestBytes < min
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 24u, 100000u); });    // manifestBytes > max
+        testHeaderMut([](auto& b) { writeU32LE(b.data() + 24u, 0xFFFFFFFFu); });
+    }
+
+    SECTION("Payload corruption, truncation, and trailing bytes")
+    {
+        const auto bad = tmp.child("bad-set-payload.choralimset");
+
+        // Flip 1 bit in manifest playhead (valid float change, invalid set payload CRC)
+        auto bytes = validBytes;
+        bytes[kSetHeaderSize + 8u] ^= 0x01u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Flip 1 bit in manifest take name
+        bytes = validBytes;
+        bytes[kSetHeaderSize + manifestBytes - 1u] ^= 0x01u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Flip 1 bit in embedded take header
+        bytes = validBytes;
+        bytes[take0Offset + 8u] ^= 0x01u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Flip 1 bit in embedded take payload
+        bytes = validBytes;
+        bytes[take0Offset + kHeaderSize + 12u] ^= 0x01u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Flip 1 bit in embedded take trailer CRC
+        bytes = validBytes;
+        bytes[take0Offset + static_cast<std::size_t>(take0Bytes) - 1u] ^= 0x01u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Flip 1 bit in outer set trailer CRC
+        bytes = validBytes;
+        bytes.back() ^= 0x80u;
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Truncated by 1 byte
+        bytes = validBytes;
+        bytes.pop_back();
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+
+        // Trailing garbage byte
+        bytes = validBytes;
+        bytes.push_back(0x00u);
+        saveBytes(bad, bytes);
+        CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+    }
+
+    SECTION("Crafted valid-CRC sets with invalid manifest or embedded take fields are rejected")
+    {
+        const auto bad = tmp.child("bad-set-fields.choralimset");
+
+        auto testMutatedSet = [&](auto mutate) {
+            auto b = validBytes;
+            mutate(b);
+            fixSetHeaderAndPayloadCrcs(b);
+            saveBytes(bad, b);
+            CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+        };
+
+        // Non-finite, negative, and past-end playhead in manifest
+        for (double badPos : {-0.1, 10.0, 500.0,
+                              std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity(),
+                              -std::numeric_limits<double>::infinity()}) {
+            testMutatedSet([&](auto& b) {
+                writeU64LE(b.data() + kSetHeaderSize + 8u, std::bit_cast<std::uint64_t>(badPos));
+            });
+        }
+
+        // Manifest entry payloadBytes out of bounds or mismatched with file/take length
+        testMutatedSet([](auto& b) { writeU64LE(b.data() + kSetHeaderSize, 10ull); });
+        testMutatedSet([](auto& b) { writeU64LE(b.data() + kSetHeaderSize, (std::numeric_limits<std::uint64_t>::max)()); });
+        testMutatedSet([&](auto& b) {
+            // Shift 4 bytes from take0 to take1 so total file length still matches, but each take header mismatches.
+            const std::size_t entry1Offset = kSetHeaderSize + 18u; // entry 0 has empty name
+            const std::uint64_t take1Bytes = readU64LE(b.data() + entry1Offset);
+            writeU64LE(b.data() + kSetHeaderSize, take0Bytes - 4u);
+            writeU64LE(b.data() + entry1Offset, take1Bytes + 4u);
+        });
+
+        // Oversized nameLen claiming more bytes than remain in manifest
+        testMutatedSet([](auto& b) { writeU16LE(b.data() + kSetHeaderSize + 16u, 500u); });
+        testMutatedSet([](auto& b) { writeU16LE(b.data() + kSetHeaderSize + 16u, 1025u); });
+
+        // Invalid UTF-8, embedded NUL, and control character inside entry 1 name
+        const std::size_t entry1NameOffset = kSetHeaderSize + 18u + 18u;
+        testMutatedSet([&](auto& b) { b[entry1NameOffset] = 0xFFu; });
+        testMutatedSet([&](auto& b) { b[entry1NameOffset] = 0x00u; });
+        testMutatedSet([&](auto& b) { b[entry1NameOffset] = '\n'; });
+
+        // Trailing unconsumed byte inside manifest section
+        {
+            auto b = validBytes;
+            b.insert(b.begin() + static_cast<std::ptrdiff_t>(take0Offset), 0x55u);
+            writeU32LE(b.data() + 24u, manifestBytes + 1u);
+            fixSetHeaderAndPayloadCrcs(b);
+            saveBytes(bad, b);
+            CHECK_THROWS_AS(ca::TakeSet::read(bad), std::exception);
+        }
+
+        // Embedded take header claiming huge sampleCount (valid inner header CRC and outer CRCs)
+        testMutatedSet([&](auto& b) {
+            writeU64LE(b.data() + take0Offset + 24u, 300ull * 384000ull + 1ull);
+            writeU32LE(b.data() + take0Offset + kHeaderCrcOffset,
+                       crc32(b.data() + take0Offset, kHeaderCrcOffset));
+        });
+
+        // Embedded take with valid inner and outer CRCs, but invalid BPM (20)
+        testMutatedSet([&](auto& b) {
+            writeU32LE(b.data() + take0Offset + kHeaderSize + 12u, 20u);
+            const std::size_t innerPayload = static_cast<std::size_t>(take0Bytes) - kHeaderSize - kTrailerSize;
+            writeU32LE(b.data() + take0Offset + static_cast<std::size_t>(take0Bytes) - kTrailerSize,
+                       crc32(b.data() + take0Offset + kHeaderSize, innerPayload));
+        });
+    }
+}
+
+TEST_CASE("TakeProject and TakeSet preserve dead notes ('x'), underlying frets, alternatives, and edited durations")
+{
+    TempDirGuard tmp;
+
+    auto makeDeadNoteTake = [](double sampleRate, std::size_t sampleCount) {
+        ca::TakeProject project;
+        project.sampleRate = sampleRate;
+        project.samples.assign(sampleCount, 0.1f);
+        project.profile = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("standard"));
+        project.bpm = 120;
+        project.beatsPerBar = 4;
+
+        cc::TabNote transcribedDead;
+        transcribedDead.id = 1;
+        transcribedDead.chord = 1;
+        transcribedDead.onsetSec = 0.10;
+        transcribedDead.offsetSec = 0.625;
+        transcribedDead.velocity = 0.7;
+        transcribedDead.original = {2, 5, 0.42};
+        transcribedDead.alternatives = {{1, 0, 0.31}, {3, 9, 0.27}};
+        transcribedDead.position = cc::TabPosition{2, 5};
+        transcribedDead.technique = "x";
+        transcribedDead.inserted = false;
+
+        cc::TabNote insertedDead;
+        insertedDead.id = 2;
+        insertedDead.chord = 2;
+        insertedDead.onsetSec = 0.25;
+        insertedDead.offsetSec = 0.3125;
+        insertedDead.velocity = 0.8;
+        insertedDead.original = cc::Fingering{};
+        insertedDead.position = cc::TabPosition{4, 7};
+        insertedDead.technique = "x";
+        insertedDead.inserted = true;
+
+        project.notes = {transcribedDead, insertedDead};
+        return project;
+    };
+
+    const auto input = makeDeadNoteTake(48000.0, 48000u);
+    const auto projectFile = tmp.child("dead-notes.choralim");
+    REQUIRE(input.write(projectFile).wasOk());
+
+    const auto loaded = ca::TakeProject::read(projectFile);
+    REQUIRE(loaded.notes.size() == 2u);
+    CHECK(loaded.notes[0].technique == "x");
+    REQUIRE(loaded.notes[0].position.has_value());
+    CHECK(*loaded.notes[0].position == cc::TabPosition{2, 5});
+    CHECK(loaded.notes[0].original.stringNumber == 2);
+    CHECK(loaded.notes[0].original.fret == 5);
+    CHECK(loaded.notes[0].original.confidence == 0.42);
+    REQUIRE(loaded.notes[0].alternatives.size() == 2u);
+    CHECK(loaded.notes[0].offsetSec == 0.625);
+    CHECK(loaded.notes[1].technique == "x");
+    REQUIRE(loaded.notes[1].position.has_value());
+    CHECK(*loaded.notes[1].position == cc::TabPosition{4, 7});
+    CHECK(loaded.notes[1].inserted);
+    CHECK(loaded.notes[1].offsetSec == 0.3125);
+
+    ca::TakeSet set;
+    set.takes.push_back({input, "Dead note pass", 0.25});
+    auto second = makeDeadNoteTake(44100.0, 44100u);
+    second.notes[0].offsetSec = 0.875;
+    second.notes[1].position = cc::TabPosition{5, 12};
+    set.takes.push_back({std::move(second), "Alternate pass", 0.5});
+    set.activeIndex = 1u;
+
+    const auto setFile = tmp.child("dead-notes.choralimset");
+    REQUIRE(set.write(setFile).wasOk());
+    const auto loadedSet = ca::TakeSet::read(setFile);
+    REQUIRE(loadedSet.takes.size() == 2u);
+    CHECK(loadedSet.takes[0].project.notes[0].technique == "x");
+    CHECK(loadedSet.takes[0].project.notes[0].position->fret == 5);
+    CHECK(loadedSet.takes[0].project.notes[0].original.confidence == 0.42);
+    CHECK(loadedSet.takes[0].project.notes[0].offsetSec == 0.625);
+    CHECK(loadedSet.takes[1].project.notes[0].technique == "x");
+    CHECK(loadedSet.takes[1].project.notes[0].offsetSec == 0.875);
+    CHECK(loadedSet.takes[1].project.notes[1].technique == "x");
+    CHECK(loadedSet.takes[1].project.notes[1].position->fret == 12);
 }

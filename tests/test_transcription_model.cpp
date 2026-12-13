@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/transcription_model.hpp>
+#include <choralim/core/transcription_dsp.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -7,6 +8,8 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
+#include <numeric>
 #include <stdexcept>
 
 namespace cc = choralim::core;
@@ -63,6 +66,43 @@ TEST_CASE("Compact inference rejects invalid inputs and stays quiet through padd
     CHECK(provider.empty());
     const auto seven = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("drop-a-7"));
     CHECK_THROWS_AS(cc::inferGuitarNotes({}, seven, CHORALIM_STANDARD_MODEL, provider), std::invalid_argument);
+}
+
+TEST_CASE("Compact inference tracks calibrated note duration and normalized fret priors", "[transcription][onnx]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    const double onsetSec = 0.25;
+    const double offsetSec = 0.65;
+    std::vector<float> audio(cc::kAnalysisRate, 0.0f);
+    const auto start = static_cast<std::size_t>(std::lround(onsetSec * cc::kAnalysisRate));
+    const auto stop = static_cast<std::size_t>(std::lround(offsetSec * cc::kAnalysisRate));
+    const double f0 = cc::Tuning::midiToHz(64); // E4
+    for (std::size_t i = start; i < stop; ++i) {
+        const double t = static_cast<double>(i - start) / cc::kAnalysisRate;
+        const double attack = 1.0 - std::exp(-1400.0 * t);
+        const double release = (offsetSec - onsetSec - t < 0.015)
+            ? std::max(0.0, (offsetSec - onsetSec - t) / 0.015) : 1.0;
+        double sample = 0.0;
+        for (int n = 1; n <= 8; ++n)
+            sample += (1.0 / n) * std::exp(-(1.5 + 0.15 * n) * t) * std::sin(2.0 * std::numbers::pi * f0 * n * t);
+        audio[i] = static_cast<float>(0.25 * attack * release * sample);
+    }
+
+    const auto frames = cc::analyzeGuitar(audio);
+    std::string provider;
+    bool standard = false;
+    const auto notes = cc::inferGuitarNotes(frames, profile, CHORALIM_STANDARD_MODEL, provider, &standard);
+    REQUIRE(standard);
+    REQUIRE(notes.size() == 1);
+    const auto& note = notes.front();
+    CHECK(note.pitchHz == Catch::Approx(f0));
+    CHECK(std::abs(note.onsetSec - onsetSec) < 0.035);
+    CHECK(std::abs(note.offsetSec - offsetSec) < 0.080);
+    REQUIRE(note.fretPrior.has_value());
+    const float sum = std::accumulate(note.fretPrior->begin(), note.fretPrior->end(), 0.0f);
+    CHECK(sum == Catch::Approx(1.0f).margin(1e-3f));
+    for (float p : *note.fretPrior)
+        CHECK((p >= 0.0f && p <= 1.0f));
 }
 
 TEST_CASE("ONNX static chunks decode pitch, articulation, fret priors and offsets", "[transcription][onnx]")

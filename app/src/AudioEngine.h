@@ -173,7 +173,8 @@ private:
     void audioDeviceError(const juce::String& errorMessage) override;
 
     void selectPreferredWindowsDeviceType();
-    void ensureMultiChannelInputsOpen();
+    void applyPreferredLowLatencyBuffer(bool treatAsChosenDevice);
+    void ensureMultiChannelInputsOpen(bool treatAsChosenDevice);
     /// Recomputes inputSlot_ from the device's active input channels.
     void updateInputSlot(juce::AudioIODevice* device, bool notifyTransport = true) noexcept;
 

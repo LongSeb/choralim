@@ -14,6 +14,8 @@ REQUIRED = {
     "plugin.An invalid effect does not terminate the monitor worker",
     "plugin.TakeTransport metronome is independent of monitor mute and never enters dry capture or Tap A",
     "plugin.Blank takes accept new guitar notes, recompute voicings and export the edited score",
+    "plugin.Night Ferry is playable after project restore and printable in both layouts",
+    "plugin.Live recording shows completed dry peak bins without reading a partial block",
 }
 
 

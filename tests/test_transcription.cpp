@@ -470,6 +470,38 @@ TEST_CASE("Uncalibrated wound-G acoustic transcription solves mid-neck positions
 }
 
 #ifdef CHORALIM_ENABLE_ONNX
+TEST_CASE("Standard model ignores unmeasured string stiffness and tone when placing a phrase",
+          "[transcription][onnx]")
+{
+    const auto standard = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(3.2));
+    // Each of these pitches also exists at higher frets on lower strings.
+    constexpr std::array<std::uint8_t, 5> strings{3, 2, 1, 2, 3};
+    for (std::size_t i = 0; i < strings.size(); ++i) {
+        const double onset = 0.2 + 0.58 * static_cast<double>(i);
+        addStringPluck(audio, standard, strings[i], 0, onset, onset + 0.48, 0.15, kStandardPartials);
+    }
+    const auto reference = cc::transcribeGuitar(audio, standard, CHORALIM_STANDARD_MODEL);
+    REQUIRE(reference.notes.size() == strings.size());
+    auto other = standard;
+    for (auto& s : other.strings) {
+        REQUIRE_FALSE(s.calibrated);
+        s.fletcherB0 = s.stringIndex < 4 ? 1.2e-3 : 1.0e-5;
+        s.spectralTiltDbPerOct = s.stringIndex < 4 ? -18.0 : -4.0;
+    }
+    const auto changed = cc::transcribeGuitar(audio, other, CHORALIM_STANDARD_MODEL);
+    REQUIRE(changed.notes.size() == reference.notes.size());
+    for (std::size_t i = 0; i < reference.notes.size(); ++i) {
+        CAPTURE(i);
+        REQUIRE(reference.notes[i].note.fretPrior.has_value());
+        const auto& before = reference.notes[i].position;
+        const auto& after = changed.notes[i].position;
+        CHECK(after.stringNumber == before.stringNumber);
+        CHECK(after.fret == before.fret);
+        CHECK(std::abs(after.confidence - before.confidence) < 1e-4);
+    }
+}
+
 TEST_CASE("Standard model separates plucks on both sides of inference seams", "[transcription][onnx]")
 {
     const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});

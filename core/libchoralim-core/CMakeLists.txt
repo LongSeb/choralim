@@ -30,6 +30,7 @@ add_library(choralim-core STATIC
     src/transcription.cpp
     src/transcription_dsp.cpp
     src/transcription_model.cpp
+    src/technique_detection.cpp
     src/fretboard_solver.cpp
     src/tab_document.cpp
     src/score_pdf.cpp

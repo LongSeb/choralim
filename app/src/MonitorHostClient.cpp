@@ -671,6 +671,15 @@ void MonitorHostClient::engageRt() noexcept
     rtShm_ = channel_->block();
     rtGeneration_ = generation_;
     rtDelay_ = maxBlockSize_.load(std::memory_order_relaxed);
+    const double sr = sampleRate_.load(std::memory_order_relaxed);
+    // ~0.67 ms de-click ramp (32 samples @ 48 kHz, 64 @ 96 kHz), bounded to [16, 64].
+    rtFadeSamples_ = std::clamp(static_cast<int>(std::lround(sr * 0.00067)), 16, 64);
+    rtFadeInTotal_ = 0;
+    rtFadeInRemaining_ = 0;
+    rtLastOutL_ = 0.0f;
+    rtLastOutR_ = 0.0f;
+    rtDropPending_ = false;
+    rtNeedsFadeIn_ = false;
     resetPipeline();
     rtEngaged_.store(true, std::memory_order_seq_cst);
 }
@@ -693,43 +702,126 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
 
     MonitorShmBlock& shm = *rtShm_;
     const auto n = static_cast<std::size_t>(numSamples);
-    const auto writeSilence = [&]() noexcept {
-        if (outLeft != nullptr)
-            std::memset(outLeft, 0, n * sizeof(float));
-        if (outRight != nullptr)
-            std::memset(outRight, 0, n * sizeof(float));
+    const int fadeCap = std::clamp(rtFadeSamples_, 1, 64);
+
+    const auto writeFadeOutToSilence = [&](float startL, float startR) noexcept {
+        if (startL == 0.0f && startR == 0.0f) {
+            if (outLeft != nullptr)
+                std::memset(outLeft, 0, n * sizeof(float));
+            if (outRight != nullptr)
+                std::memset(outRight, 0, n * sizeof(float));
+            return;
+        }
+        const int fadeLen = std::min(numSamples, fadeCap);
+        const float invFade = 1.0f / static_cast<float>(fadeLen);
+        for (int i = 0; i < fadeLen; ++i) {
+            const float gain = static_cast<float>(fadeLen - 1 - i) * invFade;
+            if (outLeft != nullptr)
+                outLeft[i] = startL * gain;
+            if (outRight != nullptr)
+                outRight[i] = startR * gain;
+        }
+        if (fadeLen < numSamples) {
+            const auto tail = static_cast<std::size_t>(numSamples - fadeLen);
+            if (outLeft != nullptr)
+                std::memset(outLeft + fadeLen, 0, tail * sizeof(float));
+            if (outRight != nullptr)
+                std::memset(outRight + fadeLen, 0, tail * sizeof(float));
+        }
     };
 
     const int delay = rtDelay_;
-    if (numSamples > delay || !shm.workerReadyForAudio.load(std::memory_order_acquire)
+    if (delay <= 0 || numSamples > delay || !shm.workerReadyForAudio.load(std::memory_order_acquire)
         || shm.responseSeq.load(std::memory_order_acquire) != rtLastSeq_) {
-        // A late response belongs to a time slot that has already passed. Never replay it.
-        resetPipeline();
-        writeSilence();
+        // A late response belongs to a time slot that has already passed. Never replay it,
+        // and never expose dry signal on a transient missed deadline; smoothly fade to silence
+        // and arm a short fade-in once fresh wet audio returns.
+        if (reset_.exchange(false, std::memory_order_acq_rel)) {
+            rtLastOutL_ = 0.0f;
+            rtLastOutR_ = 0.0f;
+        }
+        writeFadeOutToSilence(rtLastOutL_, rtLastOutR_);
+        rtLastOutL_ = 0.0f;
+        rtLastOutR_ = 0.0f;
+        rtDropPending_ = true;
+        rtNeedsFadeIn_ = true;
+        rtFadeInRemaining_ = 0;
+        rtFadeInTotal_ = 0;
         lateBlocks_.fetch_add(1, std::memory_order_relaxed);
         rtBusy_.store(false, std::memory_order_seq_cst);
         return true;
     }
 
     std::memcpy(shm.inputMono, input, n * sizeof(float));
-    if (reset_.exchange(false, std::memory_order_acq_rel)) {
+    const bool externalReset = reset_.exchange(false, std::memory_order_acq_rel);
+    if (externalReset || rtDropPending_) {
         rtHead_ = 0;
         rtPending_ = 0;
         std::fill_n(delayedLeft_.begin(), delay, 0.0f);
         std::fill_n(delayedRight_.begin(), delay, 0.0f);
+        rtDropPending_ = false;
+        rtFadeInRemaining_ = 0;
+        rtFadeInTotal_ = 0;
+        if (externalReset) {
+            rtLastOutL_ = 0.0f;
+            rtLastOutR_ = 0.0f;
+            rtNeedsFadeIn_ = false;
+        }
     }
 
     if (rtPending_ > 0) {
         const bool good = shm.responseNumSamples == static_cast<std::uint32_t>(rtPending_)
                        && shm.responseGeneration == rtGeneration_;
         int write = (rtHead_ + delay - rtPending_) % delay;
-        for (int i = 0; i < rtPending_; ++i) {
-            const auto slot = static_cast<std::size_t>(write);
-            delayedLeft_[slot] = good ? host::sanitizeMonitorSample(shm.outputLeft[i]) : 0.0f;
-            delayedRight_[slot] = good ? host::sanitizeMonitorSample(shm.outputRight[i]) : 0.0f;
-            if (++write == delay) write = 0;
+        if (good) {
+            if (rtNeedsFadeIn_) {
+                rtNeedsFadeIn_ = false;
+                rtFadeInTotal_ = std::min(delay, fadeCap);
+                rtFadeInRemaining_ = rtFadeInTotal_;
+            }
+            for (int i = 0; i < rtPending_; ++i) {
+                const auto slot = static_cast<std::size_t>(write);
+                float sampleL = host::sanitizeMonitorSample(shm.outputLeft[i]);
+                float sampleR = host::sanitizeMonitorSample(shm.outputRight[i]);
+                if (rtFadeInRemaining_ > 0) {
+                    const int step = rtFadeInTotal_ - rtFadeInRemaining_ + 1;
+                    const float gain = static_cast<float>(step) / static_cast<float>(rtFadeInTotal_);
+                    sampleL *= gain;
+                    sampleR *= gain;
+                    --rtFadeInRemaining_;
+                }
+                delayedLeft_[slot] = sampleL;
+                delayedRight_[slot] = sampleR;
+                if (++write == delay)
+                    write = 0;
+            }
+            processedBlocks_.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            // Worker replied with an empty/mismatched block (e.g., brief park during slot edit):
+            // fade smoothly from the preceding buffered sample to silence and ramp back in next.
+            const auto prevSlot = static_cast<std::size_t>((write + delay - 1) % delay);
+            const float startL = delayedLeft_[prevSlot];
+            const float startR = delayedRight_[prevSlot];
+            const int fadeLen = (startL != 0.0f || startR != 0.0f) ? std::min(rtPending_, fadeCap) : 0;
+            const float invFade = fadeLen > 0 ? (1.0f / static_cast<float>(fadeLen)) : 0.0f;
+            for (int i = 0; i < rtPending_; ++i) {
+                const auto slot = static_cast<std::size_t>(write);
+                if (i < fadeLen) {
+                    const float gain = static_cast<float>(fadeLen - 1 - i) * invFade;
+                    delayedLeft_[slot] = startL * gain;
+                    delayedRight_[slot] = startR * gain;
+                } else {
+                    delayedLeft_[slot] = 0.0f;
+                    delayedRight_[slot] = 0.0f;
+                }
+                if (++write == delay)
+                    write = 0;
+            }
+            rtNeedsFadeIn_ = true;
+            rtFadeInRemaining_ = 0;
+            rtFadeInTotal_ = 0;
+            lateBlocks_.fetch_add(1, std::memory_order_relaxed);
         }
-        (good ? processedBlocks_ : lateBlocks_).fetch_add(1, std::memory_order_relaxed);
     }
 
     // Publish only after the last read of the worker's output.
@@ -737,12 +829,21 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
     shm.requestGeneration = rtGeneration_;
     shm.requestSeq.store(++rtLastSeq_, std::memory_order_release);
     rtPending_ = numSamples;
+    float lastL = 0.0f;
+    float lastR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
         const auto slot = static_cast<std::size_t>(rtHead_);
-        if (outLeft) outLeft[i] = delayedLeft_[slot];
-        if (outRight) outRight[i] = delayedRight_[slot];
-        if (++rtHead_ == delay) rtHead_ = 0;
+        lastL = delayedLeft_[slot];
+        lastR = delayedRight_[slot];
+        if (outLeft != nullptr)
+            outLeft[i] = lastL;
+        if (outRight != nullptr)
+            outRight[i] = lastR;
+        if (++rtHead_ == delay)
+            rtHead_ = 0;
     }
+    rtLastOutL_ = lastL;
+    rtLastOutR_ = lastR;
     rtBusy_.store(false, std::memory_order_seq_cst);
     return true;
 }

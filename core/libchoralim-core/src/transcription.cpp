@@ -643,6 +643,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
 
     Transcription result;
     bool usePhysics = modelPath.empty();
+    bool standard = false;
     std::vector<NoteObservation> notes;
     {
         const auto frames = analyzeGuitar(mono48k);
@@ -650,7 +651,6 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             result.provider = "dsp";
             notes = detectGuitarNotes(frames, profile);
         } else {
-            bool standard = false;
             notes = inferGuitarNotes(frames, profile, modelPath, result.provider, &standard);
             if (standard && !singleString && (profile.isFullyCalibrated() || notes.size() <= 2)) {
                 auto line = detectGuitarNotes(frames, profile);
@@ -722,8 +722,16 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
                 options.posteriorTemperature = 2.0;
             }
         }
-        const bool usePreset = usePhysics && std::none_of(profile.strings.begin(),
+        const bool uncalibrated = std::none_of(profile.strings.begin(),
             profile.strings.end(), [](const auto& s) { return s.calibrated; });
+        if (standard && !usePhysics && uncalibrated) {
+            // Generic electric-string stiffness and timbre can contradict a
+            // real acoustic guitar. Let the trained prior and hand path choose
+            // the position until this instrument has measured string data.
+            options.inharmonicityWeight = 0;
+            options.timbreWeight = 0;
+        }
+        const bool usePreset = usePhysics && uncalibrated;
         if (usePreset) {
             // The default profile has identical timbre values on every string.
             // Fret-dependent corrections to those placeholders can bias a whole

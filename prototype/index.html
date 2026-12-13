@@ -509,6 +509,11 @@
 
           <div class="inspector-divider"></div>
 
+          <label class="inspector-section">
+            <span class="micro-label">Length</span>
+            <select class="studio-select compact" id="noteLength" title="Sets the length of this note or chord up to the next attack or bar line" disabled></select>
+          </label>
+
           <div class="inspector-section alt-pos-section">
             <span class="micro-label">SAME PITCH · ALT + ↑ / ↓</span>
             <div class="alt-pos-controls">
@@ -531,11 +536,13 @@
             <div class="tech-btn-group" id="techBtnGroup">
               <button type="button" class="tech-btn" data-tech="" disabled>None</button>
               <button type="button" class="tech-btn" data-tech="b" disabled>Bend (b)</button>
-              <button type="button" class="tech-btn" data-tech="/" disabled>Slide (/)</button>
+              <button type="button" class="tech-btn" data-tech="/" disabled>Slide up</button>
+              <button type="button" class="tech-btn" data-tech="&#92;" disabled>Slide down</button>
               <button type="button" class="tech-btn" data-tech="h" disabled>Hammer (h)</button>
               <button type="button" class="tech-btn" data-tech="p" disabled>Pull (p)</button>
               <button type="button" class="tech-btn" data-tech="~" disabled>Vib (~)</button>
               <button type="button" class="tech-btn" data-tech="PM" disabled>PM</button>
+              <button type="button" class="tech-btn" data-tech="x" disabled>Dead (x)</button>
             </div>
           </div>
 

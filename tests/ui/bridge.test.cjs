@@ -346,6 +346,53 @@ test("buffer duration is separate from reported round trip and input changes use
   assert.equal(id("audioIoPopover").hidden, true);
 });
 
+test("Low latency stages a supported buffer for the chosen rate and waits for Apply", async t => {
+  const { id, calls, replies, state } = await openStudio(t, "standalone");
+  const devices = replies.getAudioDevices;
+  devices.sampleRates.push(96000, 192000);
+  devices.bufferSizes = [128, 64, 16, 32];
+  state({ latencyMs: 7.8 });
+  id("ioPopoverTrigger").click();
+  await settle();
+  const preset = id("ioLowLatencyBtn");
+  for (const [rate, expected] of [[192000, 128], [96000, 64], [44100, 32], [48000, 32]]) {
+    id("ioSampleRateGroup").querySelector('[value="' + rate + '"]').click();
+    preset.click();
+    const selected = id("ioBufferSizeGroup").querySelector('[aria-checked="true"]');
+    assert.equal(Number(selected.value), expected);
+    assert.equal(selected.ownerDocument.activeElement, selected);
+  }
+  assert.match(id("ioHint").textContent, /crackles/);
+  assert.equal(id("ioBufferLatencyMeta").textContent, "0.67 ms per buffer");
+  assert.equal(id("ioPopoverRtl").textContent, "7.8 ms est. round trip");
+  assert.match(id("ioPopoverRtl").title, /monitor effects/);
+  assert.equal(calls.some(c => c.name === "setAudioConfig"), false);
+  replies.setAudioConfig = { ok: true, state: { sampleRate: 48000, bufferSize: 32 } };
+  id("ioApplyBtn").click();
+  await settle();
+  const [config] = calls.find(c => c.name === "setAudioConfig").params;
+  assert.deepEqual({ ...config }, { deviceType: "WASAPI", inputDevice: "Guitar", outputDevice: "Monitors",
+    inputChannelIndex: 1, sampleRate: 48000, bufferSize: 32 });
+});
+
+test("Low latency respects the device minimum, offline state and unapplied output changes", async t => {
+  const { id, calls, replies, state } = await openStudio(t, "standalone");
+  replies.getAudioDevices.outputDevices.push("Speakers");
+  id("ioPopoverTrigger").click();
+  await settle();
+  const preset = id("ioLowLatencyBtn");
+  preset.click();
+  assert.equal(id("ioBufferSizeGroup").querySelector('[aria-checked="true"]').value, "64");
+  change(id("ioOutputDeviceSelect"), "Speakers");
+  assert.equal(preset.disabled, true);
+  assert.match(id("ioHint").textContent, /Apply the device/);
+  change(id("ioOutputDeviceSelect"), "Monitors");
+  assert.equal(preset.disabled, false);
+  state({ deviceOpen: false });
+  assert.equal(preset.disabled, true);
+  assert.equal(calls.some(c => c.name === "setAudioConfig"), false);
+});
+
 test("the plug-in only configures the analysis channel and shows reported plug-in delay", async t => {
   const { id, state, calls, replies } = await openStudio(t, "plugin");
   id("ioPopoverTrigger").click();
@@ -627,6 +674,34 @@ function readyTake(overrides = {}) {
     ascii: "1|-------|\n2|-5--6--|\n3|----9--|\n", ...overrides
   });
 }
+
+test("Live capture aligns completed dry peaks to the tracking ruler and clears them between takes", async t => {
+  const { id, takeEvent } = await openStudio(t, "standalone", false, takeState({ maxDurationSec: 300 }));
+  id("tab-record").click();
+  assert.equal(id("takeRecord").closest(".take-controls"), id("takePlay").parentElement);
+  const envelope = () => id("takeEnvelope").getAttribute("d");
+  const peaks = [0, 0.25, 1, 0.25, 0, 0];
+  takeEvent({ phase: "recording", revision: 1, durationSec: 0.3, livePeaks: peaks });
+  const attack = "M1,38.25H2V61.75H1zM2,3.00H3V97.00H2zM3,38.25H4V61.75H3z";
+  assert.equal(envelope(), attack);
+  takeEvent({ revision: 1, durationSec: 0.34 });
+  assert.equal(envelope(), attack);
+  takeEvent({ revision: 1, durationSec: 0.45, livePeaks: [...peaks, 0, 0.5, 0] });
+  assert.equal(envelope(), attack + "M7,26.50H8V73.50H7z");
+  takeEvent({ revision: 1, durationSec: 45, livePeaks: Array(900).fill(0.5) });
+  assert.equal(id("takeHead").style.left, "30%");
+  assert.equal(envelope().match(/M/g).length, 300);
+  takeEvent({ revision: 1, durationSec: 300, livePeaks: Array(6000).fill(0.5) });
+  assert.equal(envelope().match(/M/g).length, 1000);
+  assert.match(envelope(), /H1000V73.50H999z$/);
+  takeEvent(readyTake({ revision: 2, waveform: [0.5] }));
+  assert.equal(envelope(), "M0,26.5h1000v47H0z");
+  takeEvent(takeState({ revision: 3 }));
+  takeEvent({ phase: "recording", revision: 4, durationSec: 0.3 });
+  assert.equal(envelope(), "");
+  takeEvent({ revision: 4, durationSec: 0.5, livePeaks: Array(10).fill(0) });
+  assert.equal(envelope(), "");
+});
 
 test("Record can switch the monitor during a take without stopping capture", async t => {
   const { id, calls, takeEvent } = await openStudio(t, "standalone", false,
@@ -996,6 +1071,7 @@ test("PDF form validates tempo, isolates shortcuts and sends typed engraving set
   id("pdfBpm").value = "96";
   id("pdfBeats").value = "3";
   id("pdfStaff").checked = false;
+  id("pdfLeadIn").checked = true;
   replies.exportTake = { cancelled: true };
   id("pdfForm").requestSubmit();
   assert.equal(id("tabPdf").disabled, true);
@@ -1003,7 +1079,7 @@ test("PDF form validates tempo, isolates shortcuts and sends typed engraving set
   assert.equal(id("pdfDialog").open, false);
   assert.equal(calls.at(-1).name, "exportTake");
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).params[0])),
-    { format: "pdf", title: "Nocturne", artist: "Lune", bpm: 96, beatsPerBar: 3, showStaff: false });
+    { format: "pdf", title: "Nocturne", artist: "Lune", bpm: 96, beatsPerBar: 3, showStaff: false, keepLeadIn: true });
   assert.equal(id("tabPdf").disabled, false);
   id("tabPdf").click();
   assert.equal(id("pdfBpm").value, "96");
@@ -1371,6 +1447,88 @@ test("clicking an empty string snaps a new note and selects it for techniques an
   assert.deepEqual(lastRequest(calls), { action: "technique", id: 42, technique: "" });
 });
 
+test("note lengths use take BPM, respect the next attack on that string and retain played timing", async t => {
+  const take = readyTake({ bpm: 100 });
+  const studio = await openStudio(t, "standalone", false, take);
+  const { id, doc, calls, replies } = studio;
+  timelineFixture(studio);
+  id("tab-tablature").click();
+  const field = id("tabDuration");
+  assert.equal(field.selectedOptions[0].textContent, "400 ms");
+  assert.equal(field.querySelector('[value="2"]').disabled, true);
+  assert.equal(field.querySelector('[value="1.5"]').disabled, false);
+  assert.deepEqual(Array.from(field.options, o => o.value), ["", "4", "3", "2", "1.5", "1", "0.75", "0.5", "0.25"]);
+  const span = () => id("scoreNotes").querySelector(".note-span");
+  const release = span().style.width;
+  replies.takeCommand = { ...take, revision: 5, canUndo: true, notes: take.notes.map((n, i) =>
+    i === 0 ? { ...n, offsetSec: 1.2 } : n) };
+  field.value = "1.5";
+  field.dispatchEvent(new doc.defaultView.Event("change", { bubbles: true }));
+  // A transport-only event may beat the complete command response.
+  studio.takeEvent({ phase: "ready", revision: 5, positionSec: 0.3 });
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "duration", id: 7, durationSec: 0.9 });
+  assert.equal(field.value, "1.5");
+  assert.equal(field.parentElement.dataset.length, "4");
+  assert.equal(field.parentElement.classList.contains("dotted"), true);
+  assert.ok(parseFloat(span().style.width) > parseFloat(release));
+  replies.takeCommand = { ...take, revision: 6 };
+  id("tabUndo").click();
+  await settle();
+  assert.equal(field.selectedOptions[0].textContent, "400 ms");
+  assert.equal(span().style.width, release);
+});
+
+test("X toggles an unpitched dead note without a fret, guessed alternative or review underline", async t => {
+  const n = { ...readyTake().notes[0], confidence: 0.35 };
+  const take = readyTake({ notes: [n], splits: [] });
+  const studio = await openStudio(t, "standalone", false, take);
+  const { id, calls, replies } = studio;
+  timelineFixture(studio);
+  id("tab-tablature").click();
+  const button = () => id("scoreNotes").querySelector("button");
+  replies.takeCommand = { ...take, revision: 5, notes: [{ ...n, technique: "x" }] };
+  keyDown(button(), "x");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "technique", id: 7, technique: "x" });
+  assert.equal(button().textContent, "x");
+  assert.match(button().title, /^Dead note, string 2 at /);
+  assert.equal(id("tabFret").disabled, true);
+  assert.equal(id("tabReview").hidden, true);
+  assert.equal(button().classList.contains("uncertain"), false);
+  assert.equal(id("tabAlternatives").childElementCount, 0);
+  assert.equal(id("tabFretboard").hasAttribute("inert"), true);
+  assert.equal(id("tabFretboard").querySelector(".is-alternative"), null);
+  replies.takeCommand = { ...take, revision: 6 };
+  keyDown(button(), "x");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "technique", id: 7, technique: "" });
+  assert.equal(button().textContent, "5");
+  assert.equal(id("tabFret").disabled, false);
+  assert.equal(id("tabPitch").textContent, "E4");
+  assert.ok(id("tabAlternatives").childElementCount > 0);
+  assert.equal(id("tabFretboard").hasAttribute("inert"), false);
+  keyDown(button(), "M", { shiftKey: true });
+  assert.deepEqual(lastRequest(calls), { action: "technique", id: 7, technique: "PM" });
+});
+
+test("legato, slides and palm mute runs connect only to related notes on their string", async t => {
+  const notes = ["h", "p", "/", "\\", "PM", "PM", "PM", "h", "x", "p", ""].map((technique, i) => ({
+    ...readyTake().notes[0], id: i + 1, onsetSec: i / 4, offsetSec: (i + 1) / 4,
+    fret: [5, 7, 5, 10, 8, 8, 8, 5, 7, 5, 7][i], technique
+  }));
+  notes.push({ ...notes[0], id: 14, onsetSec: 0.1, stringNumber: 1 });
+  const studio = await openStudio(t, "standalone", false, readyTake({ notes }));
+  const { id } = studio;
+  timelineFixture(studio);
+  id("tab-tablature").click();
+  const staff = id("scoreNotes");
+  assert.equal(staff.querySelectorAll("button").length, notes.length);
+  assert.deepEqual(Array.from(staff.querySelectorAll(".note-link"), l => l.dataset.kind), ["h", "p", "/", "\\", "PM", "PM"]);
+  assert.equal(staff.querySelectorAll(".note-link svg").length, 2);
+  assert.equal(staff.querySelectorAll(".pm-continued").length, 2);
+});
+
 test("tempo, meter, grid and click follow the take, leaving original onset times alone", async t => {
   const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, splits: [] }));
   const { id, doc, calls, replies } = studio;
@@ -1549,6 +1707,78 @@ test("save snapshots the pending fret and prevents another edit during file sele
     .map(c => [c.name, c.params[0].action]), [["takeCommand", "edit"], ["projectFile", "save"]]);
   assert.equal(id("tabFret").value, "1");
   assert.equal(id("tabProjectName").textContent, "Line.choralim");
+});
+
+test("Save all takes uses one file dialog and keeps both project names and the active take", async t => {
+  const takes = [
+    { id: 1, name: "Verse.choralim", dirty: true, durationSec: 10 },
+    { id: 2, name: "Bridge.choralim", dirty: true, durationSec: 3.5 }
+  ];
+  const bank = { takes, takeId: 2, projectName: takes[1].name, projectDirty: true, canSaveAll: true };
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake(bank));
+  id("tab-record").click();
+  assert.equal(id("recordSaveAll").hidden, false);
+  assert.match(id("projectHint").textContent, /Save all takes together/);
+  replies.projectFile = { cancelled: true };
+  id("recordSaveAll").click();
+  keyDown(doc.body, "S", { ctrlKey: true, shiftKey: true });
+  assert.equal(id("tabSaveAll").disabled, true);
+  await settle();
+  assert.match(id("recordTakePicker").options[0].textContent, /^\* Take 1/);
+  id("tab-tablature").click();
+  replies.projectFile = { error: "Disk full" };
+  keyDown(doc.body, "S", { metaKey: true, shiftKey: true });
+  await settle();
+  assert.equal(id("takeError").textContent, "Disk full");
+  assert.match(id("tabTakePicker").options[1].textContent, /^\* Take 2/);
+  replies.projectFile = { ok: true, name: "Rehearsal.choralimset", take: readyTake({
+    revision: 5, takeId: 2, takes: takes.map(row => ({ ...row, dirty: false })), projectDirty: false, canSaveAll: true
+  }) };
+  id("tabSaveAll").click();
+  await settle();
+  for (const view of ["record", "tab"]) {
+    const picker = id(view + "TakePicker");
+    assert.equal(picker.value, "2");
+    assert.match(picker.options[0].textContent, /^Take 1 .*Verse/);
+    assert.match(picker.options[1].textContent, /^Take 2 .*Bridge/);
+    assert.equal(id(view + "ProjectName").textContent, "Bridge.choralim");
+    assert.equal(id(view + "SaveAll").disabled, false);
+  }
+  assert.deepEqual(calls.filter(c => c.name === "projectFile").map(c => c.params[0].action),
+    ["saveAll", "saveAll", "saveAll"]);
+});
+
+test("Save all takes checks native support, multiple takes and file limits before invoking the host", async t => {
+  const takes = [1, 2].map(id => ({ id, name: "", dirty: true, durationSec: 3.5 }));
+  const bank = { takes, takeId: 1, projectDirty: true };
+  const { id, doc, calls, takeEvent, replies } = await openStudio(t, "standalone", false, readyTake(bank));
+  id("tab-tablature").click();
+  const shortcut = () => keyDown(doc.body, "S", { ctrlKey: true, shiftKey: true });
+  assert.equal(id("tabSaveAll").hidden, true);
+  shortcut();
+  takeEvent(readyTake({ ...bank, revision: 5, canSaveAll: false }));
+  assert.equal(id("tabSaveAll").hidden, false);
+  assert.equal(id("tabSaveAll").disabled, true);
+  shortcut();
+  takeEvent(readyTake({ ...bank, revision: 6, canSaveAll: false, takes: takes.slice(0, 1) }));
+  assert.equal(id("tabSaveAll").hidden, true);
+  shortcut();
+  assert.equal(calls.some(c => c.name === "projectFile"), false);
+  replies.projectFile = { ok: true, name: "Chorus.choralimset", take: readyTake({
+    revision: 7, takeId: 3, takes: [...takes, { ...takes[0], id: 3, dirty: false }],
+    projectName: "", projectDirty: false, canSaveAll: true
+  }) };
+  id("tabOpenProject").click();
+  await settle();
+  assert.equal(id("tabTakePicker").value, "3");
+  assert.match(id("tabTakePicker").options[0].textContent, /^\* Take 1/);
+  assert.equal(id("tabProjectName").textContent, "Untitled");
+  replies.projectFile = { cancelled: true };
+  shortcut();
+  await settle();
+  keyDown(doc.body, "s", { ctrlKey: true });
+  await settle();
+  assert.deepEqual(calls.filter(c => c.name === "projectFile").map(c => c.params[0].action), ["open", "saveAll", "save"]);
 });
 
 test("Take chooser switches the same bank in Record and Tab and parks edits for a new take", async t => {

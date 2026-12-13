@@ -113,13 +113,22 @@ def train(args):
     expected = {f'train-{t}-{kind}' for t in takes for kind in ('mic', 'pickup')}
     if len(takes) != 256 or {p.stem for p in paths} != expected:
         raise ValueError(f'Unexpected training split size {len(paths)}')
+    if args.rooms:
+        # Reuse exactly the same training split. A stale augmented cache must
+        # never admit an evaluation performance.
+        rooms = sorted(args.rooms.glob('train-*-mic.npz'))
+        if [p.name for p in rooms] != [p.name for p in paths if p.name.endswith('-mic.npz')]:
+            raise ValueError('Room cache must match the training microphones')
+        paths.extend(rooms)
     print(torch.cuda.get_device_name(), len(paths), 'training files')
     length, batch, crop, weight = (120, 16, 12, .85) if args.wide else (80, 24, 6, .65)
     args.output.mkdir(parents=True, exist_ok=True)
     x, y, starts = data(paths, length + (24 if args.robust else 0))
     net = NoteNet(args.wide, args.robust).cuda().to(memory_format=torch.channels_last)
+    if args.resume:
+        net.load_state_dict(torch.load(args.resume, weights_only=True, map_location='cuda'))
     opt = torch.optim.AdamW(net.parameters(), fused=True)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=.003, total_steps=args.steps,
+    schedule = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=.00035 if args.resume else .003, total_steps=args.steps,
                                                    pct_start=.08, div_factor=10)
     pos = torch.tensor([12., 3.], device='cuda')
     offsets = torch.arange(length, device='cuda')
@@ -159,7 +168,11 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--wide', action='store_true')
     parser.add_argument('--robust', action='store_true')
+    parser.add_argument('--resume', type=Path, help='fine-tune a matching network checkpoint')
+    parser.add_argument('--rooms', type=Path, help='cache of augmented microphone recordings from rooms.py')
     args = parser.parse_args()
     args.wide |= args.robust
     args.steps = 14000 if args.robust else (10500 if args.wide else 6500)
+    if args.resume:
+        args.steps = 4000
     train(args)

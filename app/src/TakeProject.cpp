@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -40,17 +41,40 @@ constexpr std::uint8_t kMaxTechniqueBytes = 16u;
 constexpr std::size_t kMinNoteRecordBytes = 60u;
 constexpr std::size_t kAlternativeRecordBytes = 16u;
 constexpr std::uint64_t kMaxTotalSamples = static_cast<std::uint64_t>(TakeProject::kMaxDurationSeconds * TakeProject::kMaxSampleRate);
-constexpr std::uint64_t kMaxProjectFileBytes =
+constexpr std::uint64_t kMaxTakeOverheadBytes =
     static_cast<std::uint64_t>(kHeaderSize) +
     static_cast<std::uint64_t>(kMaxMetadataBytes) +
     static_cast<std::uint64_t>(kMaxProfileBytes) +
-    kMaxTotalSamples * sizeof(float) +
     static_cast<std::uint64_t>(kTrailerSize);
+constexpr std::uint64_t kMaxProjectFileBytes =
+    kMaxTakeOverheadBytes + kMaxTotalSamples * sizeof(float);
 constexpr std::size_t kAudioChunkSamples = 16384u;
 constexpr double kMaxNoteOffsetSec = TakeProject::kMaxDurationSeconds + 10.0;
 
-constexpr std::array<std::string_view, 8> kSupportedTechniques{
-    "", "h", "p", "/", "\\", "b", "~", "PM",
+// Portable `.choralimset` multi-take container constants.
+constexpr std::array<std::uint8_t, 8> kSetMagic{'C', 'H', 'R', 'L', 'M', 'S', 'E', 'T'};
+constexpr std::uint32_t kSetHeaderSize = 32u;
+constexpr std::uint32_t kSetHeaderCrcOffset = 28u;
+constexpr std::uint32_t kSetTrailerSize = 4u;
+constexpr std::uint32_t kMinSetManifestEntryBytes = 18u; // payloadBytes(8) + positionSeconds(8) + nameLen(2)
+constexpr std::uint16_t kMaxTakeNameBytes = 1024u;
+constexpr std::uint32_t kMaxSetManifestBytes =
+    static_cast<std::uint32_t>(TakeSet::kMaxTakes) * (kMinSetManifestEntryBytes + kMaxTakeNameBytes);
+constexpr std::uint64_t kMinSetFileBytes =
+    static_cast<std::uint64_t>(kSetHeaderSize) +
+    static_cast<std::uint64_t>(kMinSetManifestEntryBytes) +
+    static_cast<std::uint64_t>(kHeaderSize) +
+    static_cast<std::uint64_t>(kTrailerSize) +
+    static_cast<std::uint64_t>(kSetTrailerSize);
+constexpr std::uint64_t kMaxSetFileBytes =
+    static_cast<std::uint64_t>(kSetHeaderSize) +
+    static_cast<std::uint64_t>(kMaxSetManifestBytes) +
+    static_cast<std::uint64_t>(TakeSet::kMaxTakes) * kMaxTakeOverheadBytes +
+    TakeSet::kMaxTotalAudioBytes +
+    static_cast<std::uint64_t>(kSetTrailerSize);
+
+constexpr std::array<std::string_view, 9> kSupportedTechniques{
+    "", "h", "p", "/", "\\", "b", "~", "PM", "x",
 };
 
 // Standard IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320).
@@ -348,6 +372,20 @@ struct ActiveNoteValidator {
     }
 };
 
+void storeU32LE(std::uint8_t* dst, std::uint32_t v) noexcept
+{
+    dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    dst[2] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+    dst[3] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+}
+
+void storeU64LE(std::uint8_t* dst, std::uint64_t v) noexcept
+{
+    for (unsigned i = 0; i < 8u; ++i)
+        dst[i] = static_cast<std::uint8_t>((v >> (i * 8u)) & 0xFFu);
+}
+
 bool writeExact(juce::OutputStream& stream, const void* data, std::size_t bytes)
 {
     const auto* ptr = static_cast<const std::uint8_t*>(data);
@@ -360,6 +398,20 @@ bool writeExact(juce::OutputStream& stream, const void* data, std::size_t bytes)
         remaining -= chunk;
     }
     return true;
+}
+
+bool writeChunk(juce::OutputStream& stream,
+                const void* data,
+                std::size_t bytes,
+                Crc32* crc1 = nullptr,
+                Crc32* crc2 = nullptr)
+{
+    const auto* ptr = static_cast<const std::uint8_t*>(data);
+    if (crc1 != nullptr)
+        crc1->update(ptr, bytes);
+    if (crc2 != nullptr)
+        crc2->update(ptr, bytes);
+    return writeExact(stream, ptr, bytes);
 }
 
 void readExact(juce::InputStream& stream, void* dst, std::size_t bytes, const char* context)
@@ -376,6 +428,21 @@ void readExact(juce::InputStream& stream, void* dst, std::size_t bytes, const ch
     }
 }
 
+void readChunk(juce::InputStream& stream,
+               void* dst,
+               std::size_t bytes,
+               const char* context,
+               Crc32* crc1 = nullptr,
+               Crc32* crc2 = nullptr)
+{
+    readExact(stream, dst, bytes, context);
+    const auto* ptr = static_cast<const std::uint8_t*>(dst);
+    if (crc1 != nullptr)
+        crc1->update(ptr, bytes);
+    if (crc2 != nullptr)
+        crc2->update(ptr, bytes);
+}
+
 void encodeFloatChunkLE(const float* src, std::size_t count, std::uint8_t* dst) noexcept
 {
     if constexpr (std::endian::native == std::endian::little) {
@@ -383,10 +450,7 @@ void encodeFloatChunkLE(const float* src, std::size_t count, std::uint8_t* dst) 
     } else {
         for (std::size_t i = 0; i < count; ++i) {
             const auto bits = std::bit_cast<std::uint32_t>(src[i]);
-            dst[i * 4u + 0u] = static_cast<std::uint8_t>(bits & 0xFFu);
-            dst[i * 4u + 1u] = static_cast<std::uint8_t>((bits >> 8u) & 0xFFu);
-            dst[i * 4u + 2u] = static_cast<std::uint8_t>((bits >> 16u) & 0xFFu);
-            dst[i * 4u + 3u] = static_cast<std::uint8_t>((bits >> 24u) & 0xFFu);
+            storeU32LE(dst + i * 4u, bits);
         }
     }
 }
@@ -401,190 +465,205 @@ void decodeFloatChunkLE(const std::uint8_t* src, std::size_t count, float* dst)
     }
 }
 
-} // namespace
-
-void TakeProject::validateSection(int bar, const juce::String& name)
+void validateTakeNameUtf8(std::string_view utf8)
 {
-    constexpr int lastBar = static_cast<int>(kMaxDurationSeconds * core::TabDocument::kMaxBpm /
-                                              (60 * core::TabDocument::kMinBeatsPerBar));
-    if (bar < 1 || bar > lastBar || name.trim().isEmpty() || name.length() > 40 ||
-        name.containsAnyOf("\r\n\t"))
-        throw std::invalid_argument("Use a valid bar and a section name of up to 40 characters.");
-}
-
-juce::Result TakeProject::write(const juce::File& target) const
-{
-    if (target == juce::File{} || target.isDirectory())
-        return juce::Result::fail("Choose a valid project file path.");
-
-    try {
-        validateCommonFields(sampleRate,
-                             static_cast<std::uint64_t>(samples.size()),
-                             profile,
-                             singleString,
-                             bpm,
-                             beatsPerBar);
-
-        for (float s : samples) {
-            if (!std::isfinite(s))
-                return juce::Result::fail("Project audio contains non-finite samples.");
-        }
-
-        const int stringCount = static_cast<int>(profile.instrument.stringCount);
-        std::vector<const core::TabNote*> activeNotes;
-        activeNotes.reserve(notes.size());
-        ActiveNoteValidator noteValidator(stringCount, static_cast<double>(samples.size()) / sampleRate);
-        for (const auto& note : notes) {
-            if (!note.position.has_value())
-                continue; // Strip undo tombstones.
-            if (activeNotes.size() >= kMaxNotes)
-                return juce::Result::fail("Project exceeds maximum note count.");
-            noteValidator.validate(note);
-            activeNotes.push_back(&note);
-        }
-
-        const std::string profileJson = core::guitarProfileToJson(profile);
-        if (profileJson.size() < kMinProfileBytes || profileJson.size() > kMaxProfileBytes)
-            return juce::Result::fail("Serialized guitar profile exceeds size limits.");
-        if (profileJson.find('\0') != std::string::npos ||
-            !juce::CharPointer_UTF8::isValidString(profileJson.data(), static_cast<int>(profileJson.size())))
-            return juce::Result::fail("Serialized guitar profile is not valid UTF-8.");
-
-        // Serialize project metadata (little-endian binary).
-        std::vector<std::uint8_t> meta;
-        meta.reserve(kMinMetadataBytes + activeNotes.size() * 80u);
-        appendF64LE(meta, sampleRate);
-        appendI32LE(meta, static_cast<std::int32_t>(singleString));
-        appendI32LE(meta, static_cast<std::int32_t>(bpm));
-        appendI32LE(meta, static_cast<std::int32_t>(beatsPerBar));
-        appendU32LE(meta, static_cast<std::uint32_t>(activeNotes.size()));
-
-        for (const core::TabNote* notePtr : activeNotes) {
-            const auto& note = *notePtr;
-            appendI32LE(meta, static_cast<std::int32_t>(note.id));
-            appendI32LE(meta, static_cast<std::int32_t>(note.chord));
-            appendF64LE(meta, note.onsetSec);
-            appendF64LE(meta, note.offsetSec);
-            appendF64LE(meta, note.velocity);
-            appendI32LE(meta, static_cast<std::int32_t>(note.original.stringNumber));
-            appendI32LE(meta, static_cast<std::int32_t>(note.original.fret));
-            appendF64LE(meta, note.original.confidence);
-            appendI32LE(meta, static_cast<std::int32_t>(note.position->stringNumber));
-            appendI32LE(meta, static_cast<std::int32_t>(note.position->fret));
-            appendU8(meta, note.inserted ? 1u : 0u);
-            appendU8(meta, static_cast<std::uint8_t>(note.technique.size()));
-            meta.insert(meta.end(),
-                        reinterpret_cast<const std::uint8_t*>(note.technique.data()),
-                        reinterpret_cast<const std::uint8_t*>(note.technique.data() + note.technique.size()));
-            appendU16LE(meta, static_cast<std::uint16_t>(note.alternatives.size()));
-            for (const auto& alt : note.alternatives) {
-                appendI32LE(meta, static_cast<std::int32_t>(alt.stringNumber));
-                appendI32LE(meta, static_cast<std::int32_t>(alt.fret));
-                appendF64LE(meta, alt.confidence);
-            }
-        }
-
-        // Keep unmarked files byte-compatible with the first project reader.
-        if (!sections.empty()) {
-            if (sections.size() > kMaxSections)
-                throw std::invalid_argument("Too many song sections.");
-            appendU16LE(meta, static_cast<std::uint16_t>(sections.size()));
-            for (const auto& [bar, name] : sections) {
-                validateSection(bar, name);
-                const auto utf8 = name.toStdString();
-                appendU16LE(meta, static_cast<std::uint16_t>(bar));
-                appendU16LE(meta, static_cast<std::uint16_t>(utf8.size()));
-                meta.insert(meta.end(), utf8.begin(), utf8.end());
-            }
-        }
-
-        if (meta.size() < kMinMetadataBytes || meta.size() > kMaxMetadataBytes)
-            return juce::Result::fail("Serialized project metadata exceeds size limits.");
-
-        // Build 36-byte checksummed header.
-        std::vector<std::uint8_t> header;
-        header.reserve(kHeaderSize);
-        header.insert(header.end(), kMagic.begin(), kMagic.end());
-        appendU32LE(header, kFormatVersion);
-        appendU32LE(header, sections.empty() ? 0u : kSectionsFlag);
-        appendU32LE(header, static_cast<std::uint32_t>(meta.size()));
-        appendU32LE(header, static_cast<std::uint32_t>(profileJson.size()));
-        appendU64LE(header, static_cast<std::uint64_t>(samples.size()));
-        appendU32LE(header, computeCrc32(header.data(), kHeaderCrcOffset));
-
-        // Atomic write via juce::TemporaryFile.
-        juce::TemporaryFile temporary(target);
-        auto stream = temporary.getFile().createOutputStream();
-        if (!stream || !stream->openedOk())
-            return juce::Result::fail("Could not write to the selected folder.");
-
-        if (!writeExact(*stream, header.data(), header.size()))
-            return juce::Result::fail("Could not write project file header.");
-
-        Crc32 payloadCrc;
-        payloadCrc.update(meta.data(), meta.size());
-        if (!writeExact(*stream, meta.data(), meta.size()))
-            return juce::Result::fail("Could not write project metadata.");
-
-        const auto* profileBytes = reinterpret_cast<const std::uint8_t*>(profileJson.data());
-        payloadCrc.update(profileBytes, profileJson.size());
-        if (!writeExact(*stream, profileBytes, profileJson.size()))
-            return juce::Result::fail("Could not write guitar profile.");
-
-        std::vector<std::uint8_t> chunkBuf(kAudioChunkSamples * sizeof(float));
-        std::size_t offset = 0u;
-        while (offset < samples.size()) {
-            const std::size_t count = std::min(kAudioChunkSamples, samples.size() - offset);
-            const std::size_t byteCount = count * sizeof(float);
-            encodeFloatChunkLE(samples.data() + offset, count, chunkBuf.data());
-            payloadCrc.update(chunkBuf.data(), byteCount);
-            if (!writeExact(*stream, chunkBuf.data(), byteCount))
-                return juce::Result::fail("Could not write project audio.");
-            offset += count;
-        }
-
-        std::vector<std::uint8_t> trailer;
-        trailer.reserve(kTrailerSize);
-        appendU32LE(trailer, payloadCrc.finish());
-        if (!writeExact(*stream, trailer.data(), trailer.size()))
-            return juce::Result::fail("Could not write project checksum.");
-
-        stream->flush();
-        if (stream->getStatus().failed())
-            return stream->getStatus();
-        stream.reset();
-
-        if (!temporary.overwriteTargetFileWithTemporary())
-            return juce::Result::fail("Could not replace the selected project file.");
-
-        return juce::Result::ok();
-    } catch (const std::exception& e) {
-        return juce::Result::fail(juce::String::fromUTF8(e.what()));
+    if (utf8.size() > kMaxTakeNameBytes)
+        throw std::runtime_error("Take name exceeds maximum length.");
+    for (unsigned char ch : utf8) {
+        if (ch < 0x20u || ch == 0x7Fu)
+            throw std::runtime_error("Take name contains unsupported control characters.");
     }
+    if (!utf8.empty() &&
+        !juce::CharPointer_UTF8::isValidString(utf8.data(), static_cast<int>(utf8.size())))
+        throw std::runtime_error("Take name is not valid UTF-8.");
 }
 
-TakeProject TakeProject::read(const juce::File& file)
+void validatePlayheadPosition(double positionSeconds, std::uint64_t sampleCount, double sampleRate)
 {
-    if (file == juce::File{} || !file.existsAsFile())
-        throw std::runtime_error("Project file does not exist.");
+    const double durationSec = static_cast<double>(sampleCount) / sampleRate;
+    if (!std::isfinite(positionSeconds) || positionSeconds < 0.0 || positionSeconds > durationSec)
+        throw std::runtime_error("Take playhead position must be finite and within take duration.");
+}
 
-    const juce::int64 rawSize = file.getSize();
-    if (rawSize < static_cast<juce::int64>(kHeaderSize + kTrailerSize))
-        throw std::runtime_error("Project file is too small or truncated.");
-    if (static_cast<std::uint64_t>(rawSize) > kMaxProjectFileBytes)
-        throw std::runtime_error("Project file exceeds maximum supported size.");
-
-    const auto fileSize = static_cast<std::uint64_t>(rawSize);
-
-    auto stream = file.createInputStream();
+template <typename WriteBody>
+juce::Result writeAtomic(const juce::File& target, WriteBody&& writeBody)
+{
+    juce::TemporaryFile temporary(target);
+    auto stream = temporary.getFile().createOutputStream();
     if (!stream || !stream->openedOk())
-        throw std::runtime_error("Could not open project file.");
-    if (stream->getTotalLength() != rawSize)
-        throw std::runtime_error("Project file size could not be verified.");
+        return juce::Result::fail("Could not write to the selected folder.");
 
+    if (const auto result = writeBody(*stream); result.failed())
+        return result;
+
+    stream->flush();
+    if (stream->getStatus().failed())
+        return stream->getStatus();
+    stream.reset();
+
+    if (!temporary.overwriteTargetFileWithTemporary())
+        return juce::Result::fail("Could not replace the selected project file.");
+
+    return juce::Result::ok();
+}
+
+struct PreparedTakeProject {
     std::array<std::uint8_t, kHeaderSize> header{};
-    readExact(*stream, header.data(), header.size(), "header");
+    std::vector<std::uint8_t> meta;
+    std::string profileJson;
+    std::uint64_t totalBytes = 0;
+};
 
+PreparedTakeProject prepareTakeProject(const TakeProject& project)
+{
+    validateCommonFields(project.sampleRate,
+                         static_cast<std::uint64_t>(project.samples.size()),
+                         project.profile,
+                         project.singleString,
+                         project.bpm,
+                         project.beatsPerBar);
+
+    for (float s : project.samples) {
+        if (!std::isfinite(s))
+            throw std::runtime_error("Project audio contains non-finite samples.");
+    }
+
+    const int stringCount = static_cast<int>(project.profile.instrument.stringCount);
+    std::vector<const core::TabNote*> activeNotes;
+    activeNotes.reserve(project.notes.size());
+    ActiveNoteValidator noteValidator(stringCount,
+                                      static_cast<double>(project.samples.size()) / project.sampleRate);
+    for (const auto& note : project.notes) {
+        if (!note.position.has_value())
+            continue; // Strip undo tombstones.
+        if (activeNotes.size() >= kMaxNotes)
+            throw std::runtime_error("Project exceeds maximum note count.");
+        noteValidator.validate(note);
+        activeNotes.push_back(&note);
+    }
+
+    PreparedTakeProject prepared;
+    prepared.profileJson = core::guitarProfileToJson(project.profile);
+    if (prepared.profileJson.size() < kMinProfileBytes || prepared.profileJson.size() > kMaxProfileBytes)
+        throw std::runtime_error("Serialized guitar profile exceeds size limits.");
+    if (prepared.profileJson.find('\0') != std::string::npos ||
+        !juce::CharPointer_UTF8::isValidString(prepared.profileJson.data(),
+                                               static_cast<int>(prepared.profileJson.size())))
+        throw std::runtime_error("Serialized guitar profile is not valid UTF-8.");
+
+    // Serialize project metadata (little-endian binary).
+    auto& meta = prepared.meta;
+    meta.reserve(kMinMetadataBytes + activeNotes.size() * 80u);
+    appendF64LE(meta, project.sampleRate);
+    appendI32LE(meta, static_cast<std::int32_t>(project.singleString));
+    appendI32LE(meta, static_cast<std::int32_t>(project.bpm));
+    appendI32LE(meta, static_cast<std::int32_t>(project.beatsPerBar));
+    appendU32LE(meta, static_cast<std::uint32_t>(activeNotes.size()));
+
+    for (const core::TabNote* notePtr : activeNotes) {
+        const auto& note = *notePtr;
+        appendI32LE(meta, static_cast<std::int32_t>(note.id));
+        appendI32LE(meta, static_cast<std::int32_t>(note.chord));
+        appendF64LE(meta, note.onsetSec);
+        appendF64LE(meta, note.offsetSec);
+        appendF64LE(meta, note.velocity);
+        appendI32LE(meta, static_cast<std::int32_t>(note.original.stringNumber));
+        appendI32LE(meta, static_cast<std::int32_t>(note.original.fret));
+        appendF64LE(meta, note.original.confidence);
+        appendI32LE(meta, static_cast<std::int32_t>(note.position->stringNumber));
+        appendI32LE(meta, static_cast<std::int32_t>(note.position->fret));
+        appendU8(meta, note.inserted ? 1u : 0u);
+        appendU8(meta, static_cast<std::uint8_t>(note.technique.size()));
+        meta.insert(meta.end(),
+                    reinterpret_cast<const std::uint8_t*>(note.technique.data()),
+                    reinterpret_cast<const std::uint8_t*>(note.technique.data() + note.technique.size()));
+        appendU16LE(meta, static_cast<std::uint16_t>(note.alternatives.size()));
+        for (const auto& alt : note.alternatives) {
+            appendI32LE(meta, static_cast<std::int32_t>(alt.stringNumber));
+            appendI32LE(meta, static_cast<std::int32_t>(alt.fret));
+            appendF64LE(meta, alt.confidence);
+        }
+    }
+
+    // Keep unmarked files byte-compatible with the first project reader.
+    if (!project.sections.empty()) {
+        if (project.sections.size() > TakeProject::kMaxSections)
+            throw std::invalid_argument("Too many song sections.");
+        appendU16LE(meta, static_cast<std::uint16_t>(project.sections.size()));
+        for (const auto& [bar, name] : project.sections) {
+            TakeProject::validateSection(bar, name);
+            const auto utf8 = name.toStdString();
+            appendU16LE(meta, static_cast<std::uint16_t>(bar));
+            appendU16LE(meta, static_cast<std::uint16_t>(utf8.size()));
+            meta.insert(meta.end(), utf8.begin(), utf8.end());
+        }
+    }
+
+    if (meta.size() < kMinMetadataBytes || meta.size() > kMaxMetadataBytes)
+        throw std::runtime_error("Serialized project metadata exceeds size limits.");
+
+    // Build 36-byte checksummed header.
+    std::copy(kMagic.begin(), kMagic.end(), prepared.header.begin());
+    storeU32LE(prepared.header.data() + 8u, TakeProject::kFormatVersion);
+    storeU32LE(prepared.header.data() + 12u, project.sections.empty() ? 0u : kSectionsFlag);
+    storeU32LE(prepared.header.data() + 16u, static_cast<std::uint32_t>(meta.size()));
+    storeU32LE(prepared.header.data() + 20u, static_cast<std::uint32_t>(prepared.profileJson.size()));
+    storeU64LE(prepared.header.data() + 24u, static_cast<std::uint64_t>(project.samples.size()));
+    storeU32LE(prepared.header.data() + kHeaderCrcOffset,
+               computeCrc32(prepared.header.data(), kHeaderCrcOffset));
+
+    prepared.totalBytes =
+        static_cast<std::uint64_t>(kHeaderSize) +
+        static_cast<std::uint64_t>(meta.size()) +
+        static_cast<std::uint64_t>(prepared.profileJson.size()) +
+        static_cast<std::uint64_t>(project.samples.size()) * sizeof(float) +
+        static_cast<std::uint64_t>(kTrailerSize);
+
+    return prepared;
+}
+
+juce::Result writePreparedTakeProject(juce::OutputStream& stream,
+                                      const PreparedTakeProject& prepared,
+                                      const std::vector<float>& samples,
+                                      Crc32* outerCrc)
+{
+    if (!writeChunk(stream, prepared.header.data(), prepared.header.size(), outerCrc))
+        return juce::Result::fail("Could not write project file header.");
+
+    Crc32 payloadCrc;
+    if (!writeChunk(stream, prepared.meta.data(), prepared.meta.size(), &payloadCrc, outerCrc))
+        return juce::Result::fail("Could not write project metadata.");
+
+    const auto* profileBytes = reinterpret_cast<const std::uint8_t*>(prepared.profileJson.data());
+    if (!writeChunk(stream, profileBytes, prepared.profileJson.size(), &payloadCrc, outerCrc))
+        return juce::Result::fail("Could not write guitar profile.");
+
+    std::vector<std::uint8_t> chunkBuf(kAudioChunkSamples * sizeof(float));
+    std::size_t offset = 0u;
+    while (offset < samples.size()) {
+        const std::size_t count = std::min(kAudioChunkSamples, samples.size() - offset);
+        const std::size_t byteCount = count * sizeof(float);
+        encodeFloatChunkLE(samples.data() + offset, count, chunkBuf.data());
+        if (!writeChunk(stream, chunkBuf.data(), byteCount, &payloadCrc, outerCrc))
+            return juce::Result::fail("Could not write project audio.");
+        offset += count;
+    }
+
+    std::array<std::uint8_t, kTrailerSize> trailer{};
+    storeU32LE(trailer.data(), payloadCrc.finish());
+    if (!writeChunk(stream, trailer.data(), trailer.size(), outerCrc))
+        return juce::Result::fail("Could not write project checksum.");
+
+    return juce::Result::ok();
+}
+
+TakeProject readTakeProjectBody(juce::InputStream& stream,
+                                const std::array<std::uint8_t, kHeaderSize>& header,
+                                std::uint64_t expectedTotalBytes,
+                                std::uint64_t maxAudioBytes,
+                                Crc32* outerCrc,
+                                std::optional<double> requiredPositionSec)
+{
     if (!std::equal(kMagic.begin(), kMagic.end(), header.begin()))
         throw std::runtime_error("Not a Choralim project file.");
 
@@ -594,7 +673,7 @@ TakeProject TakeProject::read(const juce::File& file)
         throw std::runtime_error("Project file header is corrupted (checksum mismatch).");
 
     const std::uint32_t version = loadU32LE(header.data() + 8u);
-    if (version != kFormatVersion)
+    if (version != TakeProject::kFormatVersion)
         throw std::runtime_error("Unsupported Choralim project version " + std::to_string(version) + ".");
 
     const std::uint32_t flags = loadU32LE(header.data() + 12u);
@@ -612,25 +691,27 @@ TakeProject TakeProject::read(const juce::File& file)
     if (sampleCount == 0u || sampleCount > kMaxTotalSamples)
         throw std::runtime_error("Project file sample count is out of bounds.");
 
-    const std::uint64_t expectedFileSize =
+    const std::uint64_t audioBytes = sampleCount * sizeof(float);
+    if (audioBytes > maxAudioBytes)
+        throw std::runtime_error("Take set audio exceeds the 512 MiB limit.");
+
+    const std::uint64_t expectedSize =
         static_cast<std::uint64_t>(kHeaderSize) +
         static_cast<std::uint64_t>(metaBytes) +
         static_cast<std::uint64_t>(profileBytes) +
-        sampleCount * sizeof(float) +
+        audioBytes +
         static_cast<std::uint64_t>(kTrailerSize);
 
-    if (expectedFileSize != fileSize)
+    if (expectedSize != expectedTotalBytes)
         throw std::runtime_error("Project file length does not match header (truncated or trailing data).");
 
     Crc32 payloadCrc;
 
     std::vector<std::uint8_t> metaBuf(metaBytes);
-    readExact(*stream, metaBuf.data(), metaBuf.size(), "metadata");
-    payloadCrc.update(metaBuf.data(), metaBuf.size());
+    readChunk(stream, metaBuf.data(), metaBuf.size(), "metadata", &payloadCrc, outerCrc);
 
     std::string profileJson(profileBytes, '\0');
-    readExact(*stream, profileJson.data(), profileJson.size(), "guitar profile");
-    payloadCrc.update(reinterpret_cast<const std::uint8_t*>(profileJson.data()), profileJson.size());
+    readChunk(stream, profileJson.data(), profileJson.size(), "guitar profile", &payloadCrc, outerCrc);
 
     if (profileJson.find('\0') != std::string::npos ||
         !juce::CharPointer_UTF8::isValidString(profileJson.data(), static_cast<int>(profileJson.size())))
@@ -657,6 +738,9 @@ TakeProject TakeProject::read(const juce::File& file)
                          project.singleString,
                          project.bpm,
                          project.beatsPerBar);
+
+    if (requiredPositionSec.has_value())
+        validatePlayheadPosition(*requiredPositionSec, sampleCount, project.sampleRate);
 
     if (noteCount > kMaxNotes)
         throw std::runtime_error("Project file note count exceeds maximum supported limit.");
@@ -711,16 +795,19 @@ TakeProject TakeProject::read(const juce::File& file)
 
     if ((flags & kSectionsFlag) != 0u) {
         const auto count = reader.readU16LE();
-        if (count == 0 || count > kMaxSections)
+        if (count == 0 || count > TakeProject::kMaxSections)
             throw std::runtime_error("Invalid song section count.");
         for (unsigned i = 0; i < count; ++i) {
             const int bar = reader.readU16LE();
-            const auto text = reader.readString(reader.readU16LE());
-            if (text.size() > 160 || text.find('\0') != std::string::npos ||
+            const auto textLen = reader.readU16LE();
+            if (textLen > 160u)
+                throw std::runtime_error("Invalid UTF-8 in song section.");
+            const auto text = reader.readString(textLen);
+            if (text.find('\0') != std::string::npos ||
                 !juce::CharPointer_UTF8::isValidString(text.data(), static_cast<int>(text.size())))
                 throw std::runtime_error("Invalid UTF-8 in song section.");
             const auto name = juce::String::fromUTF8(text.data(), static_cast<int>(text.size()));
-            validateSection(bar, name);
+            TakeProject::validateSection(bar, name);
             if (!project.sections.emplace(bar, name).second)
                 throw std::runtime_error("Duplicate song section bar.");
         }
@@ -735,23 +822,334 @@ TakeProject TakeProject::read(const juce::File& file)
     while (offset < totalSamples) {
         const std::size_t count = std::min(kAudioChunkSamples, totalSamples - offset);
         const std::size_t byteCount = count * sizeof(float);
-        readExact(*stream, chunkBuf.data(), byteCount, "audio samples");
-        payloadCrc.update(chunkBuf.data(), byteCount);
+        readChunk(stream, chunkBuf.data(), byteCount, "audio samples", &payloadCrc, outerCrc);
         decodeFloatChunkLE(chunkBuf.data(), count, project.samples.data() + offset);
         offset += count;
     }
 
     std::array<std::uint8_t, kTrailerSize> trailer{};
-    readExact(*stream, trailer.data(), trailer.size(), "checksum trailer");
-
-    if (!stream->isExhausted())
-        throw std::runtime_error("Project file contains unexpected trailing bytes.");
+    readChunk(stream, trailer.data(), trailer.size(), "checksum trailer", outerCrc);
 
     const std::uint32_t expectedPayloadCrc = loadU32LE(trailer.data());
     if (expectedPayloadCrc != payloadCrc.finish())
         throw std::runtime_error("Project file is corrupted (checksum mismatch).");
 
     return project;
+}
+
+} // namespace
+
+void TakeProject::validateSection(int bar, const juce::String& name)
+{
+    constexpr int lastBar = static_cast<int>(kMaxDurationSeconds * core::TabDocument::kMaxBpm /
+                                              (60 * core::TabDocument::kMinBeatsPerBar));
+    if (bar < 1 || bar > lastBar || name.trim().isEmpty() || name.length() > 40 ||
+        name.containsAnyOf("\r\n\t"))
+        throw std::invalid_argument("Use a valid bar and a section name of up to 40 characters.");
+}
+
+juce::Result TakeProject::write(const juce::File& target) const
+{
+    if (target == juce::File{} || target.isDirectory())
+        return juce::Result::fail("Choose a valid project file path.");
+
+    try {
+        const auto prepared = prepareTakeProject(*this);
+        return writeAtomic(target, [&](juce::OutputStream& stream) {
+            return writePreparedTakeProject(stream, prepared, samples, nullptr);
+        });
+    } catch (const std::exception& e) {
+        return juce::Result::fail(juce::String::fromUTF8(e.what()));
+    }
+}
+
+TakeProject TakeProject::read(const juce::File& file)
+{
+    if (file == juce::File{} || !file.existsAsFile())
+        throw std::runtime_error("Project file does not exist.");
+
+    const juce::int64 rawSize = file.getSize();
+    if (rawSize < static_cast<juce::int64>(kHeaderSize + kTrailerSize))
+        throw std::runtime_error("Project file is too small or truncated.");
+    if (static_cast<std::uint64_t>(rawSize) > kMaxProjectFileBytes)
+        throw std::runtime_error("Project file exceeds maximum supported size.");
+
+    const auto fileSize = static_cast<std::uint64_t>(rawSize);
+
+    auto stream = file.createInputStream();
+    if (!stream || !stream->openedOk())
+        throw std::runtime_error("Could not open project file.");
+    if (stream->getTotalLength() != rawSize)
+        throw std::runtime_error("Project file size could not be verified.");
+
+    std::array<std::uint8_t, kHeaderSize> header{};
+    readExact(*stream, header.data(), header.size(), "header");
+
+    auto project = readTakeProjectBody(*stream,
+                                       header,
+                                       fileSize,
+                                       kMaxTotalSamples * sizeof(float),
+                                       nullptr,
+                                       std::nullopt);
+    if (!stream->isExhausted())
+        throw std::runtime_error("Project file contains unexpected trailing bytes.");
+
+    return project;
+}
+
+juce::Result TakeSet::write(const juce::File& target) const
+{
+    if (target == juce::File{} || target.isDirectory())
+        return juce::Result::fail("Choose a valid take set file path.");
+
+    try {
+        if (takes.size() < kMinTakes || takes.size() > kMaxTakes)
+            return juce::Result::fail("Take set must contain between 1 and 6 takes.");
+        if (activeIndex >= takes.size())
+            return juce::Result::fail("Take set activeIndex is out of range.");
+
+        std::vector<PreparedTakeProject> preparedTakes;
+        preparedTakes.reserve(takes.size());
+        std::vector<std::uint8_t> manifest;
+        manifest.reserve(takes.size() * (kMinSetManifestEntryBytes + 32u));
+
+        std::uint64_t totalAudioBytes = 0u;
+        for (const auto& entry : takes) {
+            const std::string nameUtf8 = entry.name.toStdString();
+            validateTakeNameUtf8(nameUtf8);
+
+            auto prepared = prepareTakeProject(entry.project);
+            validatePlayheadPosition(entry.positionSeconds,
+                                     static_cast<std::uint64_t>(entry.project.samples.size()),
+                                     entry.project.sampleRate);
+
+            const std::uint64_t takeAudioBytes =
+                static_cast<std::uint64_t>(entry.project.samples.size()) * sizeof(float);
+            if (takeAudioBytes > kMaxTotalAudioBytes - totalAudioBytes)
+                return juce::Result::fail("Take set audio exceeds the 512 MiB limit.");
+            totalAudioBytes += takeAudioBytes;
+
+            appendU64LE(manifest, prepared.totalBytes);
+            appendF64LE(manifest, entry.positionSeconds);
+            appendU16LE(manifest, static_cast<std::uint16_t>(nameUtf8.size()));
+            manifest.insert(manifest.end(), nameUtf8.begin(), nameUtf8.end());
+
+            preparedTakes.push_back(std::move(prepared));
+        }
+
+        if (manifest.size() > kMaxSetManifestBytes)
+            return juce::Result::fail("Take set manifest exceeds size limits.");
+
+        std::array<std::uint8_t, kSetHeaderSize> header{};
+        std::copy(kSetMagic.begin(), kSetMagic.end(), header.begin());
+        storeU32LE(header.data() + 8u, kFormatVersion);
+        storeU32LE(header.data() + 12u, 0u);
+        storeU32LE(header.data() + 16u, static_cast<std::uint32_t>(takes.size()));
+        storeU32LE(header.data() + 20u, static_cast<std::uint32_t>(activeIndex));
+        storeU32LE(header.data() + 24u, static_cast<std::uint32_t>(manifest.size()));
+        storeU32LE(header.data() + kSetHeaderCrcOffset,
+                   computeCrc32(header.data(), kSetHeaderCrcOffset));
+
+        return writeAtomic(target, [&](juce::OutputStream& stream) -> juce::Result {
+            if (!writeExact(stream, header.data(), header.size()))
+                return juce::Result::fail("Could not write take set header.");
+
+            Crc32 setPayloadCrc;
+            if (!writeChunk(stream, manifest.data(), manifest.size(), &setPayloadCrc))
+                return juce::Result::fail("Could not write take set manifest.");
+
+            for (std::size_t i = 0; i < takes.size(); ++i) {
+                if (const auto r = writePreparedTakeProject(stream, preparedTakes[i],
+                                                            takes[i].project.samples, &setPayloadCrc);
+                    r.failed())
+                    return r;
+            }
+
+            std::array<std::uint8_t, kSetTrailerSize> trailer{};
+            storeU32LE(trailer.data(), setPayloadCrc.finish());
+            if (!writeExact(stream, trailer.data(), trailer.size()))
+                return juce::Result::fail("Could not write take set checksum.");
+
+            return juce::Result::ok();
+        });
+    } catch (const std::exception& e) {
+        return juce::Result::fail(juce::String::fromUTF8(e.what()));
+    }
+}
+
+TakeSet TakeSet::read(const juce::File& file)
+{
+    if (file == juce::File{} || !file.existsAsFile())
+        throw std::runtime_error("Project file does not exist.");
+
+    const juce::int64 rawSize = file.getSize();
+    if (rawSize < static_cast<juce::int64>(kHeaderSize + kTrailerSize))
+        throw std::runtime_error("Project file is too small or truncated.");
+    if (static_cast<std::uint64_t>(rawSize) > kMaxSetFileBytes)
+        throw std::runtime_error("Take set file exceeds maximum supported size.");
+
+    const auto fileSize = static_cast<std::uint64_t>(rawSize);
+
+    auto stream = file.createInputStream();
+    if (!stream || !stream->openedOk())
+        throw std::runtime_error("Could not open project file.");
+    if (stream->getTotalLength() != rawSize)
+        throw std::runtime_error("Project file size could not be verified.");
+
+    std::array<std::uint8_t, 8> magic{};
+    readExact(*stream, magic.data(), magic.size(), "magic");
+
+    if (magic == kMagic) {
+        if (fileSize > kMaxProjectFileBytes)
+            throw std::runtime_error("Project file exceeds maximum supported size.");
+
+        std::array<std::uint8_t, kHeaderSize> header{};
+        std::copy(magic.begin(), magic.end(), header.begin());
+        readExact(*stream, header.data() + magic.size(), header.size() - magic.size(), "header");
+
+        auto project = readTakeProjectBody(*stream,
+                                           header,
+                                           fileSize,
+                                           kMaxTotalAudioBytes,
+                                           nullptr,
+                                           std::nullopt);
+        if (!stream->isExhausted())
+            throw std::runtime_error("Project file contains unexpected trailing bytes.");
+
+        TakeSet set;
+        set.activeIndex = 0u;
+        set.takes.push_back(Entry{std::move(project), file.getFileName(), 0.0});
+        return set;
+    }
+
+    if (magic != kSetMagic)
+        throw std::runtime_error("Not a Choralim project or take set file.");
+
+    if (fileSize < kMinSetFileBytes)
+        throw std::runtime_error("Take set file is too small or truncated.");
+
+    std::array<std::uint8_t, kSetHeaderSize> header{};
+    std::copy(magic.begin(), magic.end(), header.begin());
+    readExact(*stream, header.data() + magic.size(), header.size() - magic.size(), "take set header");
+
+    const std::uint32_t expectedHeaderCrc = loadU32LE(header.data() + kSetHeaderCrcOffset);
+    const std::uint32_t actualHeaderCrc = computeCrc32(header.data(), kSetHeaderCrcOffset);
+    if (expectedHeaderCrc != actualHeaderCrc)
+        throw std::runtime_error("Take set header is corrupted (checksum mismatch).");
+
+    const std::uint32_t version = loadU32LE(header.data() + 8u);
+    if (version != kFormatVersion)
+        throw std::runtime_error("Unsupported Choralim take set version " + std::to_string(version) + ".");
+
+    const std::uint32_t flags = loadU32LE(header.data() + 12u);
+    if (flags != 0u)
+        throw std::runtime_error("Unsupported Choralim take set flags.");
+
+    const std::uint32_t takeCount = loadU32LE(header.data() + 16u);
+    const std::uint32_t activeIndex = loadU32LE(header.data() + 20u);
+    const std::uint32_t manifestBytes = loadU32LE(header.data() + 24u);
+
+    if (takeCount < kMinTakes || takeCount > kMaxTakes)
+        throw std::runtime_error("Take set must contain between 1 and 6 takes.");
+    if (activeIndex >= takeCount)
+        throw std::runtime_error("Take set activeIndex is out of range.");
+
+    const std::uint64_t minManifestBytes =
+        static_cast<std::uint64_t>(takeCount) * kMinSetManifestEntryBytes;
+    const std::uint64_t maxManifestBytes =
+        static_cast<std::uint64_t>(takeCount) * (kMinSetManifestEntryBytes + kMaxTakeNameBytes);
+    if (manifestBytes < minManifestBytes || manifestBytes > maxManifestBytes)
+        throw std::runtime_error("Take set manifest length is out of bounds.");
+
+    const std::uint64_t fixedBytes =
+        static_cast<std::uint64_t>(kSetHeaderSize) +
+        static_cast<std::uint64_t>(manifestBytes) +
+        static_cast<std::uint64_t>(kSetTrailerSize);
+    if (fixedBytes > fileSize)
+        throw std::runtime_error("Take set file length does not match header (truncated or trailing data).");
+
+    Crc32 setPayloadCrc;
+    std::vector<std::uint8_t> manifestBuf(manifestBytes);
+    readChunk(*stream, manifestBuf.data(), manifestBuf.size(), "take set manifest", &setPayloadCrc);
+
+    struct ManifestEntry {
+        std::uint64_t payloadBytes = 0;
+        double positionSeconds = 0.0;
+        juce::String name;
+    };
+
+    ByteReader reader(manifestBuf.data(), manifestBuf.size());
+    std::vector<ManifestEntry> manifest;
+    manifest.reserve(takeCount);
+    std::uint64_t totalTakeBytes = 0u;
+
+    for (std::uint32_t i = 0; i < takeCount; ++i) {
+        ManifestEntry entry;
+        entry.payloadBytes = reader.readU64LE();
+        if (entry.payloadBytes < static_cast<std::uint64_t>(kHeaderSize + kTrailerSize) ||
+            entry.payloadBytes > kMaxProjectFileBytes)
+            throw std::runtime_error("Take set entry payload length is out of bounds.");
+
+        entry.positionSeconds = reader.readF64LE();
+        if (!std::isfinite(entry.positionSeconds) ||
+            entry.positionSeconds < 0.0 ||
+            entry.positionSeconds > TakeProject::kMaxDurationSeconds)
+            throw std::runtime_error("Take playhead position must be finite and within take duration.");
+
+        const std::uint16_t nameLen = reader.readU16LE();
+        if (nameLen > kMaxTakeNameBytes)
+            throw std::runtime_error("Take name exceeds maximum length.");
+        const std::string nameUtf8 = reader.readString(nameLen);
+        validateTakeNameUtf8(nameUtf8);
+        entry.name = nameUtf8.empty()
+                         ? juce::String{}
+                         : juce::String::fromUTF8(nameUtf8.data(), static_cast<int>(nameUtf8.size()));
+
+        totalTakeBytes += entry.payloadBytes;
+        manifest.push_back(std::move(entry));
+    }
+
+    if (reader.remaining() != 0u)
+        throw std::runtime_error("Take set manifest contains unexpected trailing bytes.");
+
+    if (fixedBytes + totalTakeBytes != fileSize)
+        throw std::runtime_error("Take set file length does not match header (truncated or trailing data).");
+
+    TakeSet set;
+    set.activeIndex = static_cast<std::size_t>(activeIndex);
+    set.takes.reserve(takeCount);
+    std::uint64_t remainingAudioBytes = kMaxTotalAudioBytes;
+
+    for (const auto& entry : manifest) {
+        std::array<std::uint8_t, kHeaderSize> takeHeader{};
+        readChunk(*stream, takeHeader.data(), takeHeader.size(), "take header", &setPayloadCrc);
+
+        auto project = readTakeProjectBody(*stream,
+                                           takeHeader,
+                                           entry.payloadBytes,
+                                           remainingAudioBytes,
+                                           &setPayloadCrc,
+                                           entry.positionSeconds);
+        const std::uint64_t takeAudioBytes =
+            static_cast<std::uint64_t>(project.samples.size()) * sizeof(float);
+        if (takeAudioBytes > remainingAudioBytes)
+            throw std::runtime_error("Take set audio exceeds the 512 MiB limit.");
+        remainingAudioBytes -= takeAudioBytes;
+
+        set.takes.push_back(Entry{std::move(project), entry.name, entry.positionSeconds});
+    }
+
+    std::array<std::uint8_t, kSetTrailerSize> trailer{};
+    readExact(*stream, trailer.data(), trailer.size(), "take set checksum trailer");
+
+    if (!stream->isExhausted())
+        throw std::runtime_error("Take set file contains unexpected trailing bytes.");
+
+    const std::uint32_t expectedPayloadCrc = loadU32LE(trailer.data());
+    if (expectedPayloadCrc != setPayloadCrc.finish())
+        throw std::runtime_error("Take set file is corrupted (checksum mismatch).");
+
+    return set;
 }
 
 } // namespace choralim::app

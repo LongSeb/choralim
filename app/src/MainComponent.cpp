@@ -49,6 +49,7 @@ void configurePrint(core::PrintedScore& score, const juce::var& request)
     score.bpm = static_cast<int>(request.getProperty("bpm", 120));
     score.beatsPerBar = static_cast<int>(request.getProperty("beatsPerBar", 4));
     score.showStaff = static_cast<bool>(request.getProperty("showStaff", true));
+    score.keepLeadIn = static_cast<bool>(request.getProperty("keepLeadIn", false));
     score.title = title.toStdString();
     score.artist = artist.toStdString();
     // Use the OS font fallback and shaping for multilingual headings.
@@ -361,7 +362,7 @@ void MainComponent::timerCallback()
    #endif
     if (openJob_.valid() && openJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
-            take_.openProject(openJob_.get(), projectFileName_);
+            take_.openSet(openJob_.get());
             finishExport({});
         } catch (const std::exception& e) {
             finishExport(juce::String::fromUTF8(e.what()));
@@ -370,8 +371,12 @@ void MainComponent::timerCallback()
     if (exportJob_.valid() && exportJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
             const auto result = exportJob_.get();
-            if (projectPending_ && result.wasOk())
-                take_.markProjectSaved(projectFileName_);
+            if (projectPending_ && result.wasOk()) {
+                if (savingSet_)
+                    take_.markSetSaved();
+                else
+                    take_.markProjectSaved(projectFileName_);
+            }
             finishExport(result.getErrorMessage());
         } catch (const std::exception& e) {
             finishExport(juce::String::fromUTF8(e.what()));
@@ -416,6 +421,7 @@ void MainComponent::finishExport(const juce::String& error, bool cancelled)
         response.getDynamicObject()->setProperty("take", take_.state());
     }
     projectFileName_.clear();
+    savingSet_ = false;
     if (auto callback = std::exchange(exportCallback_, {}))
         callback(response);
 }
@@ -423,7 +429,8 @@ void MainComponent::finishExport(const juce::String& error, bool cancelled)
 void MainComponent::projectFile(const juce::var& request, ExportCallback completion)
 {
     const auto action = request.getProperty("action", {}).toString();
-    const bool save = action == "save";
+    const bool all = action == "saveAll";
+    const bool save = all || action == "save";
     if (exportCallback_ || (!save && action != "open")) {
         completion(exportResponse(exportCallback_ ? "Finish the current export first." : "Unknown project action.", false));
         return;
@@ -433,35 +440,51 @@ void MainComponent::projectFile(const juce::var& request, ExportCallback complet
         return;
     }
 
+    if (all && !take_.canSaveAll()) {
+        completion(exportResponse("Choose two or more finished takes with at most 512 MiB of audio.", false));
+        return;
+    }
     projectPending_ = true;
+    savingSet_ = all;
     exportCallback_ = std::move(completion);
     try {
         using Browser = juce::FileBrowserComponent;
         const auto folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
-        const auto initial = save ? folder.getNonexistentChildFile("Choralim Take", ".choralim") : folder;
-        exportChooser_ = std::make_unique<juce::FileChooser>(save ? "Save project" : "Open project",
-                                                              initial, "*.choralim");
+        const juce::String suffix = all ? ".choralimset" : ".choralim";
+        const auto initial = save ? folder.getNonexistentChildFile(all ? "Choralim Session" : "Choralim Take", suffix)
+                                  : folder;
+        const auto title = all ? "Save all takes" : save ? "Save project" : "Open project";
+        const juce::String filter = save ? "*" + suffix : juce::String("*.choralim;*.choralimset");
+        exportChooser_ = std::make_unique<juce::FileChooser>(title, initial, filter);
         const auto mode = save ? Browser::saveMode | Browser::warnAboutOverwriting : Browser::openMode;
-        exportChooser_->launchAsync(mode | Browser::canSelectFiles, [this, save](const juce::FileChooser& chooser) {
+        exportChooser_->launchAsync(mode | Browser::canSelectFiles, [this, save, all, suffix](const juce::FileChooser& chooser) {
             try {
                 auto file = chooser.getResult();
                 if (file == juce::File{}) {
                     finishExport({}, true);
                     return;
                 }
-                if (save && file.getFileExtension().isEmpty() && !file.withFileExtension(".choralim").exists())
-                    file = file.withFileExtension(".choralim");
-                if (!file.hasFileExtension(".choralim")) {
-                    finishExport("Choose a file ending in .choralim.");
+                if (save && file.getFileExtension().isEmpty() && !file.withFileExtension(suffix).exists())
+                    file = file.withFileExtension(suffix);
+                if (save && !file.hasFileExtension(suffix)) {
+                    finishExport("Choose a file ending in " + suffix + ".");
+                    return;
+                }
+                if (!save && !file.hasFileExtension(".choralim") && !file.hasFileExtension(".choralimset")) {
+                    finishExport("Choose a .choralim project or a .choralimset session.");
                     return;
                 }
                 projectFileName_ = file.getFileName();
-                if (save) {
+                if (all) {
+                    exportJob_ = std::async(std::launch::async, [file, set = take_.snapshotForSet()] {
+                        return set.write(file);
+                    });
+                } else if (save) {
                     exportJob_ = std::async(std::launch::async, [file, project = take_.snapshotForProject()] {
                         return project.write(file);
                     });
                 } else {
-                    openJob_ = std::async(std::launch::async, [file] { return TakeProject::read(file); });
+                    openJob_ = std::async(std::launch::async, [file] { return TakeSet::read(file); });
                 }
             } catch (const std::exception& e) {
                 finishExport(juce::String::fromUTF8(e.what()));

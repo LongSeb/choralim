@@ -27,6 +27,21 @@ cc::TranscribedNote plucked(double start, int stringNumber, int fret)
 // One second per note at 1 kHz keeps sample and second arithmetic exact.
 constexpr double kRate = 1000.0;
 
+TEST_CASE("Detected articulations start a clean take and can be corrected", "[tab][technique]")
+{
+    const std::vector<cc::TranscribedNote> notes{plucked(0, 3, 2), plucked(0.2, 3, 4)};
+    cc::TabDocument tab(6, notes, kRate, 1000, 0, {"h", ""});
+    REQUIRE_FALSE(tab.canUndo());
+    CHECK(tab.notes()[0].technique == "h");
+    CHECK(tab.setTechnique(1, "/"));
+    CHECK(tab.notes()[0].technique == "/");
+    tab.undo();
+    CHECK(tab.notes()[0].technique == "h");
+    CHECK_FALSE(tab.canUndo());
+    CHECK_THROWS_AS(cc::TabDocument(6, notes, kRate, 1000, 0, {"p"}), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument(6, notes, kRate, 1000, 0, {"?", ""}), std::invalid_argument);
+}
+
 cc::TabDocument timeline(std::size_t samples = 4000, std::size_t cap = 0)
 {
     return cc::TabDocument(6, {plucked(0.5, 1, 0), plucked(1.5, 2, 1), plucked(2.5, 3, 2), plucked(3.5, 4, 3)},
@@ -475,7 +490,7 @@ TEST_CASE("Techniques validate tokens, mark edited, preserve inference and undo 
     CHECK_FALSE(tab.notes()[0].inserted);
     CHECK(tab.notes()[0].technique.empty());
 
-    const std::vector<std::string> tokens{"h", "p", "/", "\\", "b", "~", "PM", ""};
+    const std::vector<std::string> tokens{"h", "p", "/", "\\", "b", "~", "PM", "x", ""};
     for (const auto& token : tokens) {
         tab.setTechnique(1, token);
         CHECK(tab.notes()[0].technique == token);
@@ -486,14 +501,14 @@ TEST_CASE("Techniques validate tokens, mark edited, preserve inference and undo 
     }
 
     // Setting the same technique is a no-op and preserves redo.
-    tab.setTechnique(1, "b");
+    CHECK(tab.setTechnique(1, "b"));
     tab.undo();
     CHECK(tab.canRedo());
-    tab.setTechnique(1, "");
+    CHECK_FALSE(tab.setTechnique(1, ""));
     CHECK(tab.canRedo());
 
     // Invalid tokens and note IDs throw without disturbing redo or note state.
-    for (const char* bad : {"pm", "H", "x", "bend", " h", "PM "})
+    for (const char* bad : {"pm", "H", "X", "xx", "bend", " h", "PM ", "x "})
         CHECK_THROWS_AS(tab.setTechnique(1, bad), std::invalid_argument);
     CHECK_THROWS_AS(tab.setTechnique(0, "h"), std::invalid_argument);
     CHECK_THROWS_AS(tab.setTechnique(99, "h"), std::invalid_argument);
@@ -1070,4 +1085,300 @@ TEST_CASE("TabDocument::restore rejects malformed values and collisions")
     CHECK_THROWS_AS(
         cc::TabDocument::restore(6, {validNote(1, 0.5, 2, 3), validNote(2, 0.5, 2, 5)}, kRate, 4000, 4000),
         std::invalid_argument);
+}
+
+TEST_CASE("Dead note 'x' preserves fret for undo, renders bare x in ASCII and omits pitched MIDI")
+{
+    const auto guitar = cc::makeDefaultGuitarProfile(cc::Tuning{});
+
+    auto n1 = plucked(0.25, 1, 14);
+    n1.alternatives.push_back({2, 19, 0.31});
+    auto n2 = plucked(0.27, 2, 12); // same chord as n1
+    auto n3 = plucked(1.00, 1, 5);  // same string as n1, later
+    auto n4 = plucked(1.80, 6, 0);
+    cc::TabDocument tab(6, {n1, n2, n3, n4}, kRate, 4000);
+
+    // Edit n1's fret first, then mark it dead ('x') so we verify edited fret survives undo/clear.
+    tab.edit(1, {1, 17});
+    tab.setTechnique(2, "b");
+    tab.setTechnique(1, "x");
+    tab.setTechnique(4, "x");
+
+    REQUIRE(noteById(tab, 1)->position == cc::TabPosition{1, 17});
+    CHECK(noteById(tab, 1)->original.stringNumber == 1);
+    CHECK(noteById(tab, 1)->original.fret == 14);
+    CHECK(noteById(tab, 1)->alternatives.size() == 1);
+    CHECK(noteById(tab, 1)->technique == "x");
+    CHECK(noteById(tab, 1)->edited());
+
+    // ASCII (event-based and barred) renders bare 'x' without the underlying fret and keeps rows aligned.
+    const auto checkAlignedRows = [](const std::string& text, int expectedStrings) {
+        std::size_t lineStart = 0;
+        std::vector<std::size_t> rowLengths;
+        while (lineStart < text.size()) {
+            const std::size_t nl = text.find('\n', lineStart);
+            const std::string line = text.substr(lineStart, nl - lineStart);
+            lineStart = nl + 1;
+            if (line.size() >= 2 && line[1] == '|')
+                rowLengths.push_back(line.size());
+        }
+        REQUIRE(rowLengths.size() >= static_cast<std::size_t>(expectedStrings));
+        for (std::size_t i = 0; i < rowLengths.size(); i += static_cast<std::size_t>(expectedStrings))
+            for (int s = 1; s < expectedStrings; ++s)
+                CHECK(rowLengths[i + static_cast<std::size_t>(s)] == rowLengths[i]);
+    };
+
+    const auto plain = tab.ascii();
+    CHECK(plain.find("1|-x---5--") != std::string::npos); // aligned with "12b-" (width 4)
+    CHECK(plain.find("2|-12b-") != std::string::npos);
+    CHECK(plain.find("6|--------x--|") != std::string::npos);
+    CHECK(plain.find("17x") == std::string::npos);
+    CHECK(plain.find("0x") == std::string::npos);
+    checkAlignedRows(plain, 6);
+
+    const auto barred = tab.ascii(120, 4);
+    CHECK(barred.find("1|-x---5--") != std::string::npos);
+    CHECK(barred.find("6|--------x--|") != std::string::npos);
+    CHECK(barred.find("17x") == std::string::npos);
+    CHECK(barred.find("0x") == std::string::npos);
+    checkAlignedRows(barred, 6);
+
+    // Both MIDI exports omit dead notes (1 and 4) while keeping pitched notes (2 and 3) exact.
+    for (const auto& bytes : {tab.midi(guitar), tab.midi(guitar, 96, 3)}) {
+        const auto parsed = parseMidi(bytes);
+        REQUIRE(parsed.notes.size() == 2);
+        CHECK(parsed.notes[0].channel == 0);
+        CHECK(parsed.notes[0].note == 64 + 5); // string 1 fret 5 (note 3)
+        CHECK(parsed.notes[0].onsetSec == Approx(1.00).margin(0.001));
+        CHECK(parsed.notes[0].offsetSec == Approx(1.20).margin(0.001));
+        CHECK(parsed.notes[1].channel == 1);
+        CHECK(parsed.notes[1].note == 59 + 12); // string 2 fret 12 (note 2)
+        CHECK(parsed.notes[1].onsetSec == Approx(0.27).margin(0.001));
+        CHECK(parsed.notes[1].offsetSec == Approx(0.47).margin(0.001));
+    }
+
+    // Undo and clearing 'x' both restore the underlying fret in state, ASCII, and MIDI.
+    tab.setTechnique(4, "");
+    CHECK(noteById(tab, 4)->position == cc::TabPosition{6, 0});
+    CHECK_FALSE(noteById(tab, 4)->edited());
+    CHECK(parseMidi(tab.midi(guitar)).notes.size() == 3);
+    CHECK(parseMidi(tab.midi(guitar, 120, 4)).notes.size() == 3);
+
+    tab.undo(); // back to n4 = "x"
+    tab.undo(); // back to n4 = ""
+    tab.undo(); // back to n1 = "" with edited fret 17 intact
+    REQUIRE(noteById(tab, 1)->position == cc::TabPosition{1, 17});
+    CHECK(noteById(tab, 1)->technique.empty());
+    CHECK(tab.ascii().find("1|-17--") != std::string::npos);
+    CHECK(parseMidi(tab.midi(guitar)).notes.size() == 4);
+    CHECK(parseMidi(tab.midi(guitar, 120, 4)).notes.size() == 4);
+
+    // A dead note on the same string damps an overlapping pitched note without emitting a pitched MIDI note.
+    auto ringing = plucked(0.50, 1, 7);
+    ringing.note.offsetSec = 1.20;
+    cc::TabDocument damped(6, {ringing, plucked(0.80, 1, 9)}, kRate, 4000);
+    damped.setTechnique(2, "x");
+    for (const auto& bytes : {damped.midi(guitar), damped.midi(guitar, 110, 4)}) {
+        const auto parsed = parseMidi(bytes);
+        REQUIRE(parsed.notes.size() == 1);
+        CHECK(parsed.notes[0].channel == 0);
+        CHECK(parsed.notes[0].note == 64 + 7);
+        CHECK(parsed.notes[0].onsetSec == Approx(0.50).margin(0.001));
+        CHECK(parsed.notes[0].offsetSec == Approx(0.80).margin(0.001));
+    }
+
+    // A take with only dead notes (including 7-string) exports valid empty-note MIDI and bare-x ASCII.
+    const auto sevenStr = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("b-standard-7"));
+    cc::TabDocument onlyDead(7, {}, kRate, 2000);
+    const int d7 = onlyDead.insert(0.4, 0.7, {7, 12});
+    onlyDead.setTechnique(d7, "x");
+    CHECK(onlyDead.ascii().find("7|-x--|") != std::string::npos);
+    CHECK(onlyDead.ascii(120, 4).find("7|-x--|") != std::string::npos);
+    CHECK(parseMidi(onlyDead.midi(sevenStr)).notes.empty());
+    CHECK(parseMidi(onlyDead.midi(sevenStr, 120, 4)).notes.empty());
+
+    // TabDocument::restore accepts 'x', rejects 'X', and timeline copy/paste preserves 'x'.
+    cc::TabNote savedDead;
+    savedDead.id = 5;
+    savedDead.onsetSec = 0.5;
+    savedDead.offsetSec = 0.8;
+    savedDead.velocity = 0.7;
+    savedDead.original = {3, 9, 0.85};
+    savedDead.position = cc::TabPosition{3, 9};
+    savedDead.technique = "x";
+    auto restored = cc::TabDocument::restore(6, {savedDead}, kRate, 4000, 6000);
+    REQUIRE(restored.notes().size() == 1);
+    CHECK(restored.notes()[0].technique == "x");
+    CHECK(restored.notes()[0].position == cc::TabPosition{3, 9});
+    CHECK(restored.ascii().find("3|-x--|") != std::string::npos);
+    CHECK(parseMidi(restored.midi(guitar)).notes.empty());
+    CHECK(parseMidi(restored.midi(guitar, 120, 4)).notes.empty());
+
+    restored.copy(0.0, 1.0);
+    REQUIRE(restored.paste(2.0).timelineChanged);
+    REQUIRE(restored.notes().size() == 2);
+    CHECK(restored.notes()[1].technique == "x");
+    CHECK(restored.notes()[1].position == cc::TabPosition{3, 9});
+    CHECK(parseMidi(restored.midi(guitar)).notes.empty());
+
+    savedDead.technique = "X";
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {savedDead}, kRate, 4000, 6000), std::invalid_argument);
+}
+
+TEST_CASE("setDuration validates bounds, respects timeline and next same-string onset, and shares undo history")
+{
+    const auto guitar = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // Timeline take (4.0s): notes at 0.5 (str 1), 1.5 (str 2), 2.5 (str 1), 3.5 (str 1).
+    cc::TabDocument tab(
+        6,
+        {plucked(0.5, 1, 0), plucked(1.5, 2, 5), plucked(2.5, 1, 7), plucked(3.5, 1, 12)},
+        kRate,
+        4000);
+
+    // Basic lengthen and shorten, verified in both MIDI exports.
+    CHECK(tab.setDuration(1, 0.75)); // 0.5 -> 1.25
+    CHECK(noteById(tab, 1)->onsetSec == Approx(0.5));
+    CHECK(noteById(tab, 1)->offsetSec == Approx(1.25));
+    CHECK(noteById(tab, 1)->chord == 1);
+    CHECK_FALSE(tab.canRedo());
+
+    // Extending past another string's onset (str 2 at 1.5s) is allowed, but clamps to next same-string onset (2.5s).
+    tab.setDuration(1, 5.0);
+    CHECK(noteById(tab, 1)->offsetSec == Approx(2.5));
+
+    // Extending the last note past the timeline end (4.0s) clamps to timeline durationSeconds().
+    tab.setDuration(4, 2.0);
+    CHECK(noteById(tab, 4)->offsetSec == Approx(4.0));
+
+    for (const auto& bytes : {tab.midi(guitar), tab.midi(guitar, 90, 3)}) {
+        const auto parsed = parseMidi(bytes);
+        REQUIRE(parsed.notes.size() == 4);
+        CHECK(parsed.notes[0].onsetSec == Approx(0.5).margin(0.001));
+        CHECK(parsed.notes[0].offsetSec == Approx(2.5).margin(0.001));
+        CHECK(parsed.notes[2].onsetSec == Approx(3.5).margin(0.001));
+        CHECK(parsed.notes[2].offsetSec == Approx(4.0).margin(0.001));
+    }
+
+    // No-op calls (clamped to current offset or matching current duration) preserve redo and add no history.
+    tab.undo(); // note 4 back to 3.7
+    CHECK(tab.canRedo());
+    CHECK_FALSE(tab.setDuration(1, 2.0)); // already 0.5..2.5
+    CHECK(tab.canRedo());
+    CHECK_FALSE(tab.setDuration(1, 10.0)); // clamps to 2.5, already 2.5
+    CHECK(tab.canRedo());
+
+    // Invalid IDs, non-finite, zero, negative, and subnormal underflow throw without disturbing redo.
+    CHECK_THROWS_AS(tab.setDuration(0, 0.5), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(-1, 0.5), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(99, 0.5), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, nan), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, inf), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, -inf), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, 0.0), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, -0.0), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, -0.5), std::invalid_argument);
+    CHECK_THROWS_AS(tab.setDuration(1, 1e-300), std::invalid_argument);
+    CHECK(tab.canRedo());
+    CHECK(noteById(tab, 1)->offsetSec == Approx(2.5));
+
+    // Redo restores note 4's clamped duration.
+    CHECK_FALSE(tab.redo().timelineChanged);
+    CHECK(noteById(tab, 4)->offsetSec == Approx(4.0));
+
+    // Removed notes are rejected for setDuration, and do not clamp earlier notes on the same string.
+    tab.remove(3); // remove str 1 note at 2.5
+    CHECK_THROWS_AS(tab.setDuration(3, 0.5), std::invalid_argument);
+    tab.setDuration(1, 5.0); // now clamps to note 4 at 3.5 (ignoring removed note 3)
+    CHECK(noteById(tab, 1)->offsetSec == Approx(3.5));
+
+    // Dead note ('x') on the same string still bounds earlier same-string notes, and its own duration can be edited.
+    tab.setTechnique(4, "x");
+    tab.setDuration(4, 0.25);
+    CHECK(noteById(tab, 4)->offsetSec == Approx(3.75));
+    tab.setDuration(1, 5.0); // still clamps to note 4 at 3.5 -> no-op
+    CHECK(noteById(tab, 1)->offsetSec == Approx(3.5));
+
+    // Interop with insert (which trims an earlier edited note), edit, technique, and timeline edits.
+    const int insertedId = tab.insert(1.0, 1.4, {1, 3}); // trims note 1 from 3.5 -> 1.0
+    CHECK(noteById(tab, 1)->offsetSec == Approx(1.0));
+    tab.setDuration(insertedId, 0.8); // 1.0 -> 1.8
+    CHECK(noteById(tab, insertedId)->offsetSec == Approx(1.8));
+
+    tab.copy(0.0, 2.0);
+    CHECK(tab.paste(4.0).timelineChanged);
+    const auto* pastedInserted = noteById(tab, 7); // note 1 -> 6, inserted 5 -> 7, note 2 -> 8
+    REQUIRE(pastedInserted != nullptr);
+    CHECK(pastedInserted->onsetSec == Approx(5.0));
+    CHECK(pastedInserted->offsetSec == Approx(5.8));
+    tab.setDuration(7, 0.4); // 5.0 -> 5.4
+    CHECK(noteById(tab, 7)->offsetSec == Approx(5.4));
+
+    const auto finalMidi = tab.midi(guitar, 120, 4);
+
+    // Undo all the way back to initial baseline.
+    while (tab.canUndo())
+        tab.undo();
+    CHECK(tab.durationSeconds() == Approx(4.0));
+    CHECK(ids(tab) == std::vector<int>{1, 2, 3, 4});
+    CHECK(noteById(tab, 1)->offsetSec == Approx(0.7));
+    CHECK(noteById(tab, 2)->offsetSec == Approx(1.7));
+    CHECK(noteById(tab, 3)->offsetSec == Approx(2.7));
+    CHECK(noteById(tab, 4)->offsetSec == Approx(3.7));
+    CHECK(std::none_of(tab.notes().begin(), tab.notes().end(), [](const auto& n) { return n.edited(); }));
+
+    // Redo all the way forward reproduces identical offsets and MIDI.
+    while (tab.canRedo())
+        tab.redo();
+    CHECK(noteById(tab, 1)->offsetSec == Approx(1.0));
+    CHECK(noteById(tab, 5)->offsetSec == Approx(1.8));
+    CHECK(noteById(tab, 7)->offsetSec == Approx(5.4));
+    CHECK(tab.midi(guitar, 120, 4) == finalMidi);
+
+    // Without a timeline: next same-string onset still clamps, last note has no timeline cap, overflow rejected.
+    cc::TabDocument noTimeline(6, {plucked(0.5, 1, 0), plucked(1.2, 1, 2)});
+    noTimeline.setDuration(1, 5.0);
+    CHECK(noTimeline.notes()[0].offsetSec == Approx(1.2));
+    noTimeline.setDuration(2, 10.0);
+    CHECK(noTimeline.notes()[1].offsetSec == Approx(11.2));
+    noTimeline.undo();
+    CHECK(noTimeline.notes()[1].offsetSec == Approx(1.4));
+    noTimeline.discardRedo();
+    CHECK_FALSE(noTimeline.canRedo());
+
+    cc::TranscribedNote huge = plucked(1.0, 1, 0);
+    huge.note.onsetSec = 1e308;
+    huge.note.offsetSec = 1.1e308;
+    cc::TabDocument hugeTab(6, {huge});
+    CHECK_THROWS_AS(hugeTab.setDuration(1, 1e308), std::invalid_argument);
+
+    // Open-ended restored note (offsetSec > durationSeconds()) clamps cleanly to timeline end and undoes cleanly.
+    cc::TabNote openEnded;
+    openEnded.id = 1;
+    openEnded.onsetSec = 3.5;
+    openEnded.offsetSec = 4.004;
+    openEnded.velocity = 0.7;
+    openEnded.original = {1, 0, 0.9};
+    openEnded.position = cc::TabPosition{1, 0};
+    auto restored = cc::TabDocument::restore(6, {openEnded}, kRate, 4000, 4000);
+    restored.setDuration(1, 2.0);
+    CHECK(restored.notes()[0].offsetSec == Approx(4.0));
+    restored.undo();
+    CHECK(restored.notes()[0].offsetSec == Approx(4.004));
+
+    // A note whose onset is already at timeline end cannot receive any positive duration within the timeline.
+    cc::TabDocument atEnd(6, {plucked(4.0, 1, 0)}, kRate, 4000);
+    CHECK_THROWS_AS(atEnd.setDuration(1, 0.5), std::invalid_argument);
+
+    // Floating-point near-equal duration (0.1 + 0.2 vs literal 0.3) is a no-op and preserves redo.
+    cc::TranscribedNote fp = plucked(0.1, 1, 0);
+    fp.note.offsetSec = 0.3;
+    cc::TabDocument fpTab(6, {fp});
+    CHECK(fpTab.setDuration(1, 0.5));
+    fpTab.undo();
+    CHECK(fpTab.canRedo());
+    CHECK_FALSE(fpTab.setDuration(1, 0.2));
+    CHECK(fpTab.canRedo());
 }

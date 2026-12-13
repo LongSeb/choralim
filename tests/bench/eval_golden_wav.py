@@ -493,6 +493,10 @@ class Counts:
     confident_position: int = 0
     scored_confidences: int = 0
     squared_error: float = 0.0
+    release: int = 0
+    early_release: int = 0
+    late_release: int = 0
+    position_and_release: int = 0
 
     def add(self, other):
         for field in vars(self):
@@ -514,6 +518,11 @@ class Counts:
             "exactNoteRecall": self.position / self.reference if self.reference else None,
             "exactNotePrecision": self.position / self.estimate if self.estimate else None,
             "exactNoteF1": 2 * self.position / total if total else 0.0,
+            "releaseMatches": self.release,
+            "earlyReleases": self.early_release,
+            "lateReleases": self.late_release,
+            "releaseAccuracy": self.release / self.pitch if self.pitch else None,
+            "exactNoteWithReleaseF1": 2 * self.position_and_release / total if total else 0.0,
             "alternateMatches": self.alternate,
             "highConfidencePitchMatches": self.confident_pitch,
             "highConfidencePositionMatches": self.confident_position,
@@ -535,6 +544,18 @@ def evaluate_case(refs, estimates):
     # reduces pitch precision separately, regardless of its fingering.
     counts = Counts(len(refs), len(estimates), len(onset), len(onset_25ms), len(pitch), correct, alternate)
     for i, j in pitch:
+        # Score the actual release on the same matched pair. Re-matching here
+        # would let a repeated note hide an incorrectly shortened sustain.
+        ref, est = refs[i], estimates[j]
+        tolerance = max(0.050, 0.20 * (ref.offset - ref.onset)) + EPSILON
+        delta = est.offset - ref.offset
+        if delta < -tolerance:
+            counts.early_release += 1
+        elif delta > tolerance:
+            counts.late_release += 1
+        else:
+            counts.release += 1
+            counts.position_and_release += ref.position == est.position
         probability = estimates[j].confidence
         if probability is None:
             continue
@@ -624,6 +645,8 @@ def evaluate(args, report):
     scores = report["aggregate"] = total.report()
     print(f"  Unmatched notes by pitch and onset: {scores['extraNotes']} extra, "
           f"{scores['missedNotes']} missed. Exact tab F1 {scores['exactNoteF1']:.2%}")
+    print(f"Exact tab F1 including release {scores['exactNoteWithReleaseF1']:.2%}. "
+          f"Releases on matched pitches: {scores['earlyReleases']} early, {scores['lateReleases']} late.")
     report["partitions"] = {key: counts.report() for key, counts in partitions.items()}
     print(f"Pooled over {total.reference} reference notes and {total.estimate} estimates")
     print(f"  Pitch precision {percent(scores['pitchPrecision'])}, recall {percent(scores['pitchRecall'])}")

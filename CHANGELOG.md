@@ -6,14 +6,21 @@
 
 - The Windows x64 release preset includes [a local neural model](models/README.md) for six-string E standard at A4 = 440 Hz. Select **All strings** to use it in the standalone app. Custom tunings, seven strings and single-string takes keep the DSP path.
 - The detector checks for body resonances, ringing notes and repeated attacks. The fretboard solver keeps alternate fingerings and ends held notes when a new position needs the same string.
+- On uncalibrated takes, the standard model now uses its string predictions and the fretting hand's movement to place notes. Default string stiffness and tone no longer override those predictions. Calibrated recordings still use measured string data.
 - `choralim-cli` transcribes mono WAVs using a tuning preset or saved profile. Pass `--model models/standard.onnx` to use the included model with a compatible build and tuning.
 - The [offline evaluator](tests/bench/README.md) compares labeled performances across microphone and pickup recordings. Exact tab F1 counts extra notes, missed attacks and incorrect string or fret assignments.
 
 ### Recording and editing
 
+- Record shows the incoming dry waveform as you play. The ruler follows long takes in overlapping windows. Signal lists effects in processing order, with bypass and editor controls on each row.
+- The standalone app checks isolated same-string phrases for slides, hammer-ons and pull-offs after recording. The resulting marks can be corrected in the tab.
+- Printed TAB and staff support two rhythmic voices, dotted values, rests, dead notes, legato slurs, slides and palm-mute brackets. **Keep opening rests** aligns printed measures with the recording grid.
+- Choose straight or dotted note lengths, or use **X** to mark a dead note. Lengths and technique marks survive project saves, clip edits and undo. Neither edit changes recorded audio.
+
 - Record up to five minutes of dry mono input in the standalone app. Choose all strings or a single string before recording. Analysis starts when the take stops.
 - Route monitoring through up to six ordered VST3 effects in one isolated process. Each has a bypass switch, editor and move controls. The dry input stays separate and remains available if the worker exits.
-- Switch between open takes in Record and Tablature. Each retains its own edits, clipboard, tempo and playhead for the session. Save each take as its own project.
+- Switch between open takes in Record and Tablature. Each retains its own edits, clipboard, tempo and playhead for the session.
+- Save all open takes in one `.choralimset` file. Reopen the set with the same take selected and each playhead in place. Single-take `.choralim` files still work.
 - Open another project directly after recording. Close the active project with a choice to save, discard or cancel.
 - Navigate a full song by bar, page or named section. Zoomed views render nearby frets and ruler labels. Projects without sections keep the original file format.
 - Zoom and pan the waveform and tab together. Split, trim, cut, paste or move a section with its notes. Audio edits and fingering corrections share an undo history. Press **Shift + Space** to play from a selected note or range and **Z** to zoom to a range.

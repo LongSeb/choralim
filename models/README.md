@@ -22,27 +22,40 @@ notes agree with the measured pitches, the solver can retain those measurements
 despite an isolated dropout. A close second voice still requires a separate
 attack check before treating it as a ringing partial.
 
+When the standard model supplies the notes and no string has been calibrated,
+the solver uses the model's fingering probabilities and the cost of moving the
+fretting hand. It ignores the preset's estimates of string stiffness and tone.
+Those estimates vary between guitars even at the same tuning. Measured profiles
+and the separate DSP path retain their acoustic evidence.
+
 ## Evaluation
 
 Scores use the [one-to-one evaluator](../tests/bench/README.md) at 50 ms.
 Exact tab F1 requires matching onset, pitch, string and fret, and penalizes extra
 and missed notes. The test uses uncalibrated E-standard profiles. Audio sources
 are paired views of each performance. Pickup audio is a hex pickup mix.
-“Before” is the DSP-only engine. “After” is the current neural preview.
+“Before” is the DSP-only engine. “After” is the neural preview before the
+release timing changes below.
 
 | Set | Input | Pitch F1 before | Pitch F1 after | Exact tab F1 before | Exact tab F1 after |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Existing 56 performances, 9,078 notes | Mic | 63.70% | 88.28% | 45.05% | 84.59% |
-| Existing 56 performances | Pickup | 76.67% | 88.72% | 60.15% | 85.86% |
-| Additional 48 performances, 7,233 notes | Mic | 71.30% | 92.96% | 52.03% | 85.30% |
-| Additional 48 performances | Pickup | 80.92% | 93.11% | 63.69% | 85.86% |
+| Existing 56 performances, 9,078 notes | Mic | 63.70% | 88.28% | 45.05% | 85.58% |
+| Existing 56 performances | Pickup | 76.67% | 88.72% | 60.15% | 87.04% |
+| Additional 48 performances, 7,233 notes | Mic | 71.30% | 92.96% | 52.03% | 86.78% |
+| Additional 48 performances | Pickup | 80.92% | 93.11% | 63.69% | 88.01% |
 
-Pooling all 104 microphone performances (16,311 reference notes), the first
-neural preview matched 13,322 exact positions and the current one matched
-13,523. Extra notes fell from 1,270 to 1,150 and missed notes from 2,000
-to 1,919. Exact tab F1 rose from 83.54% to 84.91%. On the development
-subset with simulated microphone EQ, noise and reflections, exact tab F1
-rose from 73.26% to 75.98%. See the [stress procedure](../tests/bench/README.md#microphone-stress-tests).
+Across 104 performances (16,311 reference notes per input), changing how the
+solver treats uncalibrated profiles raised microphone exact tab F1 from 84.91%
+to 86.11% and pickup F1 from 85.86% to 87.47%. The weights stayed fixed.
+The microphone runs placed 13,715 notes correctly, up from 13,523. Exact
+matches increased on 58 takes, held on 30 and fell on 16. The pickup runs
+placed 14,000 correctly, up from 13,743. Exact matches increased on 65
+takes, held on 30 and fell on 9.
+
+The change left detection unchanged. On microphone recordings there were
+1,150 extra notes and 1,919 missed notes. On the development subset with
+simulated EQ, noise and reflections, exact tab F1 rose from 75.98% to 79.55%.
+See the [stress procedure](../tests/bench/README.md#microphone-stress-tests).
 
 The first set includes development examples used to choose the checkpoints and
 onset threshold. The second contains the remaining 24 pieces from player 05,
@@ -51,6 +64,27 @@ weight training. The six previously reserved pieces from this player remain in
 the first set. Recordings share a dataset, recording setup and repertoire.
 These results do not establish accuracy on other instruments, rooms or techniques.
 The project's full release thresholds have not been met.
+
+### Note length and string choice
+
+The decoder now weights up to 192 ms of string evidence by sustain strength.
+It uses a two-frame minimum for notes and compensates for half the sustain
+class bias used in training. This keeps the same ONNX weights and pass count.
+
+These comparisons use the **same 12 development performances** in three
+conditions, with 1,495 reference notes per condition and Windows DirectML.
+The final pair of columns also requires the release to fall within 50 ms or
+20% of the reference duration, whichever is larger.
+
+| Input | Exact tab before | Exact tab after | With release before | With release after |
+| --- | ---: | ---: | ---: | ---: |
+| Microphone | 86.13% | 85.99% | 73.97% | 74.59% |
+| Pickup mix | 87.48% | 87.82% | 76.61% | 77.36% |
+| Microphone with simulated room, EQ and noise | 79.55% | 80.06% | 64.45% | 65.18% |
+
+Onset and pitch F1 were unchanged. Clean microphone takes lost two correct
+fingerings. Release timing improved across the three conditions. These
+development scores exclude technique recognition and print quantization.
 
 ## Reproduction
 
@@ -98,3 +132,25 @@ python tests/bench/eval_golden_wav.py --cli build/studio-ml/choralim-cli.exe --s
 Use the same import command with --split unseen and a fresh output directory for the 48 additional performances.
 The evaluator returns exit code 1 when an absolute accuracy gate fails. Keep the
 JSON results for comparisons. Evaluation does not require a GPU.
+
+## Experimental microphone training
+
+The following experiment uses the original training microphones and their
+existing labels. It makes a second recording of each example in a simulated
+room with a randomized low cut, early reflections, diffuse tail, colored noise
+and mains hum. The direct sound stays at sample zero. The extractor uses the
+same VQT as the desktop app. Keep this cache separate from the original.
+
+```powershell
+python tools/ml/rooms.py build/guitarset/audio_mono-mic.zip build/features build/features.exe build/rooms
+python tools/ml/train.py build/features build/room-local --rooms build/rooms --resume build/local/notes-5000.pt
+python tools/ml/train.py build/features build/room-wide --rooms build/rooms --wide --resume build/wide/notes-8500.pt
+python tools/ml/train.py build/features build/room-robust --rooms build/rooms --robust --resume build/robust/notes-14000.pt
+python tools/ml/export.py build/room-local/notes-4000.pt build/room-wide/notes-4000.pt build/candidate.onnx build/room-robust/notes-4000.pt
+```
+
+Each network trains for 4,000 more steps using 512 original recordings and
+256 simulated rooms. On the combined room stress test with the revised solver,
+the candidate reduced missed notes from 340 to 280 but raised extra notes from
+93 to 137. Exact tab F1 fell from 79.55% to 76.92%. The desktop preview keeps
+the original weights.

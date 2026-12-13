@@ -46,8 +46,14 @@ juce_add_gui_app(Choralim
 target_sources(Choralim
     PRIVATE
         src/Main.cpp
+        src/AsyncAudioBridge.h
         src/AudioEngine.h
         src/AudioEngine.cpp
+        src/AudioRoutingPolicy.h
+        src/CoreAudioRouting.h
+        src/CoreAudioRouting.cpp
+        src/SplitAudioIODevice.h
+        src/SplitAudioIODevice.cpp
         src/PluginPicker.h
         src/TakeTransport.h
         src/TakeProject.cpp

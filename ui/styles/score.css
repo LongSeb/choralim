@@ -126,6 +126,11 @@
   background: var(--accent-primary-wash);
   box-shadow: inset 0 2px var(--accent-primary);
 }
+#workspace-tablature #scoreTrack::before {
+  /* Keep the active bar on the ruler. The staff needs an even paper tone
+     behind numerals and slurs as the playhead crosses a bar line. */
+  height: var(--ruler);
+}
 #workspace-tablature [data-phase="ready"] #scoreTrack.compressed {
   background-size: var(--bar-interval) 100%;
 }
@@ -172,17 +177,124 @@
   background: var(--accent-primary-wash);
   border: 1px dashed var(--accent-primary);
 }
-#scoreNotes button[data-technique]::before {
+#scoreNotes button[data-technique]:not([data-technique="x"], .dense, .linked, .pm-continued)::before {
   content: attr(data-technique);
   position: absolute;
-  top: -5px;
-  left: 100%;
+  top: 0;
+  left: calc(100% - 2px);
   font-size: .85em;
   line-height: 1;
   letter-spacing: 0;
   color: var(--accent-primary-soft);
   pointer-events: none;
   background: var(--surface-recessed);
+}
+#scoreNotes button[data-technique].compact-mark:not(.dense, .linked, .pm-continued)::before {
+  left: 79%;
+  top: 0;
+  font-size: 10px;
+}
+#scoreNotes button.compact-mark:not(.dense, [aria-pressed="true"]) {
+  padding-inline: 5px;
+}
+#scoreNotes button[data-technique="x"] { font-weight: 500; }
+.note-link, .note-span {
+  position: absolute;
+  pointer-events: none;
+  color: var(--accent-primary-soft);
+}
+/* Length lives just below the selected string, beside the onset, so a
+   player can see where a held note releases relative to the beat. */
+.note-span {
+  height: 5px;
+  margin-top: 4px;
+  border-right: 1px solid var(--accent-primary);
+  border-bottom: 1px solid var(--accent-primary);
+}
+.note-link { height: 18px; transform: translateY(-50%); }
+.note-link svg {
+  position: absolute;
+  top: 3px;
+  left: 14px;
+  width: calc(100% - 28px);
+  height: 12px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.note-link:is([data-kind="h"], [data-kind="p"])::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto;
+  height: 9px;
+  border-top: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.note-link:is([data-kind="h"], [data-kind="p"])::after {
+  content: attr(data-kind);
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface-recessed);
+  padding-inline: 2px;
+  font: 600 11px/1 var(--font-mono);
+}
+.note-link[data-kind="PM"]::before {
+  content: "";
+  position: absolute;
+  inset: 3px 13px auto 14px;
+  border-top: 1px dashed currentColor;
+}
+.note-link[data-kind="PM"]::after {
+  content: "PM";
+  position: absolute;
+  left: 14px;
+  top: 0;
+  padding-right: 2px;
+  background: var(--surface-recessed);
+  font: 600 10px/1 var(--font-mono);
+}
+.pm-continued + .note-link[data-kind="PM"]::after { display: none; }
+.note-length {
+  position: relative;
+  display: inline-flex;
+  color: var(--ink-secondary);
+}
+.note-length svg { pointer-events: none; position: absolute; top: 6px; left: 7px; }
+.note-length:not([data-length=""]) .length-free,
+.note-length[data-length=""] .length-glyph,
+.note-length[data-length="1"] .length-stem,
+.note-length:not([data-length="8"], [data-length="16"]) .length-flag,
+.note-length:not([data-length="16"]) .length-flag-second,
+.note-length:not(.dotted) .length-dot { display: none; }
+.note-length:is([data-length="1"], [data-length="2"]) ellipse { fill: none; }
+.note-length[data-length="1"] .length-glyph { transform: translate(3px, -4px); }
+#tabDuration {
+  height: 30px;
+  padding-inline: 27px 2px;
+  color: var(--ink-primary);
+  color-scheme: dark;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius-sm);
+  font: 500 12px var(--font-sans);
+  cursor: pointer;
+}
+#tabDuration:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+#tabPitch { min-width: 4ch; }
+#tabFretboard[inert] .neck-cell[aria-selected]::after { display: none; }
+#tabFretboard[inert] .neck-number.is-current { color: var(--ink-secondary); font-weight: 500; }
+#tabFretboard[inert] .neck-row:not(.is-current) { opacity: .48; }
+#tabInspector .tab-selection { flex-wrap: nowrap; white-space: nowrap; }
+@media (max-width: 1220px) {
+  #tabTime { display: none; }
+  #tabInspector .tab-selection { gap: 8px; }
+}
+@media (max-width: 885px) {
+  #noteIndex { min-width: 6ch; }
+  #tabInspector .note-nav button { min-width: 22px; width: 22px; }
+  #tabInspector #tabFret { width: 32px; }
+  #tabInspector #tabDelete { font-size: 12px; }
 }
 #takeTransport .take-controls { min-height: 44px; padding-block: 6px; }
 #workspace-tablature #takePhase { display: none; }
@@ -247,11 +359,12 @@
 #tabTools { display: flex; align-items: center; gap: var(--space-2); }
 #tabFileTools, #workspace-record .subbar-right { gap: var(--space-2); }
 #recordProject, #tabProject { font-size: 12px; min-width: 99px; }
-.workspace-subbar .project-open, .workspace-subbar .project-close {
+.workspace-subbar .project-open, .workspace-subbar .project-close, .workspace-subbar .project-save-all {
   font-size: 12px;
   padding-inline: 10px;
   white-space: nowrap;
 }
+.workspace-subbar .project-save-all { flex: none; min-width: 100px; }
 #takeConfirm { width: min(90vw, 460px); }
 #takeConfirm #discardText { overflow-wrap: anywhere; }
 #takeConfirm > div { flex-wrap: wrap; }
@@ -287,7 +400,12 @@
   #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) { gap: 8px; }
 }
 @media (max-width: 910px) {
-  #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) #tabTitle { display: none; }
+  #workspace-tablature .workspace-subbar:has(#tabSaveAll:not([hidden])) {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+  #workspace-tablature .workspace-subbar:has(#tabSaveAll:not([hidden])) .export-verb { display: none; }
+  #tabSaveAll { min-width: 91px; padding-inline: 6px; }
 }
 .project-name {
   min-width: 0;

@@ -40,6 +40,34 @@ juce::var finishAnalysis(ca::TakeSession& session)
 }
 }
 
+TEST_CASE("Live recording shows completed dry peak bins without reading a partial block", "[capture]")
+{
+    ca::TakeTransport transport(1.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    constexpr int rate = 44100;
+    const auto started = session.command(request("record"), snapshot, rate, true);
+    REQUIRE(started["livePeaks"].isArray());
+    CHECK(started["livePeaks"].size() == 0);
+    std::vector<float> samples(rate / 10);
+    samples[rate / 20 - 1] = -0.375f;
+    samples.back() = 1.25f;
+    transport.processCapture(samples.data(), samples.size() - 1, rate);
+    const auto first = session.state(false);
+    REQUIRE(first["livePeaks"].size() == 1);
+    CHECK(static_cast<double>(first["livePeaks"][0]) == 0.375);
+    CHECK(!session.state(false).hasProperty("livePeaks"));
+    transport.processCapture(&samples.back(), 1, rate);
+    const auto second = session.state(false);
+    REQUIRE(second["livePeaks"].size() == 2);
+    CHECK(static_cast<double>(second["livePeaks"][1]) == 1.0);
+    CHECK(session.state()["livePeaks"].size() == 2);
+    CHECK(transport.copySamples().empty());
+    transport.stopRecording();
+    CHECK(transport.copySamples() == samples);
+}
+
 TEST_CASE("Standalone capture transcribes with frozen tuning and exports audio separately from edits")
 {
     constexpr int rate = 44100;
@@ -693,6 +721,126 @@ TEST_CASE("Alternate takes keep audio, positions, tuning, tempo and edit history
     CHECK(session.hasUnsavedTakes());
 }
 
+TEST_CASE("Save all reopens edited takes in picker order at their own playheads", "[take][session]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    auto send = [&](const char* json) {
+        auto response = session.command(juce::JSON::parse(juce::String(json)), calibration, 48000, true);
+        REQUIRE(response["error"].toString().isEmpty());
+        return response;
+    };
+    ca::TakeProject take;
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("drop-a-7"));
+    take.sampleRate = 48000;
+    take.samples.assign(96000, 0.125f);
+    session.openProject(take, "First.choralim");
+    REQUIRE_FALSE(session.canSaveAll());
+    REQUIRE_THROWS(session.snapshotForSet());
+    send(R"({"action":"insert","onsetSec":0.4,"offsetSec":0.5,"stringNumber":7,"fret":2})");
+    send(R"({"action":"trim","startSec":0.2,"endSec":1.5})");
+    send(R"({"action":"section","bar":1,"name":"Intro"})");
+    send(R"({"action":"rhythm","beatsPerBar":3,"bpm":105,"enabled":false})");
+    send(R"({"action":"seek","seconds":0.6})");
+    const auto rendered = transport.copySamples();
+    REQUIRE(rendered.size() == 62400);
+
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    take.sampleRate = 44100;
+    take.samples.assign(44100, -0.25f);
+    session.openProject(take, "Middle.choralim");
+    send(R"({"action":"insert","onsetSec":0.2,"offsetSec":0.4,"stringNumber":2,"fret":8})");
+    send(R"({"action":"seek","seconds":0.75})");
+    send(R"({"action":"section","bar":1,"name":"Chorus"})");
+    session.openProject(take, {});
+    REQUIRE(session.snapshotForSet().activeIndex == 2);
+    send(R"({"action":"selectTake","takeId":2})");
+    REQUIRE(static_cast<bool>(session.state()["canSaveAll"]));
+    auto set = session.snapshotForSet();
+    REQUIRE(set.takes.size() == 3);
+    REQUIRE(set.activeIndex == 1);
+    REQUIRE(set.takes[0].project.samples == rendered);
+    CHECK(set.takes[2].name.isEmpty());
+    CHECK(session.hasUnsavedTakes());
+    CHECK(transport.positionSample() == 33075);
+    juce::TemporaryFile file(".choralimset");
+    auto saved = set.write(file.getFile());
+    INFO(saved.getErrorMessage().toStdString());
+    REQUIRE(saved.wasOk());
+    session.markSetSaved();
+    CHECK_FALSE(session.hasUnsavedTakes());
+    CHECK(static_cast<bool>(session.state()["canUndo"]));
+    CHECK(send(R"({"action":"undo"})")["notes"].size() == 0);
+    CHECK(session.hasUnsavedTakes());
+
+    ca::TakeTransport offline;
+    ca::TakeSession reopened(offline);
+    reopened.openSet(ca::TakeSet::read(file.getFile()));
+    const auto state = reopened.state();
+    REQUIRE(state["takes"].size() == 3);
+    CHECK(state["projectName"].toString() == "Middle.choralim");
+    REQUIRE(state["notes"].size() == 1);
+    CHECK(static_cast<int>(state["notes"][0]["fret"]) == 8);
+    CHECK(state["sections"][0]["name"].toString() == "Chorus");
+    CHECK_FALSE(static_cast<bool>(state["canUndo"]));
+    CHECK_FALSE(reopened.hasUnsavedTakes());
+    CHECK(offline.copySamples() == take.samples);
+    CHECK(offline.positionSample() == 33075);
+    CHECK_FALSE(offline.isPlaying());
+    auto select = request("selectTake");
+    select.getDynamicObject()->setProperty("takeId", 1);
+    auto first = reopened.command(select, calibration, 0, false);
+    CHECK(first["projectName"].toString() == "First.choralim");
+    REQUIRE(first["notes"].size() == 1);
+    CHECK(static_cast<int>(first["notes"][0]["stringNumber"]) == 7);
+    CHECK(first["sections"][0]["name"].toString() == "Intro");
+    CHECK(offline.bpm() == 105);
+    CHECK(offline.beatsPerBar() == 3);
+    CHECK(offline.positionSample() == 28800);
+    CHECK(offline.copySamples() == rendered);
+    CHECK(reopened.snapshotForSet().activeIndex == 0);
+}
+
+TEST_CASE("Opening a set is atomic even when its final take fails to load", "[take][session]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    ca::TakeProject take;
+    take.sampleRate = 48000;
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    take.samples.assign(48000, 0.1f);
+    session.openProject(take, "Original.choralim");
+    cc::CalibrationSnapshot calibration;
+    session.command(juce::JSON::parse(R"({"action":"section","bar":1,"name":"Keep me"})"), calibration, 48000, true);
+    REQUIRE(session.projectDirty());
+    REQUIRE(transport.play(0.25));
+    ca::TakeSet set;
+    set.takes.push_back({take, "New", 0.125});
+    set.takes.push_back({take, "Last", 0.5});
+    set.activeIndex = 2;
+    REQUIRE_THROWS(session.openSet(set));
+    set.activeIndex = 1;
+    set.takes.back().project.samples.back() = std::numeric_limits<float>::quiet_NaN();
+    REQUIRE_THROWS(session.openSet(set));
+    CHECK(transport.isPlaying());
+    CHECK(session.state()["takes"].size() == 1);
+    CHECK(session.projectDirty());
+    CHECK(transport.positionSample() == 12000);
+    set.takes.back().project = take;
+    session.openSet(set);
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(session.state()["takes"].size() == 3);
+    CHECK(static_cast<int>(session.state()["takeId"]) == 3);
+    CHECK(session.hasUnsavedTakes());
+    CHECK_FALSE(session.projectDirty());
+    CHECK(session.snapshotForSet().takes.front().project.sections.at(1) == "Keep me");
+    session.openSet(set);
+    REQUIRE_THROWS(session.openSet(set));
+    CHECK(session.state()["takes"].size() == 5);
+    CHECK(session.hasUnsavedTakes());
+}
+
 TEST_CASE("Three-minute scores retain the last bar and enforce the session take limit", "[take][session]")
 {
     ca::TakeTransport transport;
@@ -734,4 +882,291 @@ TEST_CASE("Three-minute scores retain the last bar and enforce the session take 
     CHECK(session.state()["notes"].size() == 1);
     CHECK(session.snapshotForProject().sections.at(90) == "End");
     CHECK(send(R"({"action":"section","bar":90,"name":""})")["sections"].size() == 0);
+}
+
+TEST_CASE("Duration commands update note length, dirty state, undo/redo and survive save and restore", "[take][session]")
+{
+    ca::TakeTransport transport(4.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(juce::String(json)), calibration, 48000, true);
+    };
+
+    ca::TakeProject take;
+    take.sampleRate = 48000.0;
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    take.samples.assign(96000u, 0.1f); // 2.0 s
+    cc::TabNote n1;
+    n1.id = 1;
+    n1.chord = 1;
+    n1.onsetSec = 0.2;
+    n1.offsetSec = 0.4;
+    n1.velocity = 0.8;
+    n1.original = {2, 5, 0.92};
+    n1.position = cc::TabPosition{2, 5};
+    cc::TabNote n2;
+    n2.id = 2;
+    n2.chord = 2;
+    n2.onsetSec = 1.0;
+    n2.offsetSec = 1.2;
+    n2.velocity = 0.75;
+    n2.original = {3, 7, 0.9};
+    n2.position = cc::TabPosition{3, 7};
+    take.notes = {n1, n2};
+
+    session.openProject(take, "Riff.choralim");
+    REQUIRE_FALSE(session.projectDirty());
+    REQUIRE_FALSE(static_cast<bool>(session.state()["canUndo"]));
+
+    // Invalid duration commands and empty undo/redo leave a clean project clean.
+    for (const char* bad : {
+             R"({"action":"duration","id":1})",
+             R"({"action":"duration","id":1,"durationSec":"quarter"})",
+             R"({"action":"duration","id":1,"durationSec":0})",
+             R"({"action":"duration","id":1,"durationSec":-0.25})",
+             R"({"action":"duration","id":99,"durationSec":0.5})",
+             R"({"action":"duration","id":-1,"durationSec":0.5})",
+         }) {
+        const auto rejected = send(bad);
+        CHECK(rejected["error"].toString().isNotEmpty());
+        CHECK_FALSE(session.projectDirty());
+        CHECK(std::abs(static_cast<double>(rejected["notes"][0]["offsetSec"]) - 0.4) < 1e-9);
+    }
+    CHECK(send(R"({"action":"undo"})")["error"].toString().isEmpty());
+    CHECK_FALSE(session.projectDirty());
+    CHECK(send(R"({"action":"redo"})")["error"].toString().isEmpty());
+    CHECK_FALSE(session.projectDirty());
+
+    const int revBefore = static_cast<int>(session.state()["revision"]);
+    const auto stretched = send(R"({"action":"duration","id":1,"durationSec":0.75})");
+    INFO(stretched["error"].toString().toStdString());
+    REQUIRE(stretched["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(stretched["notes"][0]["offsetSec"]) - 0.95) < 1e-9);
+    CHECK(session.projectDirty());
+    CHECK(static_cast<bool>(stretched["projectDirty"]));
+    CHECK(static_cast<bool>(stretched["canUndo"]));
+    CHECK(static_cast<int>(stretched["revision"]) > revBefore);
+
+    session.markProjectSaved("Riff.choralim");
+    CHECK_FALSE(session.projectDirty());
+
+    // Setting the same duration again is a no-op and keeps the saved take clean.
+    const auto unchanged = send(R"({"action":"duration","id":1,"durationSec":0.75})");
+    CHECK(unchanged["error"].toString().isEmpty());
+    CHECK_FALSE(session.projectDirty());
+
+    // Undo and redo step through duration edits and mark the session dirty again.
+    const auto undone = send(R"({"action":"undo"})");
+    CHECK(undone["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(undone["notes"][0]["offsetSec"]) - 0.4) < 1e-9);
+    CHECK(session.projectDirty());
+    CHECK(static_cast<bool>(undone["canRedo"]));
+
+    const auto redone = send(R"({"action":"redo"})");
+    CHECK(redone["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(redone["notes"][0]["offsetSec"]) - 0.95) < 1e-9);
+    CHECK(session.projectDirty());
+
+    // Single-project save and restore preserves the edited duration cleanly.
+    juce::TemporaryFile projectFile(".choralim");
+    REQUIRE(session.snapshotForProject().write(projectFile.getFile()).wasOk());
+    ca::TakeTransport reopenedTransport(4.0);
+    ca::TakeSession reopened(reopenedTransport);
+    reopened.openProject(ca::TakeProject::read(projectFile.getFile()), "Riff.choralim");
+    const auto restoredState = reopened.state();
+    REQUIRE(restoredState["notes"].size() == 2);
+    CHECK(std::abs(static_cast<double>(restoredState["notes"][0]["offsetSec"]) - 0.95) < 1e-9);
+    CHECK_FALSE(reopened.projectDirty());
+    CHECK_FALSE(static_cast<bool>(restoredState["canUndo"]));
+
+    // Multi-take set save and restore preserves duration and technique edits per take.
+    session.openProject(take, "Alt.choralim");
+    REQUIRE(send(R"({"action":"duration","id":2,"durationSec":0.125})")["error"].toString().isEmpty());
+    REQUIRE(send(R"({"action":"technique","id":2,"technique":"h"})")["error"].toString().isEmpty());
+    juce::TemporaryFile setFile(".choralimset");
+    REQUIRE(session.snapshotForSet().write(setFile.getFile()).wasOk());
+    session.markSetSaved();
+    CHECK_FALSE(session.hasUnsavedTakes());
+
+    ca::TakeTransport setTransport(4.0);
+    ca::TakeSession reopenedSet(setTransport);
+    reopenedSet.openSet(ca::TakeSet::read(setFile.getFile()));
+    const auto activeSetState = reopenedSet.state();
+    REQUIRE(activeSetState["notes"].size() == 2);
+    CHECK(std::abs(static_cast<double>(activeSetState["notes"][1]["offsetSec"]) - 1.125) < 1e-9);
+    CHECK(activeSetState["notes"][1]["technique"].toString() == "h");
+    auto pickFirst = request("selectTake");
+    pickFirst.getDynamicObject()->setProperty("takeId", 1);
+    const auto firstTakeState = reopenedSet.command(pickFirst, calibration, 0, false);
+    REQUIRE(firstTakeState["notes"].size() == 2);
+    CHECK(std::abs(static_cast<double>(firstTakeState["notes"][0]["offsetSec"]) - 0.95) < 1e-9);
+}
+
+TEST_CASE("Dead notes ('x') suppress pitched alternatives and low-confidence warnings while retaining underlying fret", "[take][session]")
+{
+    ca::TakeTransport transport(4.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(juce::String(json)), calibration, 48000, true);
+    };
+
+    ca::TakeProject take;
+    take.sampleRate = 48000.0;
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    take.samples.assign(96000u, 0.1f); // 2.0 s
+
+    // Low-confidence transcribed note on string 2 fret 5 (E4), sharing a chord with string 1 fret 5 (A4).
+    cc::TabNote mutedCandidate;
+    mutedCandidate.id = 1;
+    mutedCandidate.chord = 1;
+    mutedCandidate.onsetSec = 0.25;
+    mutedCandidate.offsetSec = 0.50;
+    mutedCandidate.velocity = 0.7;
+    mutedCandidate.original = {2, 5, 0.42};
+    mutedCandidate.alternatives = {{3, 9, 0.35}, {4, 14, 0.23}};
+    mutedCandidate.position = cc::TabPosition{2, 5};
+
+    cc::TabNote chordPartner;
+    chordPartner.id = 2;
+    chordPartner.chord = 1;
+    chordPartner.onsetSec = 0.25;
+    chordPartner.offsetSec = 0.50;
+    chordPartner.velocity = 0.85;
+    chordPartner.original = {1, 5, 0.95};
+    chordPartner.position = cc::TabPosition{1, 5};
+
+    take.notes = {mutedCandidate, chordPartner};
+    session.openProject(take, "Mute.choralim");
+
+    const auto initial = session.state();
+    REQUIRE(initial["notes"].size() == 2);
+    const auto initialNote = initial["notes"][0];
+    CHECK(static_cast<int>(initialNote["fret"]) == 5);
+    CHECK(initialNote["technique"].toString().isEmpty());
+    CHECK_FALSE(static_cast<bool>(initialNote["edited"]));
+    CHECK(static_cast<double>(initialNote["confidence"]) == 0.42);
+    const int initialAltCount = initialNote["alternatives"].size();
+    REQUIRE(initialAltCount > 0);
+
+    // Mark as dead note ('x'): retain fret 5, drop pitched alternatives, suppress low-confidence warning.
+    const auto dead = send(R"({"action":"technique","id":1,"technique":"x"})");
+    INFO(dead["error"].toString().toStdString());
+    REQUIRE(dead["error"].toString().isEmpty());
+    CHECK(session.projectDirty());
+    CHECK(static_cast<bool>(dead["canUndo"]));
+    const auto deadNote = dead["notes"][0];
+    CHECK(deadNote["technique"].toString() == "x");
+    CHECK(static_cast<int>(deadNote["fret"]) == 5);
+    CHECK(static_cast<bool>(deadNote["edited"]));
+    CHECK(static_cast<double>(deadNote["confidence"]) >= 0.85);
+    CHECK(deadNote["alternatives"].size() == 0);
+
+    // Chord partner still treats string 2 as occupied by the dead note.
+    const auto partnerAlts = dead["notes"][1]["alternatives"];
+    for (int i = 0; i < partnerAlts.size(); ++i)
+        CHECK(static_cast<int>(partnerAlts[i]["stringNumber"]) != 2);
+
+    // Undo restores the pitched note, original confidence, and ranked alternatives.
+    const auto undone = send(R"({"action":"undo"})");
+    REQUIRE(undone["error"].toString().isEmpty());
+    CHECK(undone["notes"][0]["technique"].toString().isEmpty());
+    CHECK(static_cast<int>(undone["notes"][0]["fret"]) == 5);
+    CHECK_FALSE(static_cast<bool>(undone["notes"][0]["edited"]));
+    CHECK(static_cast<double>(undone["notes"][0]["confidence"]) == 0.42);
+    CHECK(undone["notes"][0]["alternatives"].size() == initialAltCount);
+
+    // Redo reapplies dead note state, then adjust its duration too.
+    const auto redone = send(R"({"action":"redo"})");
+    REQUIRE(redone["error"].toString().isEmpty());
+    CHECK(redone["notes"][0]["technique"].toString() == "x");
+    CHECK(redone["notes"][0]["alternatives"].size() == 0);
+    CHECK(static_cast<double>(redone["notes"][0]["confidence"]) >= 0.85);
+
+    const auto timed = send(R"({"action":"duration","id":1,"durationSec":0.35})");
+    REQUIRE(timed["error"].toString().isEmpty());
+    CHECK(std::abs(static_cast<double>(timed["notes"][0]["offsetSec"]) - 0.60) < 1e-9);
+    CHECK(timed["notes"][0]["technique"].toString() == "x");
+    CHECK(static_cast<int>(timed["notes"][0]["fret"]) == 5);
+    CHECK(timed["notes"][0]["alternatives"].size() == 0);
+
+    // Inserted note marked 'x' also suppresses alternatives and low-confidence warnings and reverts cleanly.
+    const auto inserted = send(R"({"action":"insert","onsetSec":1.0,"offsetSec":1.2,"stringNumber":3,"fret":9})");
+    REQUIRE(inserted["error"].toString().isEmpty());
+    const int insertedId = static_cast<int>(inserted["insertedId"]);
+    auto markInserted = request("technique");
+    markInserted.getDynamicObject()->setProperty("id", insertedId);
+    markInserted.getDynamicObject()->setProperty("technique", "x");
+    const auto insertedDead = session.command(markInserted, calibration, 48000, true);
+    REQUIRE(insertedDead["error"].toString().isEmpty());
+    const auto insRow = insertedDead["notes"][2];
+    CHECK(insRow["technique"].toString() == "x");
+    CHECK(static_cast<int>(insRow["fret"]) == 9);
+    CHECK(insRow["alternatives"].size() == 0);
+    CHECK(static_cast<double>(insRow["confidence"]) >= 0.85);
+
+    // Save and restore through both .choralim and .choralimset, then revert 'x' back to pitched.
+    juce::TemporaryFile projectFile(".choralim");
+    REQUIRE(session.snapshotForProject().write(projectFile.getFile()).wasOk());
+    session.markProjectSaved("Mute.choralim");
+    CHECK_FALSE(session.projectDirty());
+
+    // No-op re-setting 'x' keeps the saved project clean.
+    CHECK(send(R"({"action":"technique","id":1,"technique":"x"})")["error"].toString().isEmpty());
+    CHECK_FALSE(session.projectDirty());
+
+    // Save a take set containing this dead-note take and a second take.
+    session.openProject(take, "Clean.choralim");
+    juce::TemporaryFile setFile(".choralimset");
+    REQUIRE(session.snapshotForSet().write(setFile.getFile()).wasOk());
+
+    auto verifyReopenedAndRevert = [&](ca::TakeSession& reopened) {
+        const auto after = reopened.state();
+        REQUIRE(after["notes"].size() == 3);
+        const auto restoredDead = after["notes"][0];
+        CHECK(restoredDead["technique"].toString() == "x");
+        CHECK(static_cast<int>(restoredDead["fret"]) == 5);
+        CHECK(std::abs(static_cast<double>(restoredDead["offsetSec"]) - 0.60) < 1e-9);
+        CHECK(restoredDead["alternatives"].size() == 0);
+        CHECK(static_cast<double>(restoredDead["confidence"]) >= 0.85);
+        CHECK(static_cast<bool>(restoredDead["edited"]));
+        CHECK_FALSE(reopened.projectDirty());
+
+        // Reverting 'x' -> '' after restore recovers original fret, confidence, and pitched alternatives.
+        const auto reverted = reopened.command(
+            juce::JSON::parse(R"({"action":"technique","id":1,"technique":""})"), calibration, 0, false);
+        REQUIRE(reverted["error"].toString().isEmpty());
+        CHECK(reopened.projectDirty());
+        CHECK(static_cast<bool>(reverted["canUndo"]));
+        const auto pitched = reverted["notes"][0];
+        CHECK(pitched["technique"].toString().isEmpty());
+        CHECK(static_cast<int>(pitched["fret"]) == 5);
+        CHECK(std::abs(static_cast<double>(pitched["offsetSec"]) - 0.60) < 1e-9);
+        CHECK(static_cast<double>(pitched["confidence"]) == 0.42);
+        CHECK(pitched["alternatives"].size() == initialAltCount);
+
+        // Undoing the revert restores dead-note suppression again.
+        const auto backToDead = reopened.command(request("undo"), calibration, 0, false);
+        CHECK(backToDead["notes"][0]["technique"].toString() == "x");
+        CHECK(static_cast<int>(backToDead["notes"][0]["fret"]) == 5);
+        CHECK(backToDead["notes"][0]["alternatives"].size() == 0);
+        CHECK(static_cast<double>(backToDead["notes"][0]["confidence"]) >= 0.85);
+    };
+
+    {
+        ca::TakeTransport offline(4.0);
+        ca::TakeSession reopened(offline);
+        reopened.openProject(ca::TakeProject::read(projectFile.getFile()), "Mute.choralim");
+        verifyReopenedAndRevert(reopened);
+    }
+    {
+        ca::TakeTransport offline(4.0);
+        ca::TakeSession reopened(offline);
+        reopened.openSet(ca::TakeSet::read(setFile.getFile()));
+        auto pick = request("selectTake");
+        pick.getDynamicObject()->setProperty("takeId", 1);
+        REQUIRE(reopened.command(pick, calibration, 0, false)["error"].toString().isEmpty());
+        verifyReopenedAndRevert(reopened);
+    }
 }

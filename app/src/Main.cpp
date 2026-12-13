@@ -88,7 +88,7 @@ public:
         juce::NativeMessageBox::showAsync(juce::MessageBoxOptions()
             .withAssociatedComponent(mainWindow_.get())
             .withTitle("Discard unsaved takes?")
-            .withMessage("Each take is saved separately. Choose Keep working to save any unsaved recordings and tab edits before quitting.")
+            .withMessage("Choose Keep working to save your recordings and tab edits before quitting.")
             .withButton("Keep working")
             .withButton("Discard and quit"), [this](int button) {
                 confirmingQuit_ = false;

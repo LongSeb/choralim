@@ -40,9 +40,22 @@ void initialiseMacApplication();
 #  include <algorithm>
 #  include <array>
 #  include <atomic>
+#  include <chrono>
 #  include <cmath>
 #  include <memory>
+#  include <thread>
 #  include <vector>
+#  if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#    include <immintrin.h>
+#  elif defined(_MSC_VER) && defined(_M_ARM64)
+#    include <intrin.h>
+#  endif
+#  if defined(__APPLE__)
+#    include <mach/mach_time.h>
+#    include <mach/thread_act.h>
+#    include <mach/thread_policy.h>
+#    include <pthread.h>
+#  endif
 #  define CHORALIM_WORKER_HOSTS_PLUGINS 1
 #else
 #  define CHORALIM_WORKER_HOSTS_PLUGINS 0
@@ -100,6 +113,65 @@ using namespace choralim::host;
 constexpr int kCommandPollMs = 5;
 constexpr std::uint64_t kHostCheckIntervalMs = 500;
 
+inline void cpuPause() noexcept
+{
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+    _mm_pause();
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    __yield();
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    asm volatile("yield" ::: "memory");
+#else
+    std::this_thread::yield();
+#endif
+}
+
+#if defined(__APPLE__)
+struct MacRealtimeClock {
+    double nsToTicks = 1.0;
+
+    MacRealtimeClock() noexcept
+    {
+        mach_timebase_info_data_t info {};
+        if (::mach_timebase_info(&info) == KERN_SUCCESS && info.numer != 0u)
+            nsToTicks = static_cast<double>(info.denom) / static_cast<double>(info.numer);
+    }
+
+    void applyPolicy(double sampleRate, int blockSize) const noexcept
+    {
+        if (!(sampleRate > 0.0) || blockSize <= 0)
+            return;
+        // Clamp to XNU's real-time time-constraint bounds (200 us .. 40 ms).
+        const double periodNs = std::clamp((static_cast<double>(blockSize) / sampleRate) * 1.0e9,
+                                           200'000.0,
+                                           40'000'000.0);
+        const double constraintNs = periodNs;
+        const double computationNs = std::clamp(periodNs * 0.85, 50'000.0, constraintNs);
+
+        thread_time_constraint_policy_data_t policy {};
+        policy.period = static_cast<std::uint32_t>(periodNs * nsToTicks);
+        policy.computation = static_cast<std::uint32_t>(computationNs * nsToTicks);
+        policy.constraint = static_cast<std::uint32_t>(constraintNs * nsToTicks);
+        policy.preemptible = 1;
+        (void) ::thread_policy_set(::pthread_mach_thread_np(::pthread_self()),
+                                   THREAD_TIME_CONSTRAINT_POLICY,
+                                   reinterpret_cast<thread_policy_t>(&policy),
+                                   THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    }
+
+    void sleepNs(std::int64_t ns) const noexcept
+    {
+        if (ns <= 0)
+            return;
+        const auto ticks = static_cast<std::uint64_t>(static_cast<double>(ns) * nsToTicks);
+        if (ticks > 0u)
+            (void) ::mach_wait_until(::mach_absolute_time() + ticks);
+    }
+};
+#endif
+
 //==============================================================================================
 // Plugin editor window. Closing it only hides the editor; the plugin keeps processing.
 class EditorWindow final : public juce::DocumentWindow {
@@ -136,8 +208,13 @@ public:
         lastCommandSeq_ = 0;
         publish(MonitorStatusCode::Empty);
         audioThread_ = std::make_unique<AudioThread>(*this);
-        audioThread_->startRealtimeThread(juce::Thread::RealtimeOptions {}
-                                              .withApproximateAudioProcessingTime(256, 48000.0));
+        constexpr double kInitialPeriodMs = 1000.0 * 64.0 / 48000.0;
+        const auto rtOptions = juce::Thread::RealtimeOptions {}
+                                   .withPeriodMs(kInitialPeriodMs)
+                                   .withProcessingTimeMs(kInitialPeriodMs * 0.85)
+                                   .withMaximumProcessingTimeMs(kInitialPeriodMs);
+        if (!audioThread_->startRealtimeThread(rtOptions))
+            audioThread_->startThread(juce::Thread::Priority::highest);
         startTimer(kCommandPollMs);
     }
 
@@ -190,53 +267,236 @@ private:
     {
 #if defined(_WIN32)
         const ScopedWorkerAudioPriority priority; // MMCSS "Pro Audio"
-#endif
-        const juce::ScopedNoDenormals noDenormals;
-        // Only the isolated helper sleeps. No calls into the OS from the device callback.
-#if defined(_WIN32)
         constexpr DWORD highResolution = 0x2;
         const auto timer = ::CreateWaitableTimerExW(nullptr, nullptr, highResolution, TIMER_ALL_ACCESS);
+#elif defined(__APPLE__)
+        const MacRealtimeClock macClock;
 #endif
+        const juce::ScopedNoDenormals noDenormals;
+        // Only the isolated helper sleeps or spins. No OS waits or locks ever touch the studio RT callback.
+        using Clock = std::chrono::steady_clock;
+        using Ns = std::chrono::nanoseconds;
+
+        // Wake ahead of the predicted callback by the OS timer jitter margin, then short-spin
+        // with cpuPause() to observe requestSeq within a few microseconds. On macOS, sleeping
+        // via mach_wait_until between blocks also keeps the RT thread well inside XNU's
+        // time-constraint computation budget (avoiding RT demotion).
+#if defined(_WIN32)
+        // Windows WaitableTimer (even HIGH_RESOLUTION) can oversleep by ~1.0-1.4 ms under load;
+        // keep a 1.5 ms margin so 32/64-frame streams avoid timer jitter and 128+ frames still sleep.
+        constexpr std::int64_t kSleepMarginNs = 1'500'000;
+        constexpr std::int64_t kMinSleepNs = 250'000;
+#elif defined(__APPLE__)
+        // macOS RT mach_wait_until wakes within ~20-150 us and sleeping between blocks keeps
+        // the thread well within XNU's THREAD_TIME_CONSTRAINT_POLICY computation budget.
+        constexpr std::int64_t kSleepMarginNs = 250'000;
+        constexpr std::int64_t kMinSleepNs = 80'000;
+#else
+        constexpr std::int64_t kSleepMarginNs = 500'000;
+        constexpr std::int64_t kMinSleepNs = 150'000;
+#endif
+        constexpr std::int64_t kPostResponseSpinNs = 30'000;
+        constexpr std::int64_t kMaxActiveSleepNs = 5'000'000;
+        constexpr std::int64_t kReadyIdleCapNs = 500'000;
+        constexpr std::int64_t kReadyIdleFloorNs = 50'000;
+        constexpr std::int64_t kUnreadyIdleSleepNs = 2'500'000;
+        constexpr std::uint64_t kHeartbeatIntervalMs = 20u;
+
+        const auto sleepNs = [&](std::int64_t ns) noexcept {
+            if (ns <= 0)
+                return;
+#if defined(_WIN32)
+            if (timer != nullptr) {
+                LARGE_INTEGER due {};
+                due.QuadPart = -std::max<std::int64_t>(1, ns / 100);
+                if (::SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                    ::WaitForSingleObject(timer, 15);
+                    return;
+                }
+            }
+#elif defined(__APPLE__)
+            macClock.sleepNs(ns);
+            return;
+#endif
+            std::this_thread::sleep_for(Ns(ns));
+        };
+
         std::uint64_t lastSeq = 0;
+        std::uint32_t seenFormatVersion = 0;
+        double cachedSampleRate = 48000.0;
+        int cachedBlockSize = 64;
+        std::int64_t lastPeriodNs = 1'333'333;
+
+        bool streamActive = false;
+        bool phaseLocked = false;
+        bool caughtInSpin = false;
+        auto lastPhaseAnchor = Clock::now();
+        auto lastActivityTime = lastPhaseAnchor;
+        std::uint64_t lastHeartbeatMs = steadyClockMillis();
+        shm_.workerHeartbeatMs.store(lastHeartbeatMs, std::memory_order_release);
+
+        const auto maybeUpdateHeartbeat = [&]() noexcept {
+            const std::uint64_t nowMs = steadyClockMillis();
+            if (nowMs >= lastHeartbeatMs + kHeartbeatIntervalMs || nowMs < lastHeartbeatMs) {
+                lastHeartbeatMs = nowMs;
+                shm_.workerHeartbeatMs.store(nowMs, std::memory_order_release);
+            }
+        };
 
         while (!thread.threadShouldExit()) {
-            shm_.workerHeartbeatMs.store(steadyClockMillis(), std::memory_order_release);
+            const std::uint32_t fmtVer = rtFormatVersion_.load(std::memory_order_acquire);
+            if (fmtVer != seenFormatVersion) {
+                seenFormatVersion = fmtVer;
+                cachedSampleRate = rtTargetSampleRate_.load(std::memory_order_relaxed);
+                cachedBlockSize = rtTargetBlockSize_.load(std::memory_order_relaxed);
+                if (cachedSampleRate > 0.0 && cachedBlockSize > 0) {
+                    lastPeriodNs = std::clamp(
+                        static_cast<std::int64_t>(std::llround((static_cast<double>(cachedBlockSize) / cachedSampleRate) * 1.0e9)),
+                        std::int64_t { 150'000 },
+                        std::int64_t { 40'000'000 });
+#if defined(__APPLE__)
+                    macClock.applyPolicy(cachedSampleRate, cachedBlockSize);
+#endif
+                }
+                phaseLocked = false;
+            }
 
             const auto seq = shm_.requestSeq.load(std::memory_order_acquire);
-            if (seq == lastSeq) {
-                const auto delayUs = shm_.workerReadyForAudio.load(std::memory_order_acquire) ? 125 : 2500;
-#if defined(_WIN32)
-                LARGE_INTEGER due {};
-                due.QuadPart = -10LL * delayUs;
-                if (timer && ::SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-                    ::WaitForSingleObject(timer, 10);
-                    continue;
+            if (seq != lastSeq) {
+                const auto arrivalTime = Clock::now();
+                lastSeq = seq;
+                maybeUpdateHeartbeat();
+
+                const std::uint32_t numSamples = shm_.requestNumSamples;
+                const std::uint32_t generation = shm_.requestGeneration;
+
+                // Dekker handshake with parkAudio(): announce busy first, then check readiness.
+                shm_.workerAudioBusy.store(1u, std::memory_order_seq_cst);
+                bool produced = false;
+                if (shm_.workerReadyForAudio.load(std::memory_order_seq_cst) != 0u
+                    && generation == preparedGeneration_
+                    && numSamples > 0u && numSamples <= kMonitorMaxBlockSamples) {
+                    produced = processAudio(static_cast<int>(numSamples));
                 }
-#endif
-                std::this_thread::sleep_for(std::chrono::microseconds(delayUs));
+                shm_.workerAudioBusy.store(0u, std::memory_order_seq_cst);
+
+                shm_.responseNumSamples = produced ? numSamples : 0u;
+                shm_.responseGeneration = generation;
+                shm_.responseSeq.store(seq, std::memory_order_release);
+
+                const auto doneTime = Clock::now();
+                lastActivityTime = doneTime;
+                if (produced && numSamples > 0u && cachedSampleRate > 0.0) {
+                    lastPeriodNs = std::clamp(
+                        static_cast<std::int64_t>(std::llround((static_cast<double>(numSamples) / cachedSampleRate) * 1.0e9)),
+                        std::int64_t { 150'000 },
+                        std::int64_t { 40'000'000 });
+                    if (caughtInSpin) {
+                        phaseLocked = true;
+                        lastPhaseAnchor = arrivalTime;
+                    } else {
+                        // Woke from sleep into an already-pending request: spin-catch the next block
+                        // so lastPhaseAnchor snaps directly to true hardware callback phase.
+                        phaseLocked = false;
+                    }
+                    streamActive = true;
+                } else {
+                    streamActive = false;
+                    phaseLocked = false;
+                }
+                caughtInSpin = false;
                 continue;
             }
-            lastSeq = seq;
 
-            const std::uint32_t numSamples = shm_.requestNumSamples;
-            const std::uint32_t generation = shm_.requestGeneration;
+            maybeUpdateHeartbeat();
 
-            // Dekker handshake with parkAudio(): announce busy first, then check readiness.
-            shm_.workerAudioBusy.store(1u, std::memory_order_seq_cst);
-            bool produced = false;
-            if (shm_.workerReadyForAudio.load(std::memory_order_seq_cst) != 0u
-                && generation == preparedGeneration_
-                && numSamples > 0u && numSamples <= kMonitorMaxBlockSamples) {
-                produced = processAudio(static_cast<int>(numSamples));
+            if (shm_.workerReadyForAudio.load(std::memory_order_acquire) == 0u) {
+                streamActive = false;
+                phaseLocked = false;
+                caughtInSpin = false;
+                sleepNs(kUnreadyIdleSleepNs);
+                continue;
             }
-            shm_.workerAudioBusy.store(0u, std::memory_order_seq_cst);
 
-            shm_.responseNumSamples = produced ? numSamples : 0u;
-            shm_.responseGeneration = generation;
-            shm_.responseSeq.store(seq, std::memory_order_release);
+            if (!streamActive) {
+                // Keep armed-but-idle sleep strictly below half the current block period (capped at 0.5 ms)
+                // so resuming from mute/bypass/pause at 32/64 frames does not drop startup blocks.
+                const auto readyIdleNs = std::clamp(lastPeriodNs / 2, kReadyIdleFloorNs, kReadyIdleCapNs);
+                caughtInSpin = false;
+                sleepNs(readyIdleNs);
+                continue;
+            }
+
+            // Active stream: first spin briefly for immediate back-to-back arrivals (bursts/short blocks).
+            const auto now = Clock::now();
+            const auto expectedNext = lastPhaseAnchor + Ns(lastPeriodNs);
+            if (phaseLocked) {
+                const auto remNs = std::chrono::duration_cast<Ns>(expectedNext - now).count();
+                if (remNs > kSleepMarginNs + kMinSleepNs) {
+                    const auto postSpinEnd = lastActivityTime + Ns(kPostResponseSpinNs);
+                    if (now < postSpinEnd) {
+                        bool arrived = false;
+                        caughtInSpin = true;
+                        while (!thread.threadShouldExit()) {
+                            for (int i = 0; i < 16; ++i) {
+                                if (shm_.requestSeq.load(std::memory_order_acquire) != lastSeq) {
+                                    arrived = true;
+                                    break;
+                                }
+                                cpuPause();
+                            }
+                            if (arrived || Clock::now() >= postSpinEnd
+                                || shm_.workerReadyForAudio.load(std::memory_order_acquire) == 0u)
+                                break;
+                        }
+                        if (arrived)
+                            continue;
+                    }
+
+                    const auto sleepBudgetNs = std::chrono::duration_cast<Ns>(expectedNext - Clock::now()).count()
+                                             - kSleepMarginNs;
+                    if (sleepBudgetNs >= kMinSleepNs) {
+                        caughtInSpin = false;
+                        sleepNs(std::min(sleepBudgetNs, kMaxActiveSleepNs));
+                        continue;
+                    }
+                }
+            }
+
+            // Bounded arrival spin window: catch requestSeq within microseconds, then back off to idle
+            // sleep automatically if audio stops, mutes, or bypasses.
+            const auto spinBase = phaseLocked ? std::max(expectedNext, Clock::now()) : lastActivityTime;
+            const auto spinWindowNs = std::clamp(
+                phaseLocked ? lastPeriodNs : (lastPeriodNs * 2),
+                std::int64_t { 1'500'000 },
+                std::int64_t { 4'000'000 });
+            const auto spinDeadline = spinBase + Ns(spinWindowNs);
+
+            caughtInSpin = true;
+            while (!thread.threadShouldExit()) {
+                for (int i = 0; i < 16; ++i) {
+                    if (shm_.requestSeq.load(std::memory_order_acquire) != lastSeq)
+                        goto request_arrived;
+                    cpuPause();
+                }
+                if (shm_.workerReadyForAudio.load(std::memory_order_acquire) == 0u) {
+                    streamActive = false;
+                    phaseLocked = false;
+                    caughtInSpin = false;
+                    break;
+                }
+                if (Clock::now() >= spinDeadline) {
+                    streamActive = false;
+                    phaseLocked = false;
+                    caughtInSpin = false;
+                    break;
+                }
+            }
+        request_arrived:;
         }
 #if defined(_WIN32)
-        if (timer) ::CloseHandle(timer);
+        if (timer != nullptr)
+            ::CloseHandle(timer);
 #endif
     }
 
@@ -265,7 +525,9 @@ private:
 
                 // Never reallocates: slot.totalChannels and preparedBlockSize_ were allocated in prepareSlot().
                 slot.buffer.setSize(slot.totalChannels, n, false, false, true);
-                slot.buffer.clear();
+                const int writtenInputs = (slot.mainInputChannels >= 2) ? 2 : (slot.mainInputChannels == 1 ? 1 : 0);
+                for (int ch = writtenInputs; ch < slot.totalChannels; ++ch)
+                    slot.buffer.clear(ch, 0, n);
 
                 if (slot.mainInputChannels == 1) {
                     float* dst = slot.buffer.getWritePointer(0);
@@ -327,8 +589,16 @@ private:
 
     void unparkAudio() noexcept
     {
-        if (!slots_.empty() && preparedBlockSize_ > 0)
+        if (!slots_.empty() && preparedBlockSize_ > 0) {
+            if (rtFormatVersion_.load(std::memory_order_relaxed) == 0u
+                || std::abs(rtTargetSampleRate_.load(std::memory_order_relaxed) - sampleRate_) > 0.5
+                || rtTargetBlockSize_.load(std::memory_order_relaxed) != preparedBlockSize_) {
+                rtTargetSampleRate_.store(sampleRate_, std::memory_order_relaxed);
+                rtTargetBlockSize_.store(preparedBlockSize_, std::memory_order_relaxed);
+                rtFormatVersion_.fetch_add(1u, std::memory_order_release);
+            }
             shm_.workerReadyForAudio.store(1u, std::memory_order_seq_cst);
+        }
     }
 
     [[nodiscard]] static double sanitizeSampleRate(double sampleRate) noexcept
@@ -817,6 +1087,9 @@ private:
     std::array<float, kMonitorMaxBlockSamples> busR_ {};
     int preparedBlockSize_ = 0;
     std::uint32_t preparedGeneration_ = 0;
+    std::atomic<double> rtTargetSampleRate_ { 48000.0 };
+    std::atomic<int> rtTargetBlockSize_ { 64 };
+    std::atomic<std::uint32_t> rtFormatVersion_ { 0 };
 
     // Message thread only.
     double sampleRate_ = 48000.0;

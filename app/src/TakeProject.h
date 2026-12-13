@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // TakeProject — compact, portable, versioned `.choralim` project codec.
+// TakeSet     — portable, versioned `.choralimset` multi-take bundle codec.
 //
-// Stores a single take's rendered mono dry audio, active edited notes (tombstones
-// stripped on write), guitar calibration profile, single-string mode, and meter/tempo
-// in a bounded, checksummed binary container saved atomically via juce::TemporaryFile.
+// Stores rendered mono dry audio, active edited notes (tombstones stripped on
+// write), guitar calibration profile, single-string mode, meter/tempo, and
+// optional multi-take names/playheads in bounded, checksummed binary containers
+// saved atomically via juce::TemporaryFile.
 #pragma once
 
 #include <choralim/core/guitar_profile.hpp>
@@ -12,6 +14,7 @@
 #include <choralim/core/take_limits.hpp>
 #include <juce_core/juce_core.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -41,6 +44,26 @@ struct TakeProject {
 
     juce::Result write(const juce::File& target) const;
     static TakeProject read(const juce::File& file);
+};
+
+struct TakeSet {
+    static constexpr const char* kFileExtension = ".choralimset";
+    static constexpr std::uint32_t kFormatVersion = 1;
+    static constexpr std::size_t kMinTakes = 1;
+    static constexpr std::size_t kMaxTakes = 6;
+    static constexpr std::uint64_t kMaxTotalAudioBytes = 512ull * 1024ull * 1024ull;
+
+    struct Entry {
+        TakeProject project;
+        juce::String name;
+        double positionSeconds = 0.0;
+    };
+
+    std::vector<Entry> takes;
+    std::size_t activeIndex = 0;
+
+    juce::Result write(const juce::File& target) const;
+    static TakeSet read(const juce::File& file);
 };
 
 } // namespace choralim::app

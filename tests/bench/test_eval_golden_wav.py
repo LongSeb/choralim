@@ -78,6 +78,25 @@ def event(onset, hz=82.40689, position=(6, 0)):
 
 
 class MatchingTests(unittest.TestCase):
+    def test_release_uses_the_matched_pitch_pair_and_counts_missing_notes(self):
+        def held(t, duration, pos=(3, 2)):
+            return bench.Note(t, t + duration, 220, pos)
+        refs = [held(0, 1), held(2, 0.1), held(3, 0.5), held(4, 1), held(6, 1)]
+        estimates = [held(0, 0.25), held(2, 0.15), held(3, 0.601),
+                     held(4, 1.2, (4, 7))]
+        counts = bench.evaluate_case(refs, estimates)
+        result = counts.report()
+        self.assertEqual(result["earlyReleases"], 1)
+        self.assertEqual(result["lateReleases"], 1)
+        self.assertEqual(result["releaseMatches"], 2)
+        self.assertEqual(result["releaseAccuracy"], 0.5)
+        self.assertAlmostEqual(result["exactNoteF1"], 6 / 9)
+        self.assertAlmostEqual(result["exactNoteWithReleaseF1"], 2 / 9)
+        missing = bench.evaluate_case([held(0, 1)], [])
+        self.assertIsNone(missing.report()["releaseAccuracy"])
+        counts.add(missing)
+        self.assertAlmostEqual(counts.report()["exactNoteWithReleaseF1"], 2 / 10)
+
     def test_four_positions_per_attack_are_three_extra_notes_each(self):
         refs = [event(t, 415.305, (3, 13)) for t in (0.2, 1.0)]
         estimates = [event(ref.onset, ref.pitch_hz, position) for ref in refs

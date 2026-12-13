@@ -131,6 +131,10 @@ private:
     juce::var state()
     {
         auto result = engine_.monitorPluginState();
+        // Read the device and callback overrun count only on the message thread.
+        // It can overlap with late effects, so report the counters separately.
+        if (auto* stateObject = result.getDynamicObject())
+            stateObject->setProperty("deviceXRuns", engine_.getDeviceManager().getXRunCount());
         if (!scanner_ && error_.isEmpty())
             return result;
 

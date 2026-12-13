@@ -20,13 +20,14 @@ namespace {
 constexpr double kMaxSampleRate = 384000.0;
 constexpr double kEndpointToleranceSec = 1e-6;
 constexpr double kBoundaryEpsSec = 1e-9;
+constexpr double kDurationNoOpEpsSec = 1e-12;
 constexpr double kMinNoteDurationSec = 1e-4;
 constexpr double kInsertedNoteVelocity = 0.8;
 constexpr std::size_t kMaxAsciiRowWidth = 72;
 constexpr std::size_t kMaxAsciiBars = 16384;
 
-constexpr std::array<std::string_view, 8> kSupportedTechniques{
-    "", "h", "p", "/", "\\", "b", "~", "PM",
+constexpr std::array<std::string_view, 9> kSupportedTechniques{
+    "", "h", "p", "/", "\\", "b", "~", "PM", "x",
 };
 
 void validate(TabPosition p, int strings)
@@ -64,7 +65,9 @@ std::vector<AsciiChord> buildAsciiChords(const std::vector<TabNote>& notes, int 
             currentChord = note.chord;
         }
         auto& col = chords.back();
-        auto token = std::to_string(note.position->fret) + note.technique;
+        auto token = note.technique == "x"
+            ? std::string("x")
+            : std::to_string(note.position->fret) + note.technique;
         col.width = std::max(col.width, token.size() + 1);
         col.cells[static_cast<std::size_t>(note.position->stringNumber - 1)] = std::move(token);
     }
@@ -256,10 +259,17 @@ TabDocument::TabDocument(int stringCount,
                          std::vector<TranscribedNote> notes,
                          double sampleRate,
                          std::size_t sourceSamples,
-                         std::size_t maxSamples)
+                         std::size_t maxSamples,
+                         std::vector<std::string> techniques)
     : TabDocument(stringCount, std::move(notes))
 {
     initTimeline(sampleRate, sourceSamples, maxSamples);
+    if (!techniques.empty() && techniques.size() != notes_.size())
+        throw std::invalid_argument("Expected one technique per attack.");
+    for (std::size_t i = 0; i < techniques.size(); ++i) {
+        validateTechnique(techniques[i]);
+        notes_[i].technique = std::move(techniques[i]);
+    }
 }
 
 TabDocument TabDocument::restore(int stringCount,
@@ -502,7 +512,7 @@ void TabDocument::change(int id, std::optional<TabPosition> next)
 
 void TabDocument::edit(int id, TabPosition position) { change(id, position); }
 
-void TabDocument::setTechnique(int id, std::string technique)
+bool TabDocument::setTechnique(int id, std::string technique)
 {
     auto* note = findNote(id);
     if (note == nullptr)
@@ -511,9 +521,46 @@ void TabDocument::setTechnique(int id, std::string technique)
         throw std::invalid_argument("That note has been removed.");
     validateTechnique(technique);
     if (note->technique == technique)
-        return;
+        return false;
     pushHistory(TechniqueEditRecord{id, note->technique, technique});
     note->technique = std::move(technique);
+    return true;
+}
+
+bool TabDocument::setDuration(int id, double durationSeconds)
+{
+    auto* note = findNote(id);
+    if (note == nullptr)
+        throw std::invalid_argument("Select a note in this take.");
+    if (!note->position)
+        throw std::invalid_argument("That note has been removed.");
+    if (!std::isfinite(durationSeconds) || !(durationSeconds > 0.0))
+        throw std::invalid_argument("Choose a positive note duration.");
+
+    const double rawOffset = note->onsetSec + durationSeconds;
+    if (!std::isfinite(rawOffset) || rawOffset <= note->onsetSec)
+        throw std::invalid_argument("Choose a positive note duration.");
+
+    double maxOffset = std::numeric_limits<double>::infinity();
+    if (hasTimeline())
+        maxOffset = std::min(maxOffset, this->durationSeconds());
+    for (const auto& other : notes_) {
+        if (other.id == id || !other.position ||
+            other.position->stringNumber != note->position->stringNumber)
+            continue;
+        if (other.onsetSec > note->onsetSec && other.onsetSec < maxOffset)
+            maxOffset = other.onsetSec;
+    }
+
+    const double nextOffset = std::min(rawOffset, maxOffset);
+    if (!std::isfinite(nextOffset) || nextOffset <= note->onsetSec)
+        throw std::invalid_argument("Choose a positive note duration.");
+    if (std::abs(nextOffset - note->offsetSec) <= kDurationNoOpEpsSec)
+        return false;
+
+    pushHistory(DurationEditRecord{id, note->offsetSec, nextOffset});
+    note->offsetSec = nextOffset;
+    return true;
 }
 
 int TabDocument::insert(double onsetSec, double offsetSec, TabPosition position)
@@ -857,6 +904,9 @@ TimelineEditResult TabDocument::undo()
     } else if (const auto* techEdit = std::get_if<TechniqueEditRecord>(&entry)) {
         if (auto* note = findNote(techEdit->noteId))
             note->technique = techEdit->before;
+    } else if (const auto* durEdit = std::get_if<DurationEditRecord>(&entry)) {
+        if (auto* note = findNote(durEdit->noteId))
+            note->offsetSec = durEdit->beforeOffsetSec;
     } else if (const auto* insertEdit = std::get_if<NoteInsertRecord>(&entry)) {
         const auto it = std::find_if(notes_.begin(), notes_.end(),
                                      [id = insertEdit->note.id](const TabNote& n) { return n.id == id; });
@@ -890,6 +940,9 @@ TimelineEditResult TabDocument::redo()
     } else if (const auto* techEdit = std::get_if<TechniqueEditRecord>(&entry)) {
         if (auto* note = findNote(techEdit->noteId))
             note->technique = techEdit->after;
+    } else if (const auto* durEdit = std::get_if<DurationEditRecord>(&entry)) {
+        if (auto* note = findNote(durEdit->noteId))
+            note->offsetSec = durEdit->afterOffsetSec;
     } else if (const auto* insertEdit = std::get_if<NoteInsertRecord>(&entry)) {
         notes_.reserve(notes_.size() + 1);
         TabNote copy = insertEdit->note;

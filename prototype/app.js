@@ -32,7 +32,7 @@
   new MutationObserver(refreshPalette).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
   refreshPalette();
 
-  const needsReview = note => Number.isFinite(note.conf) && note.conf < 85;
+  const needsReview = note => note.tech !== 'x' && Number.isFinite(note.conf) && note.conf < 85;
 
   /* -------------------- MUSIC THEORY & TUNING CONSTANTS -------------------- */
   const NOTE_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
@@ -71,48 +71,29 @@
   const STRING_BASE_B = [0.64e-4, 0.78e-4, 0.96e-4, 1.32e-4, 1.58e-4, 1.84e-4, 2.28e-4];
 
   /* -------------------- DEMO TAKES (64 16th-note steps = 4 bars) -------------------- */
-  // Each note: { id, step (0..63), stringIdx (0..N-1), fret, tech, conf }
+  // Attack and length in sixteenths, followed by the printed string and fret.
+  function hit(step, length, string, fret, tech = '', conf = 99) {
+    return { step, length, stringIdx: string - 1, fret, tech, conf };
+  }
+
   const DEMO_TAKES = {
     mayer: {
       title: 'Take 01 · Clean arpeggio',
       preset: 'e_standard',
       bpm: 88,
       notes: [
-        // Bar 1 — E major / C#m9 expressive opening
-        { step: 0,  stringIdx: 5, fret: 0,  tech: '',  conf: 99 },
-        { step: 2,  stringIdx: 3, fret: 6,  tech: '/', conf: 98 },
-        { step: 4,  stringIdx: 2, fret: 4,  tech: 'h', conf: 97 },
-        { step: 6,  stringIdx: 2, fret: 6,  tech: '',  conf: 98 },
-        { step: 8,  stringIdx: 1, fret: 5,  tech: '',  conf: 84 }, // Ambiguous alt-pos candidate! (E4: Str 2 F5 vs Str 3 F9 / Str 1 F0)
-        { step: 10, stringIdx: 2, fret: 6,  tech: 'p', conf: 96 },
-        { step: 12, stringIdx: 2, fret: 4,  tech: '~', conf: 99 },
-        { step: 14, stringIdx: 3, fret: 6,  tech: '',  conf: 98 },
-        // Bar 2 — Double-stop & bend
-        { step: 16, stringIdx: 4, fret: 4,  tech: '',  conf: 99 },
-        { step: 18, stringIdx: 2, fret: 4,  tech: '',  conf: 97 },
-        { step: 18, stringIdx: 1, fret: 5,  tech: '',  conf: 96 },
-        { step: 22, stringIdx: 2, fret: 6,  tech: 'b', conf: 95 },
-        { step: 24, stringIdx: 1, fret: 7,  tech: '',  conf: 98 },
-        { step: 26, stringIdx: 0, fret: 4,  tech: 'h', conf: 99 },
-        { step: 28, stringIdx: 0, fret: 7,  tech: '~', conf: 98 },
-        { step: 30, stringIdx: 1, fret: 5,  tech: '',  conf: 97 },
-        // Bar 3 — Warm Aadd9 movement
-        { step: 32, stringIdx: 4, fret: 0,  tech: '',  conf: 99 },
-        { step: 34, stringIdx: 3, fret: 7,  tech: '',  conf: 97 },
-        { step: 36, stringIdx: 2, fret: 6,  tech: '/', conf: 98 },
-        { step: 38, stringIdx: 2, fret: 8,  tech: '',  conf: 87 }, // Ambiguous alt-pos candidate! (Eb4/D#4: Str 3 F8 vs Str 2 F4)
-        { step: 40, stringIdx: 1, fret: 7,  tech: 'h', conf: 98 },
-        { step: 42, stringIdx: 1, fret: 9,  tech: 'p', conf: 97 },
-        { step: 44, stringIdx: 1, fret: 7,  tech: '',  conf: 99 },
-        { step: 46, stringIdx: 2, fret: 6,  tech: '',  conf: 98 },
-        // Bar 4 — Resolution to E major
-        { step: 48, stringIdx: 5, fret: 0,  tech: '',  conf: 99 },
-        { step: 48, stringIdx: 3, fret: 2,  tech: '',  conf: 98 },
-        { step: 50, stringIdx: 2, fret: 1,  tech: 'h', conf: 99 },
-        { step: 52, stringIdx: 2, fret: 4,  tech: '/', conf: 97 },
-        { step: 56, stringIdx: 1, fret: 5,  tech: '~', conf: 99 },
-        { step: 56, stringIdx: 0, fret: 4,  tech: '~', conf: 98 },
-        { step: 60, stringIdx: 3, fret: 6,  tech: '',  conf: 99 }
+        // Emaj9. A quick hammer leads into a held E over B, then a pickup.
+        hit(0, 3, 6, 0), hit(3, 1, 4, 6), hit(4, 1, 3, 4, 'h'), hit(5, 3, 3, 6),
+        hit(8, 4, 2, 5, '', 84), hit(8, 4, 3, 4), hit(14, 1, 3, 6, 'p'), hit(15, 1, 3, 4),
+        // C#m7. Answer the first bar one string higher.
+        hit(16, 3, 5, 4), hit(19, 1, 4, 6), hit(20, 2, 3, 4), hit(22, 2, 2, 5),
+        hit(24, 1, 1, 4, 'h'), hit(25, 1, 1, 7, 'p'), hit(26, 2, 1, 4), hit(28, 4, 2, 5, '~'),
+        // Amaj7 into Bsus4. Slide both voices together.
+        hit(32, 4, 5, 0), hit(36, 2, 3, 6, '/'), hit(36, 2, 2, 5, '/'),
+        hit(38, 2, 3, 8), hit(38, 2, 2, 7), hit(40, 6, 1, 0), hit(40, 6, 2, 7),
+        // Open E with a suspended fourth resolving to G#.
+        hit(48, 2, 6, 0), hit(50, 1, 3, 2, 'p'), hit(51, 1, 3, 1),
+        hit(52, 12, 4, 2), hit(52, 12, 3, 1), hit(52, 12, 2, 0), hit(52, 12, 1, 0)
       ]
     },
     blues: {
@@ -120,41 +101,19 @@
       preset: 'e_standard',
       bpm: 94,
       notes: [
-        // Bar 1 — A blues pocket
-        { step: 0,  stringIdx: 5, fret: 5,  tech: '',  conf: 99 },
-        { step: 3,  stringIdx: 3, fret: 5,  tech: 'h', conf: 98 },
-        { step: 4,  stringIdx: 3, fret: 7,  tech: '',  conf: 99 },
-        { step: 6,  stringIdx: 2, fret: 5,  tech: '',  conf: 97 },
-        { step: 6,  stringIdx: 1, fret: 5,  tech: '',  conf: 96 },
-        { step: 10, stringIdx: 2, fret: 7,  tech: 'b', conf: 95 },
-        { step: 12, stringIdx: 1, fret: 5,  tech: '~', conf: 99 },
-        { step: 14, stringIdx: 2, fret: 5,  tech: '',  conf: 98 },
-        // Bar 2 — Classic double-stop slide
-        { step: 16, stringIdx: 3, fret: 7,  tech: '',  conf: 99 },
-        { step: 18, stringIdx: 2, fret: 7,  tech: '/', conf: 97 },
-        { step: 18, stringIdx: 1, fret: 8,  tech: '/', conf: 96 },
-        { step: 22, stringIdx: 2, fret: 9,  tech: '',  conf: 85 }, // Alt pos candidate
-        { step: 22, stringIdx: 1, fret: 10, tech: '',  conf: 97 },
-        { step: 26, stringIdx: 0, fret: 8,  tech: 'b', conf: 98 },
-        { step: 28, stringIdx: 1, fret: 8,  tech: 'p', conf: 98 },
-        { step: 30, stringIdx: 1, fret: 5,  tech: '~', conf: 99 },
-        // Bar 3 — D9 turnaround feel
-        { step: 32, stringIdx: 4, fret: 5,  tech: '',  conf: 99 },
-        { step: 34, stringIdx: 3, fret: 4,  tech: '',  conf: 98 },
-        { step: 36, stringIdx: 2, fret: 5,  tech: '',  conf: 97 },
-        { step: 36, stringIdx: 1, fret: 5,  tech: '',  conf: 97 },
-        { step: 40, stringIdx: 2, fret: 7,  tech: 'b', conf: 96 },
-        { step: 42, stringIdx: 1, fret: 8,  tech: '',  conf: 86 }, // Alt pos candidate
-        { step: 44, stringIdx: 2, fret: 5,  tech: 'h', conf: 99 },
-        { step: 46, stringIdx: 3, fret: 7,  tech: '',  conf: 99 },
-        // Bar 4 — E7 -> A7 finish
-        { step: 48, stringIdx: 5, fret: 0,  tech: '',  conf: 99 },
-        { step: 50, stringIdx: 3, fret: 6,  tech: '/', conf: 98 },
-        { step: 52, stringIdx: 2, fret: 7,  tech: '',  conf: 99 },
-        { step: 54, stringIdx: 1, fret: 5,  tech: '',  conf: 98 },
-        { step: 56, stringIdx: 5, fret: 5,  tech: '',  conf: 99 },
-        { step: 56, stringIdx: 3, fret: 5,  tech: '',  conf: 98 },
-        { step: 56, stringIdx: 2, fret: 6,  tech: '~', conf: 99 }
+        // A minor pentatonic. Leave space after each double-stop.
+        hit(0, 2, 6, 5), hit(3, 1, 4, 5, 'h'), hit(4, 2, 4, 7),
+        hit(6, 2, 3, 5), hit(6, 2, 2, 5), hit(9, 1, 3, 5, 'x'),
+        hit(10, 2, 3, 7, 'b'), hit(12, 3, 2, 5, '~'),
+        hit(16, 2, 4, 7), hit(18, 2, 3, 7, '/'), hit(18, 2, 2, 8, '/'),
+        hit(20, 4, 3, 9, '', 83), hit(20, 4, 2, 10),
+        hit(26, 2, 1, 8, 'b'), hit(28, 1, 2, 8, 'p'), hit(29, 3, 2, 5, '~'),
+        // D9 stabs, then walk back down to the root.
+        hit(32, 3, 5, 5), hit(35, 1, 4, 4), hit(36, 2, 3, 5), hit(36, 2, 2, 5),
+        hit(39, 1, 3, 5, 'x'), hit(40, 3, 3, 5), hit(40, 3, 2, 5),
+        hit(44, 2, 3, 7, '\\'), hit(46, 2, 3, 5),
+        hit(48, 4, 4, 7), hit(53, 1, 4, 5, 'h'), hit(54, 2, 4, 7),
+        hit(56, 8, 6, 5), hit(56, 8, 4, 5), hit(56, 8, 3, 6, '~')
       ]
     },
     prog7: {
@@ -162,45 +121,47 @@
       preset: 'b_standard_7',
       bpm: 118,
       notes: [
-        // Bar 1 — Syncopated low B1 palm mutes + octave stab
-        { step: 0,  stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 2,  stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 3,  stringIdx: 6, fret: 3,  tech: 'h',  conf: 98 },
-        { step: 4,  stringIdx: 4, fret: 2,  tech: '',   conf: 97 },
-        { step: 6,  stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 8,  stringIdx: 5, fret: 2,  tech: '/',  conf: 98 },
-        { step: 10, stringIdx: 4, fret: 4,  tech: '',   conf: 83 }, // Alt pos candidate
-        { step: 12, stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 14, stringIdx: 6, fret: 5,  tech: 'h',  conf: 98 },
-        { step: 15, stringIdx: 6, fret: 7,  tech: '',   conf: 97 },
-        // Bar 2 — Clean atmospheric arpeggio over 7 strings
-        { step: 16, stringIdx: 6, fret: 3,  tech: '',   conf: 99 },
-        { step: 18, stringIdx: 5, fret: 5,  tech: '',   conf: 98 },
-        { step: 20, stringIdx: 4, fret: 4,  tech: '',   conf: 98 },
-        { step: 22, stringIdx: 2, fret: 7,  tech: '',   conf: 96 },
-        { step: 24, stringIdx: 1, fret: 7,  tech: 'h',  conf: 97 },
-        { step: 26, stringIdx: 1, fret: 10, tech: 'p',  conf: 98 },
-        { step: 28, stringIdx: 2, fret: 7,  tech: '~',  conf: 99 },
-        { step: 30, stringIdx: 3, fret: 9,  tech: '',   conf: 86 }, // Alt pos candidate
-        // Bar 3 — Tight djent/prog groove
-        { step: 32, stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 34, stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 36, stringIdx: 6, fret: 7,  tech: '',   conf: 98 },
-        { step: 38, stringIdx: 6, fret: 0,  tech: 'PM', conf: 99 },
-        { step: 40, stringIdx: 5, fret: 5,  tech: 'h',  conf: 98 },
-        { step: 42, stringIdx: 5, fret: 7,  tech: '/',  conf: 98 },
-        { step: 44, stringIdx: 3, fret: 7,  tech: '',   conf: 97 },
-        { step: 46, stringIdx: 2, fret: 9,  tech: '',   conf: 97 },
-        // Bar 4 — Resolving chordal ring-out
-        { step: 48, stringIdx: 6, fret: 0,  tech: '',   conf: 99 },
-        { step: 48, stringIdx: 5, fret: 2,  tech: '',   conf: 99 },
-        { step: 50, stringIdx: 4, fret: 4,  tech: '',   conf: 98 },
-        { step: 52, stringIdx: 2, fret: 6,  tech: '/',  conf: 98 },
-        { step: 56, stringIdx: 1, fret: 7,  tech: '~',  conf: 99 },
-        { step: 60, stringIdx: 0, fret: 7,  tech: '~',  conf: 99 }
+        // Low B pedal, displaced accents and a short ascending answer.
+        hit(0, 1, 7, 0, 'PM'), hit(2, 1, 7, 0, 'PM'), hit(3, 1, 7, 3, 'h'),
+        hit(4, 2, 7, 5), hit(6, 1, 7, 0, 'PM'), hit(8, 2, 6, 2, '/'),
+        hit(10, 2, 6, 5, '', 83), hit(12, 1, 7, 0, 'PM'), hit(14, 1, 7, 5, 'h'), hit(15, 1, 7, 7),
+        hit(16, 3, 7, 3), hit(19, 1, 6, 5), hit(20, 4, 5, 4),
+        hit(24, 1, 2, 7, 'h'), hit(25, 1, 2, 10, 'p'), hit(26, 2, 2, 7), hit(28, 4, 3, 7, '~'),
+        // Return to the pedal, breaking off before the last downbeat.
+        hit(32, 1, 7, 0, 'PM'), hit(34, 1, 7, 0, 'PM'), hit(35, 1, 7, 0, 'x'),
+        hit(36, 2, 7, 7), hit(38, 1, 7, 0, 'PM'), hit(40, 1, 6, 5, 'h'),
+        hit(41, 1, 6, 7, '/'), hit(42, 2, 6, 9), hit(44, 2, 5, 9),
+        hit(48, 16, 7, 0), hit(48, 16, 6, 2), hit(48, 16, 5, 2), hit(48, 16, 4, 4)
       ]
     }
   };
+
+  // The demo uses one rhythmic voice with chords. Edits may interrupt a
+  // long note. Shorten the whole chord together, without overwriting its
+  // authored length in case the inserted attack is deleted.
+  const LENGTHS = [
+    [16, 'whole'], [12, 'half', true], [8, 'half'], [6, 'quarter', true],
+    [4, 'quarter'], [3, 'eighth', true], [2, 'eighth'], [1, '16th']
+  ];
+
+  function roomForNote(step, notes) {
+    let room = 16 - step % 16;
+    for (const n of notes) {
+      if (n.step > step) room = Math.min(room, n.step - step);
+    }
+    return room;
+  }
+
+  function noteLength(note, notes = state.notes) {
+    const room = roomForNote(note.step, notes);
+    const length = note.length ?? (note.tech === 'PM' || note.tech === 'x' ? 1 : 2);
+    return LENGTHS.find(([ticks]) => ticks <= Math.min(room, length))[0];
+  }
+
+  function lengthLabel(ticks) {
+    const [, name, dotted] = LENGTHS.find(([size]) => size === ticks);
+    return (dotted ? 'Dotted ' : '') + name + ' note';
+  }
 
   // Additional controls adjust built-in Web Audio nodes in the monitor path.
   const PLUGIN_CATALOG = [
@@ -566,7 +527,8 @@
       const sr = this.ctx.sampleRate;
       const freq = midiToFreq(midi);
       const isPalmMute = tech === 'PM';
-      const actualDur = isPalmMute ? 0.32 : duration;
+      const dead = tech === 'x';
+      const actualDur = Math.min(duration, dead ? 0.075 : isPalmMute ? 0.19 : Infinity);
       const totalSamples = Math.floor(sr * actualDur);
       const buffer = this.ctx.createBuffer(1, totalSamples, sr);
       const out = buffer.getChannelData(0);
@@ -595,7 +557,9 @@
       for (let i = 0; i < totalSamples; i++) {
         const nextIdx = (idx + 1) % period;
         const sample = ring[idx];
-        out[i] = sample;
+        out[i] = dead
+          ? (Math.random() - 0.5) * 0.48 * velocity * Math.exp(-6 * i / totalSamples)
+          : sample;
         ring[idx] = baseDamp * (sample * (1 - lpWeight) + ring[nextIdx] * lpWeight);
         idx = nextIdx;
       }
@@ -615,9 +579,9 @@
       if (tech === 'b') {
         src.playbackRate.setValueAtTime(1.0, startTime);
         src.playbackRate.linearRampToValueAtTime(1.12246, startTime + 0.19); // Whole-step bend
-      } else if (tech === '/') {
-        src.playbackRate.setValueAtTime(0.8909, startTime);
-        src.playbackRate.exponentialRampToValueAtTime(1.0, startTime + 0.11); // Slide into pitch
+      } else if ((tech === '/' || tech === '\\') && options.slideTo) {
+        src.playbackRate.setValueAtTime(1, startTime + Math.max(0, actualDur - 0.1));
+        src.playbackRate.exponentialRampToValueAtTime(2 ** ((options.slideTo - midi) / 12), startTime + actualDur);
       } else if (tech === '~') {
         const lfo = this.ctx.createOscillator();
         const lfoGain = this.ctx.createGain();
@@ -632,13 +596,23 @@
       const envGain = this.ctx.createGain();
       envGain.gain.setValueAtTime(0.001, startTime);
       envGain.gain.linearRampToValueAtTime(0.75, startTime + 0.005);
-      envGain.gain.setValueAtTime(0.75, startTime + actualDur - 0.06);
+      envGain.gain.setValueAtTime(0.75, startTime + actualDur - Math.min(actualDur * 0.2, 0.025));
       envGain.gain.linearRampToValueAtTime(0.0001, startTime + actualDur);
 
       src.connect(envGain);
       envGain.connect(this.inputGain);
       src.start(startTime);
       src.stop(startTime + actualDur + 0.02);
+      if (options.transport) {
+        const release = () => {
+          const now = this.ctx.currentTime;
+          envGain.gain.cancelScheduledValues(now);
+          envGain.gain.setTargetAtTime(0, now, 0.003);
+          src.stop(now + 0.015);
+        };
+        playingVoices.add(release);
+        src.onended = () => playingVoices.delete(release);
+      }
     }
 
     playMetronomeClick(accent = false) {
@@ -893,7 +867,7 @@
       ? state.notes.find(n => n.id === state.selectedNoteId)
       : null;
 
-    const altGhosts = selectedNote
+    const altGhosts = selectedNote && selectedNote.tech !== 'x'
       ? getAlternatePositions(state.tuningMidis[selectedNote.stringIdx] + selectedNote.fret, selectedNote.stringIdx)
       : [];
 
@@ -937,7 +911,7 @@
         const isAltGhost = altGhosts.some(g => g.stringIdx === s && g.fret === f);
 
         if (isSelected) {
-          markerHtml = `<span class="fb-marker selected-note">${f}</span>`;
+          markerHtml = `<span class="fb-marker selected-note">${selectedNote.tech === 'x' ? 'x' : f}</span>`;
         } else if (isActivePlay) {
           markerHtml = `<span class="fb-marker active-note">${f}</span>`;
         } else if (isAltGhost) {
@@ -1606,14 +1580,7 @@
 
     applyTuningPreset(take.preset, silent);
 
-    state.notes = take.notes.map(n => ({
-      id: nextNoteId++,
-      step: n.step,
-      stringIdx: n.stringIdx,
-      fret: n.fret,
-      tech: n.tech || '',
-      conf: n.conf ?? 98
-    }));
+    state.notes = take.notes.map(n => ({ ...n, id: nextNoteId++ }));
 
     // Start on the first position to review.
     const firstAmbig = state.notes.find(needsReview) || state.notes[0];
@@ -1670,17 +1637,20 @@
           if (note) {
             const isSelected = note.id === state.selectedNoteId;
             const isLowConf = needsReview(note);
-            const techSup = note.tech ? `<span class="note-tech-sup">${note.tech}</span>` : '';
-            const titleTip = `String ${s + 1} · Fret ${note.fret}${isLowConf ? ' · Check position' : ''}`;
+            const length = noteLength(note);
+            const dead = note.tech === 'x';
+            const techSup = note.tech && !dead ? `<span class="note-tech-sup">${note.tech}</span>` : '';
+            const titleTip = `String ${s + 1} · ${dead ? 'Dead note' : 'Fret ' + note.fret} · ${lengthLabel(length)}${isLowConf ? ' · Check position' : ''}`;
             pillHtml = `
+              ${length > 1 ? `<span class="tab-hold" style="width:${(length - 1) * 100}%"></span>` : ''}
               <span class="tab-note-pill ${isSelected ? 'selected' : ''} ${isLowConf ? 'low-conf' : ''} ${isPlayhead ? 'playing-now' : ''}" data-note-id="${note.id}" title="${titleTip}">
-                ${note.fret}${techSup}
+                ${dead ? 'x' : note.fret}${techSup}
               </span>
             `;
           }
 
           const cellLabel = `Bar ${bar + 1}, step ${step % 16 + 1}, string ${s + 1}` +
-            (note ? `, fret ${note.fret}${needsReview(note) ? ', check position' : ''}` : ', empty');
+            (note ? `, ${note.tech === 'x' ? 'dead note' : 'fret ' + note.fret}, ${lengthLabel(noteLength(note))}${needsReview(note) ? ', check position' : ''}` : ', empty');
           html += `<button type="button" tabindex="-1" aria-label="${cellLabel}" class="tab-step-cell ${isBarStart ? 'bar-start' : ''} ${isBeatStart ? 'beat-start' : ''} ${isPlayhead ? 'playhead-col' : ''}" data-cell-str="${s}" data-cell-step="${step}">${pillHtml}</button>`;
         }
         html += '</div>';
@@ -1710,6 +1680,7 @@
           const newNote = {
             id: nextNoteId++,
             step,
+            length: state.notes.find(n => n.step === step)?.length ?? 2,
             stringIdx: s,
             fret: 5,
             tech: '',
@@ -1750,6 +1721,11 @@
     const confirmBtn = document.getElementById('confirmNoteBtn');
     const delBtn = document.getElementById('deleteNoteBtn');
     const techBtns = document.querySelectorAll('#techBtnGroup .tech-btn');
+    const lengthSelect = document.getElementById('noteLength');
+    lengthSelect.disabled = !note;
+    lengthSelect.value = note ? String(noteLength(note)) : '';
+    const room = note ? roomForNote(note.step, state.notes) : 0;
+    for (const option of lengthSelect.options) option.disabled = Number(option.value) > room;
 
     if (!note) {
       titleEl.textContent = 'Select a note.';
@@ -1769,12 +1745,14 @@
     const midi = state.tuningMidis[note.stringIdx] + note.fret;
     const pitchName = midiToNoteName(midi);
     const hz = midiToFreq(midi).toFixed(1);
-    titleEl.textContent = `Bar ${bar} · Beat ${beat} · ${pitchName} (${hz} Hz) · String ${note.stringIdx + 1} · Fret ${note.fret}` +
+    const dead = note.tech === 'x';
+    titleEl.textContent = dead ? `Bar ${bar} · Beat ${beat} · Dead note · String ${note.stringIdx + 1}` :
+      `Bar ${bar} · Beat ${beat} · ${pitchName} (${hz} Hz) · String ${note.stringIdx + 1} · Fret ${note.fret}` +
       (note.suggested ? ' · Suggested position' : needsReview(note) ? ' · Check string' : '');
-    fretValEl.textContent = note.fret;
+    fretValEl.textContent = dead ? 'x' : note.fret;
 
-    decBtn.disabled = note.fret <= 0;
-    incBtn.disabled = note.fret >= 24;
+    decBtn.disabled = dead || note.fret <= 0;
+    incBtn.disabled = dead || note.fret >= 24;
     confirmBtn.disabled = !needsReview(note) && !note.suggested;
     delBtn.disabled = false;
 
@@ -1782,6 +1760,12 @@
       b.disabled = false;
       b.classList.toggle('active', b.dataset.tech === (note.tech || ''));
     });
+
+    if (dead) {
+      moveBtn.disabled = true;
+      altPillsEl.textContent = 'Unpitched';
+      return;
+    }
 
     // Compute exact same-pitch alternate string positions
     const alts = getAlternatePositions(midi, note.stringIdx);
@@ -1806,7 +1790,7 @@
     const note = state.notes.find(n => n.id === state.selectedNoteId);
     if (!note) return;
 
-    if (state.notes.some(n => n.step === note.step && n.stringIdx === targetStr)) return;
+    if (note.tech === 'x' || state.notes.some(n => n.step === note.step && n.stringIdx === targetStr)) return;
     note.stringIdx = targetStr;
     note.fret = targetFret;
     note.conf = 100;
@@ -1826,6 +1810,7 @@
   function setSelectedNoteFret(newFret) {
     const note = state.notes.find(n => n.id === state.selectedNoteId);
     if (!note) return;
+    if (note.tech === 'x') note.tech = '';
     note.fret = Math.max(0, Math.min(24, newFret));
     note.conf = 100;
     note.suggested = false;
@@ -1849,7 +1834,41 @@
   }
 
   /* -------------------- TRANSPORT: PLAYBACK, RECORD TAKE & PUNCH-IN -------------------- */
+  const playingVoices = new Set();
   let transportTimer = null;
+
+  function releaseTransport() {
+    clearTimeout(transportTimer);
+    for (const release of playingVoices) release();
+    playingVoices.clear();
+    if (state.activeFretHighlights.length) {
+      state.activeFretHighlights = [];
+      renderFretboard('recordFretboard', 'record');
+    }
+  }
+
+  function connection(note, notes) {
+    if (!['h', 'p', '/', '\\'].includes(note.tech)) return;
+    const end = note.step + noteLength(note, notes);
+    const target = notes.find(n => n.stringIdx === note.stringIdx && n.step === end && n.tech !== 'x');
+    if (!target || target.fret === note.fret) return;
+    if (note.tech === 'h' && target.fret > note.fret) return target;
+    if (note.tech === 'p' && target.fret < note.fret) return target;
+    if (note.tech === '/' || note.tech === '\\') return target;
+  }
+
+  function playAttack(note, notes) {
+    const { stringIdx, tech, step, fret } = note;
+    const target = connection(note, notes);
+    const legato = notes.some(n => n.stringIdx === stringIdx && n.step < step && connection(n, notes) === note);
+    const duration = noteLength(note, notes) * stepDurationMs() / 1000;
+    const velocity = legato ? 0.62 : step % 4 === 0 ? 0.92 : step % 2 === 0 ? 0.81 : 0.72;
+    audio.pluck(state.tuningMidis[stringIdx] + fret, {
+      stringIdx, tech, duration, velocity, transport: true,
+      slideTo: target && state.tuningMidis[stringIdx] + target.fret
+    });
+    if (tech !== 'x') flashFretHighlight(stringIdx, fret, duration * 1000);
+  }
   let recordingSourcePattern = [];
   let lastLiveRecStep = -1;
 
@@ -1878,7 +1897,7 @@
 
   function pausePlayback() {
     state.isPlaying = false;
-    clearTimeout(transportTimer);
+    releaseTransport();
     document.getElementById('playPauseBtn').classList.remove('playing');
     document.getElementById('playBtnLabel').textContent = 'Play';
     document.getElementById('playIconSvg').innerHTML =
@@ -1890,7 +1909,7 @@
     state.isPlaying = false;
     state.isRecording = false;
     state.punchMode = false;
-    clearTimeout(transportTimer);
+    releaseTransport();
     state.playheadStep = 0;
 
     document.getElementById('playPauseBtn').classList.remove('playing');
@@ -1927,13 +1946,9 @@
       // Replace only the selected bar.
       state.notes = state.notes.filter(n => n.step < startStep || n.step >= endStep);
       recordingSourcePattern = [
-        { step: startStep + 0,  stringIdx: Math.min(4, state.stringCount - 1), fret: 5, tech: '',  conf: 99 },
-        { step: startStep + 2,  stringIdx: Math.min(3, state.stringCount - 1), fret: 7, tech: 'h', conf: 98 },
-        { step: startStep + 4,  stringIdx: Math.min(2, state.stringCount - 1), fret: 7, tech: '/', conf: 97 },
-        { step: startStep + 6,  stringIdx: Math.min(2, state.stringCount - 1), fret: 9, tech: '',  conf: 86 },
-        { step: startStep + 8,  stringIdx: Math.min(1, state.stringCount - 1), fret: 8, tech: 'b', conf: 97 },
-        { step: startStep + 12, stringIdx: Math.min(1, state.stringCount - 1), fret: 7, tech: '~', conf: 99 },
-        { step: startStep + 14, stringIdx: Math.min(2, state.stringCount - 1), fret: 7, tech: '',  conf: 98 }
+        hit(startStep, 3, 5, 5), hit(startStep + 3, 1, 4, 5, 'h'), hit(startStep + 4, 2, 4, 7),
+        hit(startStep + 6, 2, 3, 7, '/'), hit(startStep + 8, 4, 3, 9),
+        hit(startStep + 14, 2, 2, 7, '~')
       ];
       showToast(`Replacing bar ${state.punchBar + 1}`);
     } else {
@@ -1953,6 +1968,7 @@
   function scheduleTransportTick() {
     if (!state.isPlaying && !state.isRecording) return;
 
+    const started = performance.now();
     const step = state.playheadStep;
     updateTransportPosDisplay();
 
@@ -1963,11 +1979,7 @@
 
     if (state.isPlaying) {
       const stepNotes = state.notes.filter(n => n.step === step && n.stringIdx < state.stringCount);
-      stepNotes.forEach(n => {
-        const midi = state.tuningMidis[n.stringIdx] + n.fret;
-        audio.pluck(midi, { stringIdx: n.stringIdx, tech: n.tech, duration: 0.95, velocity: 0.84 });
-        flashFretHighlight(n.stringIdx, n.fret, Math.max(240, stepDurationMs() * 1.6));
-      });
+      stepNotes.forEach(n => playAttack(n, state.notes));
       renderTabStaff();
     } else if (state.isRecording) {
 
@@ -1975,18 +1987,8 @@
         // Replay the existing example pattern.
         const incoming = recordingSourcePattern.filter(n => n.step === step && n.stringIdx < state.stringCount);
         incoming.forEach(srcNote => {
-          const newNote = {
-            id: nextNoteId++,
-            step: srcNote.step,
-            stringIdx: srcNote.stringIdx,
-            fret: srcNote.fret,
-            tech: srcNote.tech || '',
-            conf: srcNote.conf ?? 98
-          };
-          state.notes.push(newNote);
-          const midi = state.tuningMidis[newNote.stringIdx] + newNote.fret;
-          audio.pluck(midi, { stringIdx: newNote.stringIdx, tech: newNote.tech, duration: 0.95, velocity: 0.86 });
-          flashFretHighlight(newNote.stringIdx, newNote.fret, Math.max(260, stepDurationMs() * 1.7));
+          state.notes.push({ ...srcNote, id: nextNoteId++ });
+          playAttack(srcNote, recordingSourcePattern);
 
         });
       } else {
@@ -2015,32 +2017,27 @@
     const endStep = state.isRecording && state.punchMode ? (state.punchBar + 1) * 16 : 64;
     const nextStep = step + 1;
 
-    if (nextStep >= endStep) {
-      if (state.isRecording) {
+    const delay = Math.max(0, stepDurationMs() - (performance.now() - started));
+    if (nextStep >= endStep && (state.isRecording || !state.loop)) {
+      transportTimer = setTimeout(() => {
+        const recording = state.isRecording;
         const wasPunch = state.punchMode;
-        const pBar = state.punchBar + 1;
         stopTransport();
+        if (!recording) return;
         const firstAmbig = state.notes.find(needsReview) || state.notes[0];
-        if (firstAmbig) state.selectedNoteId = firstAmbig.id;
+        state.selectedNoteId = firstAmbig?.id ?? null;
         renderTabStaff();
         renderNoteInspector();
         renderFretboard('recordFretboard', 'record');
         updateTakeStats();
         showToast(wasPunch
-          ? `Bar ${pBar} replaced`
+          ? `Bar ${state.punchBar + 1} replaced`
           : `Four bars · ${state.notes.length} notes`);
-        return;
-      } else if (state.loop) {
-        state.playheadStep = 0;
-      } else {
-        stopTransport();
-        return;
-      }
-    } else {
-      state.playheadStep = nextStep;
+      }, delay);
+      return;
     }
-
-    transportTimer = setTimeout(scheduleTransportTick, stepDurationMs());
+    state.playheadStep = nextStep % 64;
+    transportTimer = setTimeout(scheduleTransportTick, delay);
   }
 
   /* -------------------- EXPORT GENERATORS (ASCII, JSON, MUSICXML, BINARY MIDI) -------------------- */
@@ -2055,6 +2052,9 @@
       ``
     ];
 
+    const textOf = n => n.tech === 'x' ? 'x' : `${n.fret}${n.tech || ''}`;
+    const widths = Array(64).fill(3);
+    for (const note of state.notes) widths[note.step] = Math.max(widths[note.step], textOf(note).length + 1);
     const lines = [];
     for (let s = 0; s < state.stringCount; s++) {
       const lbl = midiToShortLabel(state.tuningMidis[s], s === 0).padEnd(2, ' ');
@@ -2062,12 +2062,7 @@
       for (let step = 0; step < 64; step++) {
         if (step > 0 && step % 16 === 0) row += '|';
         const note = state.notes.find(n => n.stringIdx === s && n.step === step);
-        if (note) {
-          const txt = `${note.fret}${note.tech && note.tech !== 'PM' ? note.tech : ''}`;
-          row += txt.padEnd(3, '-');
-        } else {
-          row += '---';
-        }
+        row += (note ? textOf(note) : '').padEnd(widths[step], '-');
       }
       row += '|';
       lines.push(row);
@@ -2096,9 +2091,10 @@
             .sort((a, b) => a.step - b.step)
             .map(n => ({
               sixteenthOffset: n.step - bar * 16,
+              sixteenthLength: noteLength(n),
               string: n.stringIdx + 1,
               fret: n.fret,
-              pitch: midiToNoteName(state.tuningMidis[n.stringIdx] + n.fret),
+              pitch: n.tech === 'x' ? null : midiToNoteName(state.tuningMidis[n.stringIdx] + n.fret),
               technique: n.tech || 'normal'
             }))
         }))
@@ -2108,6 +2104,43 @@
   }
 
   function generateMusicXml() {
+    const rhythm = ticks => {
+      const [, name, dotted] = LENGTHS.find(([size]) => size === ticks);
+      return `<duration>${ticks}</duration><type>${name}</type>${dotted ? '<dot/>' : ''}`;
+    };
+    function rest(start, end) {
+      let xml = '';
+      while (start < end) {
+        const [size] = LENGTHS.find(([ticks]) => ticks <= end - start && start % Math.min(ticks, 4) === 0);
+        xml += `      <note><rest/>${rhythm(size)}</note>\n`;
+        start += size;
+      }
+      return xml;
+    }
+
+    const links = new Map();
+    for (const note of state.notes) {
+      const target = connection(note, state.notes);
+      if (target) links.set(target, note);
+    }
+    function techniqueXml(note) {
+      let technical = '';
+      let slides = '';
+      for (const [source, type] of [[links.get(note), 'stop'], [connection(note, state.notes) && note, 'start']]) {
+        if (!source) continue;
+        const name = source.tech === 'h' ? 'hammer-on' : source.tech === 'p' ? 'pull-off' : 'slide';
+        const mark = type === 'start' && name !== 'slide' ? source.tech.toUpperCase() : '';
+        const element = `<${name} type="${type}" number="${source.stringIdx + 1}">${mark}</${name}>`;
+        if (name === 'slide') slides += element;
+        else technical += element;
+      }
+      if (note.tech === 'b') technical += '<bend><bend-alter>2</bend-alter></bend>';
+      if (note.tech === 'PM' || note.tech === '~') {
+        technical += `<other-technical>${note.tech === 'PM' ? 'P.M.' : 'vib.'}</other-technical>`;
+      }
+      const fret = note.tech === 'x' ? '' : `<fret>${note.fret}</fret>`;
+      return `<notations>${slides}<technical><string>${note.stringIdx + 1}</string>${fret}${technical}</technical></notations>`;
+    }
     const pitchStep = m => NOTE_NAMES[m % 12][0];
     const pitchAlter = m => NOTE_NAMES[m % 12].endsWith('b') ? -1 : 0;
 
@@ -2126,30 +2159,23 @@
         .filter(n => n.step >= bar * 16 && n.step < (bar + 1) * 16)
         .sort((a, b) => a.step - b.step || a.stringIdx - b.stringIdx);
 
-      // Keep the spaces between attacks. A chord advances the clock just once.
-      const rest = ticks => ticks > 0 ? `      <note><rest/><duration>${ticks}</duration></note>\n` : '';
+      // Only the first member of a chord advances MusicXML's score position.
       let cursor = bar * 16;
       const notesXml = barNotes.map((n, i) => {
         const midi = state.tuningMidis[n.stringIdx] + n.fret;
         const alt = pitchAlter(midi);
         const isChord = i > 0 && barNotes[i - 1].step === n.step;
-        const gap = rest(n.step - cursor);
-        cursor = n.step + 1;
-        return `${gap}      <note>${isChord ? '\n        <chord/>' : ''}
-        <pitch>
-          <step>${pitchStep(midi)}</step>${alt !== 0 ? `\n          <alter>${alt}</alter>` : ''}
-          <octave>${Math.floor(midi / 12) - 1}</octave>
-        </pitch>
-        <duration>1</duration>
-        <type>16th</type>
-        <notations>
-          <technical>
-            <string>${n.stringIdx + 1}</string>
-            <fret>${n.fret}</fret>
-          </technical>
-        </notations>
+        const gap = rest(cursor, n.step);
+        const length = noteLength(n);
+        if (!isChord) cursor = n.step + length;
+        const pitch = n.tech === 'x' ? '<unpitched/>' :
+          `<pitch><step>${pitchStep(midi)}</step>${alt ? '<alter>-1</alter>' : ''}<octave>${Math.floor(midi / 12) - 1}</octave></pitch>`;
+        return `${gap}      <note>${isChord ? '<chord/>' : ''}
+        ${pitch}
+        ${rhythm(length)}${n.tech === 'x' ? '<notehead>x</notehead>' : ''}
+        ${techniqueXml(n)}
       </note>`;
-      }).join('\n') + '\n' + rest((bar + 1) * 16 - cursor);
+      }).join('\n') + '\n' + rest(cursor, (bar + 1) * 16);
 
       measuresXml += `    <measure number="${bar + 1}">
 ${bar === 0 ? `      <attributes>
@@ -2162,6 +2188,7 @@ ${tuningXml}
         </staff-details>
       </attributes>
       <direction placement="above">
+        <direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${state.bpm}</per-minute></metronome></direction-type>
         <sound tempo="${state.bpm}"/>
       </direction>\n` : ''}${notesXml.trimEnd()}
     </measure>\n`;
@@ -2199,12 +2226,14 @@ ${measuresXml}  </part>
       if (n.stringIdx >= state.stringCount) return;
       const midi = state.tuningMidis[n.stringIdx] + n.fret;
       const start = n.step * stepTicks;
-      const dur = n.tech === 'PM' ? stepTicks : stepTicks * 2;
-      events.push({ tick: start, bytes: [0x90, midi, 96] });
-      events.push({ tick: start + dur, bytes: [0x80, midi, 0] });
+      const dur = noteLength(n) * stepTicks;
+      const dead = n.tech === 'x';
+      const key = dead ? 37 : midi; // GM side stick for a muted rake.
+      events.push({ tick: start, bytes: [dead ? 0x99 : 0x90, key, dead ? 60 : 96] });
+      events.push({ tick: start + dur, bytes: [dead ? 0x89 : 0x80, key, 0], release: true });
     });
 
-    events.sort((a, b) => a.tick - b.tick);
+    events.sort((a, b) => a.tick - b.tick || Number(!!b.release) - Number(!!a.release));
 
     const writeVlq = (val, out) => {
       let buf = val & 0x7F;
@@ -2227,7 +2256,8 @@ ${measuresXml}  </part>
       ev.bytes.forEach(b => track.push(b));
     });
     // End of track
-    track.push(0x00, 0xFF, 0x2F, 0x00);
+    writeVlq(64 * stepTicks - lastTick, track);
+    track.push(0xFF, 0x2F, 0x00);
 
     const header = [
       0x4D, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06,
@@ -2263,9 +2293,11 @@ ${measuresXml}  </part>
         ...[...state.notes].sort((a, b) => a.step - b.step).map(note => {
           const bar = 1 + Math.floor(note.step / 16);
           const beat = 1 + (note.step % 16) / 4;
-          return `Bar ${bar} · Beat ${beat.toFixed(2)} · ${midiToNoteName(state.tuningMidis[note.stringIdx] + note.fret)}`;
+          const pitch = note.tech === 'x' ? 'Dead note' : midiToNoteName(state.tuningMidis[note.stringIdx] + note.fret);
+          return `Bar ${bar} · Beat ${beat.toFixed(2)} · ${pitch} · ${lengthLabel(noteLength(note))}`;
         })].join('\n');
-      metaEl.textContent = `MIDI · ${midiBytes.length} bytes · Pitch and timing only`;
+      metaEl.textContent = `MIDI · ${midiBytes.length} bytes · Pitch and timing` +
+        (state.notes.some(n => n.tech === 'x') ? ' · Dead notes use a side stick' : '');
     }
   }
 
@@ -2623,7 +2655,7 @@ ${measuresXml}  </part>
     }
     for (const note of state.notes) {
       ctx.fillStyle = note.id === state.selectedNoteId ? palette['accent-primary'] : palette['ink-secondary'];
-      ctx.fillRect(note.step * column + 1, note.stringIdx * lane + 1, column * 0.8, lane - 2);
+      ctx.fillRect(note.step * column + 1, note.stringIdx * lane + 1, Math.max(1, column * noteLength(note) - 2), lane - 2);
     }
 
     // Playhead line
@@ -2866,9 +2898,12 @@ ${measuresXml}  </part>
 
     // Seek within the four-bar overview
     document.getElementById('recordWaveformWrap').addEventListener('click', (e) => {
+      if (state.isRecording) return;
+      if (state.isPlaying) releaseTransport();
       const rect = e.currentTarget.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(0.99, (e.clientX - rect.left) / rect.width));
       state.playheadStep = Math.floor(ratio * 64);
+      if (state.isPlaying) return scheduleTransportTick();
       updateTransportPosDisplay();
       renderTabStaff();
     });
@@ -2892,6 +2927,18 @@ ${measuresXml}  </part>
       }
     });
 
+    const lengthSelect = document.getElementById('noteLength');
+    for (const [ticks] of LENGTHS) lengthSelect.add(new Option(lengthLabel(ticks), ticks));
+    lengthSelect.addEventListener('change', () => {
+      const note = state.notes.find(n => n.id === state.selectedNoteId);
+      if (!note) return;
+      for (const n of state.notes) {
+        if (n.step === note.step) n.length = Number(lengthSelect.value);
+      }
+      renderTabStaff();
+      renderNoteInspector();
+    });
+
     document.querySelectorAll('#techBtnGroup .tech-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const note = state.notes.find(n => n.id === state.selectedNoteId);
@@ -2899,6 +2946,7 @@ ${measuresXml}  </part>
         note.tech = btn.dataset.tech;
         const midi = state.tuningMidis[note.stringIdx] + note.fret;
         audio.pluck(midi, { stringIdx: note.stringIdx, tech: note.tech, duration: 1.1 });
+        renderFretboard('recordFretboard', 'record');
         renderTabStaff();
         renderNoteInspector();
         updateTakeStats();

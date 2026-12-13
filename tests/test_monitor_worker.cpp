@@ -6,10 +6,13 @@
 #include "MonitorHostClient.h"
 #include <choralim/core/rt_safety.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <thread>
+#include <vector>
 
 namespace choralim::app {
 struct MonitorClientTest {
@@ -33,10 +36,12 @@ struct MonitorClientTest {
         return client.queue_.empty()
             && client.channel_->block()->ackCommandSeq.load(std::memory_order_acquire) >= client.sentSeq_;
     }
-    static void connect(MonitorHostClient& client, host::MonitorShmBlock& shm)
+    static void connect(MonitorHostClient& client, host::MonitorShmBlock& shm, int delay = 128, int fadeSamples = 32)
     {
         client.rtShm_ = &shm;
-        client.rtDelay_ = 128;
+        client.rtDelay_ = delay;
+        client.rtFadeSamples_ = fadeSamples;
+        client.rtGeneration_ = 1;
         client.rtEngaged_.store(true);
         shm.workerReadyForAudio.store(1);
     }
@@ -638,5 +643,467 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     out = dry;
     CHECK_FALSE(client.processRt(dry.data(), out.data(), nullptr, 128));
     CHECK(out == dry);
+}
+
+TEST_CASE("Missed worker deadlines fade smoothly to silence without clicks, stale replay, or dry leak", "[monitor]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    for (const int blockSize : { 32, 64, 128 }) {
+        auto shm = std::make_unique<host::MonitorShmBlock>();
+        MonitorHostClient client;
+        const int fadeLen = 32;
+        MonitorClientTest::connect(client, *shm, blockSize, fadeLen);
+
+        std::vector<float> dry(static_cast<std::size_t>(blockSize), 0.35f);
+        std::vector<float> outL(static_cast<std::size_t>(blockSize), 0.35f);
+        std::vector<float> outR(static_cast<std::size_t>(blockSize), 0.35f);
+
+        auto completeWorker = [&](float wetL, float wetR, std::uint32_t numSamples) {
+            for (std::uint32_t i = 0; i < numSamples; ++i) {
+                shm->outputLeft[i] = wetL;
+                shm->outputRight[i] = wetR;
+            }
+            shm->responseNumSamples = numSamples;
+            shm->responseGeneration = 1;
+            shm->responseSeq.store(shm->requestSeq.load(std::memory_order_acquire), std::memory_order_release);
+        };
+
+        choralim::core::resetRealTimeAllocationCount();
+        {
+            const choralim::core::RTAllocGuard guard;
+
+            // Block 0: clean pipeline fill -> silence, submits seq 1.
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            CHECK(std::all_of(outL.begin(), outL.end(), [](float v) { return v == 0.0f; }));
+
+            // Block 1: worker delivers loud steady wet audio (+0.8 L, -0.6 R) on time.
+            completeWorker(0.8f, -0.6f, static_cast<std::uint32_t>(blockSize));
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            CHECK(outL.front() == 0.8f);
+            CHECK(outL.back() == 0.8f);
+            CHECK(outR.back() == -0.6f);
+
+            // Block 2: worker misses deadline (responseSeq still 1, requestSeq is 2).
+            // Must NOT leak dry (0.35), must ramp smoothly from (+0.8, -0.6) to (0.0, 0.0).
+            std::fill(outL.begin(), outL.end(), 0.35f);
+            std::fill(outR.begin(), outR.end(), 0.35f);
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            const int expectedFade = std::min(blockSize, fadeLen);
+            const float maxAllowedStepL = 0.8f / static_cast<float>(expectedFade) + 1e-5f;
+            const float maxAllowedStepR = 0.6f / static_cast<float>(expectedFade) + 1e-5f;
+            float prevL = 0.8f;
+            float prevR = -0.6f;
+            for (int i = 0; i < blockSize; ++i) {
+                const auto idx = static_cast<std::size_t>(i);
+                CHECK(std::abs(outL[idx] - prevL) <= maxAllowedStepL);
+                CHECK(std::abs(outR[idx] - prevR) <= maxAllowedStepR);
+                prevL = outL[idx];
+                prevR = outR[idx];
+            }
+            CHECK(outL.back() == 0.0f);
+            CHECK(outR.back() == 0.0f);
+
+            // Block 3: second consecutive missed block stays exact digital silence.
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            CHECK(std::all_of(outL.begin(), outL.end(), [](float v) { return v == 0.0f; }));
+            CHECK(std::all_of(outR.begin(), outR.end(), [](float v) { return v == 0.0f; }));
+
+            // Block 4: worker finally finishes the STALE seq 2 with sentinel (+0.95, -0.95).
+            // Stale block must be discarded (never replayed); fresh seq 3 is submitted.
+            completeWorker(0.95f, -0.95f, static_cast<std::uint32_t>(blockSize));
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            CHECK(std::all_of(outL.begin(), outL.end(), [](float v) { return v == 0.0f; }));
+            CHECK(std::all_of(outR.begin(), outR.end(), [](float v) { return v == 0.0f; }));
+            CHECK(shm->requestSeq.load() == 3);
+
+            // Block 5: worker finishes fresh seq 3 on time (+0.8, -0.6).
+            // Must smoothly fade back in from 0.0 without a hard step.
+            completeWorker(0.8f, -0.6f, static_cast<std::uint32_t>(blockSize));
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            prevL = 0.0f;
+            prevR = 0.0f;
+            for (int i = 0; i < blockSize; ++i) {
+                const auto idx = static_cast<std::size_t>(i);
+                CHECK(std::abs(outL[idx] - prevL) <= maxAllowedStepL);
+                CHECK(std::abs(outR[idx] - prevR) <= maxAllowedStepR);
+                prevL = outL[idx];
+                prevR = outR[idx];
+            }
+            CHECK(std::abs(outL.back() - 0.8f) < 1e-5f);
+            CHECK(std::abs(outR.back() - (-0.6f)) < 1e-5f);
+
+            // Block 6: worker replies on time with an empty/parked block (responseNumSamples == 0).
+            // Must fade smoothly to silence rather than hard-cutting.
+            completeWorker(0.0f, 0.0f, 0);
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            prevL = 0.8f;
+            prevR = -0.6f;
+            for (int i = 0; i < blockSize; ++i) {
+                const auto idx = static_cast<std::size_t>(i);
+                CHECK(std::abs(outL[idx] - prevL) <= maxAllowedStepL);
+                CHECK(std::abs(outR[idx] - prevR) <= maxAllowedStepR);
+                prevL = outL[idx];
+                prevR = outR[idx];
+            }
+            CHECK(outL.back() == 0.0f);
+            CHECK(outR.back() == 0.0f);
+
+            // Block 7: worker resumes normal output -> smooth fade-in again.
+            completeWorker(0.8f, -0.6f, static_cast<std::uint32_t>(blockSize));
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), blockSize));
+            prevL = 0.0f;
+            prevR = 0.0f;
+            for (int i = 0; i < blockSize; ++i) {
+                const auto idx = static_cast<std::size_t>(i);
+                CHECK(std::abs(outL[idx] - prevL) <= maxAllowedStepL);
+                CHECK(std::abs(outR[idx] - prevR) <= maxAllowedStepR);
+                prevL = outL[idx];
+                prevR = outR[idx];
+            }
+            CHECK(std::abs(outL.back() - 0.8f) < 1e-5f);
+        }
+        CHECK(choralim::core::getRealTimeAllocationCount() == 0);
+    }
+
+    // Short callbacks (16 samples on a 64-sample delay) place the recovery fade-in on the actual
+    // first returning wet samples and span across consecutive short blocks cleanly.
+    {
+        auto shm = std::make_unique<host::MonitorShmBlock>();
+        MonitorHostClient client;
+        MonitorClientTest::connect(client, *shm, 64, 32);
+
+        std::array<float, 16> dry {}, outL {}, outR {};
+        dry.fill(0.25f);
+
+        auto completeShort = [&](float wet) {
+            for (int i = 0; i < 16; ++i) {
+                shm->outputLeft[i] = wet;
+                shm->outputRight[i] = wet;
+            }
+            shm->responseNumSamples = 16;
+            shm->responseGeneration = 1;
+            shm->responseSeq.store(shm->requestSeq.load(), std::memory_order_release);
+        };
+
+        // Submit seq 1, miss seq 1, then discard stale seq 1 and stream fresh 16-sample blocks.
+        REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), 16));
+        REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), 16)); // late -> arms fade-in
+        completeShort(0.9f); // stale
+        REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), 16)); // discards stale, submits seq 2
+
+        // Collect the next 8 short blocks (128 samples): first 48 samples fill the 64-sample pipeline
+        // (silence), then samples 48..79 ramp smoothly from 0 -> 0.8 across two 16-sample blocks.
+        std::vector<float> recovered;
+        for (int b = 0; b < 8; ++b) {
+            completeShort(0.8f);
+            REQUIRE(client.processRt(dry.data(), outL.data(), outR.data(), 16));
+            recovered.insert(recovered.end(), outL.begin(), outL.end());
+        }
+        float prev = 0.0f;
+        for (const float s : recovered) {
+            CHECK(std::abs(s - prev) <= (0.8f / 32.0f + 1e-5f));
+            prev = s;
+        }
+        CHECK(std::abs(recovered.back() - 0.8f) < 1e-5f);
+    }
+}
+
+TEST_CASE("Low-latency 32 and 64 frame monitor buffers stay accurate across active streaming and idle resume",
+          "[monitor][fixture]")
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
+    if (path.isEmpty())
+        SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    MonitorHostClient client;
+    auto waitUntilSettled = [&]() {
+        const auto until = std::chrono::steady_clock::now() + 8s;
+        while (std::chrono::steady_clock::now() < until) {
+            MonitorClientTest::tick(client);
+            const auto st = client.state();
+            if (MonitorClientTest::caughtUp(client) && st["status"].toString() != "loading")
+                return st;
+            std::this_thread::sleep_for(5ms);
+        }
+        return client.state();
+    };
+    auto waitWorkerReady = [&]() {
+        const auto until = std::chrono::steady_clock::now() + 1s;
+        while (!MonitorClientTest::ready(client) && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(1ms);
+        REQUIRE(MonitorClientTest::ready(client));
+    };
+
+    client.setStreamFormat(48000.0, 32);
+    client.load(juce::File(path));
+    auto st = waitUntilSettled();
+    INFO(st["error"].toString().toStdString());
+    REQUIRE(st["status"].toString() == "active");
+
+    for (const int blockSize : { 32, 64 }) {
+        client.setStreamFormat(48000.0, blockSize);
+        st = waitUntilSettled();
+        REQUIRE(st["status"].toString() == "active");
+        CHECK(static_cast<int>(st["pipelineSamples"]) == blockSize);
+        CHECK(std::abs(client.insertDelayMs() - static_cast<double>(blockSize) / 48.0) < 0.001);
+
+        std::vector<float> dry(static_cast<std::size_t>(blockSize), 0.0f);
+        std::vector<float> left(static_cast<std::size_t>(blockSize), 0.0f);
+        std::vector<float> right(static_cast<std::size_t>(blockSize), 0.0f);
+        const auto signal = [](int i) { return i < 0 ? 0.0f : static_cast<float>((i % 97) - 48) / 128.0f; };
+
+        auto runBurst = [&](int numBlocks) {
+            client.resetPipeline();
+            int pos = 0;
+            for (int b = 0; b < numBlocks; ++b) {
+                for (int i = 0; i < blockSize; ++i)
+                    dry[static_cast<std::size_t>(i)] = signal(pos + i);
+                REQUIRE(client.processRt(dry.data(), left.data(), right.data(), blockSize));
+                for (int i = 0; i < blockSize; ++i) {
+                    const auto idx = static_cast<std::size_t>(i);
+                    REQUIRE(dry[idx] == signal(pos + i));
+                    REQUIRE(std::abs(left[idx] - 0.5f * signal(pos + i - blockSize)) < 1e-6f);
+                    REQUIRE(std::abs(right[idx] - left[idx]) < 1e-6f);
+                }
+                pos += blockSize;
+                waitWorkerReady();
+            }
+        };
+
+        runBurst(16);
+        // Pause long enough for the worker to exit its active spin window into armed idle sleep,
+        // then verify it stays healthy and resumes cleanly without a multi-millisecond cold stall.
+        std::this_thread::sleep_for(80ms);
+        MonitorClientTest::tick(client);
+        REQUIRE(client.state()["status"].toString() == "active");
+        runBurst(16);
+    }
+
+    // Dry monitoring remains zero-delay when bypassed.
+    client.setBypassed(true);
+    CHECK(client.insertDelayMs() == 0.0);
+    CHECK(static_cast<int>(client.state()["pipelineSamples"]) == 0);
+    std::array<float, 32> dry {}, out {};
+    dry.fill(0.42f);
+    out = dry;
+    CHECK_FALSE(client.processRt(dry.data(), out.data(), nullptr, 32));
+    CHECK(out == dry);
+}
+
+TEST_CASE("Opt-in real-time cadence monitor latency and deadline benchmark", "[.][monitor-bench]")
+{
+    auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_MONITOR_BENCH_VST3", {});
+    if (path.isEmpty())
+        path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
+    if (path.isEmpty())
+        SKIP("Set CHORALIM_MONITOR_BENCH_VST3 (or CHORALIM_TEST_GAIN_VST3) to benchmark a VST3 effect.");
+
+    const double sampleRate = 48000.0;
+    const auto durationEnv = juce::SystemStats::getEnvironmentVariable("CHORALIM_MONITOR_BENCH_SECONDS", "2.0");
+    const double durationSec = std::clamp(durationEnv.getDoubleValue(), 0.25, 10.0);
+    const std::array<int, 3> blockSizes { 32, 64, 128 };
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    using Clock = std::chrono::steady_clock;
+
+    auto waitUntilTime = [](Clock::time_point target) {
+        for (;;) {
+            const auto now = Clock::now();
+            if (now >= target)
+                break;
+            const auto rem = target - now;
+            if (rem > 2ms)
+                std::this_thread::sleep_for(1ms);
+            else
+                std::this_thread::yield();
+        }
+    };
+
+    auto percentile = [](std::vector<double> v, double p) -> double {
+        if (v.empty())
+            return 0.0;
+        std::sort(v.begin(), v.end());
+        const auto idx = static_cast<std::size_t>(
+            std::clamp(std::floor(p * static_cast<double>(v.size() - 1)), 0.0, static_cast<double>(v.size() - 1)));
+        return v[idx];
+    };
+
+    auto synthBlock = [&](float* dst, int numSamples, std::uint64_t sampleOffset) {
+        // Synthesized silent-to-speakers test excitation (never routed to audio hardware):
+        // mild E2 + harmonic guitar-like tone (~ -18 dBFS) so amp/gate/cab stages stay exercised.
+        constexpr double kTwoPi = 6.28318530717958647692;
+        for (int i = 0; i < numSamples; ++i) {
+            const double t = static_cast<double>(sampleOffset + static_cast<std::uint64_t>(i)) / sampleRate;
+            const double s = 0.08 * std::sin(kTwoPi * 110.0 * t)
+                           + 0.04 * std::sin(kTwoPi * 220.0 * t)
+                           + 0.02 * std::sin(kTwoPi * 330.0 * t);
+            dst[i] = static_cast<float>(s);
+        }
+    };
+
+    std::printf("\n=== Choralim Monitor Benchmark (%s) ===\n", path.toRawUTF8());
+
+    // 1. Direct worker IPC round-trip latency at real-time block cadence.
+    {
+        Session session;
+        session.start();
+        auto& shm = *session.channel.block();
+        std::uint32_t gen = 1;
+        auto st = session.sendCommand(host::MonitorCommandType::LoadPlugin, path, 0, 0, 0, gen, sampleRate, 128);
+        INFO(st.errorMessage);
+        REQUIRE(st.status == host::MonitorStatusCode::Active);
+        std::uint64_t seq = 0;
+
+        for (const int blockSize : blockSizes) {
+            ++gen;
+            st = session.sendCommand(host::MonitorCommandType::ConfigureStream, {}, 0, 0, 0, gen, sampleRate,
+                                     static_cast<std::uint32_t>(blockSize));
+            REQUIRE(st.status == host::MonitorStatusCode::Active);
+
+            const double budgetUs = 1.0e6 * static_cast<double>(blockSize) / sampleRate;
+            const auto period = std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<double, std::micro>(budgetUs));
+            const int warmupBlocks = std::max(32, static_cast<int>(0.25 * sampleRate / blockSize));
+            const int measuredBlocks = std::max(64, static_cast<int>(durationSec * sampleRate / blockSize));
+            std::vector<double> rttUs;
+            rttUs.reserve(static_cast<std::size_t>(measuredBlocks));
+            int overBudget = 0;
+            std::uint64_t samplePos = 0;
+
+            auto nextTick = Clock::now() + 2ms;
+            for (int b = 0; b < warmupBlocks + measuredBlocks; ++b) {
+                waitUntilTime(nextTick);
+                nextTick += period;
+                if (Clock::now() > nextTick + period)
+                    nextTick = Clock::now() + period;
+
+                synthBlock(shm.inputMono, blockSize, samplePos);
+                samplePos += static_cast<std::uint64_t>(blockSize);
+                shm.requestNumSamples = static_cast<std::uint32_t>(blockSize);
+                shm.requestGeneration = gen;
+                const auto t0 = Clock::now();
+                shm.requestSeq.store(++seq, std::memory_order_release);
+
+                const auto deadline = t0 + 100ms;
+                while (shm.responseSeq.load(std::memory_order_acquire) != seq && Clock::now() < deadline) {
+                    // Tight poll in benchmark harness to measure true worker completion time.
+                }
+                const auto t1 = Clock::now();
+                REQUIRE(shm.responseSeq.load(std::memory_order_acquire) == seq);
+
+                if (b >= warmupBlocks) {
+                    const double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+                    rttUs.push_back(us);
+                    if (us > budgetUs)
+                        ++overBudget;
+                }
+            }
+
+            std::printf("[Worker RTT] 48k/%3d (budget %6.1f us) pluginLat=%d smp | "
+                        "p50=%6.1f us  p95=%6.1f us  p99=%6.1f us  max=%6.1f us | overBudget=%d/%d (%.2f%%)\n",
+                        blockSize,
+                        budgetUs,
+                        st.latencySamples,
+                        percentile(rttUs, 0.50),
+                        percentile(rttUs, 0.95),
+                        percentile(rttUs, 0.99),
+                        percentile(rttUs, 1.00),
+                        overBudget,
+                        measuredBlocks,
+                        100.0 * static_cast<double>(overBudget) / static_cast<double>(measuredBlocks));
+        }
+    }
+
+    // 2. End-to-end MonitorHostClient::processRt at real-time cadence.
+    {
+        MonitorHostClient client;
+        auto waitUntilSettled = [&]() {
+            const auto until = Clock::now() + 30s;
+            while (Clock::now() < until) {
+                MonitorClientTest::tick(client);
+                const auto st = client.state();
+                if (MonitorClientTest::caughtUp(client) && st["status"].toString() != "loading")
+                    return st;
+                std::this_thread::sleep_for(5ms);
+            }
+            return client.state();
+        };
+
+        client.setStreamFormat(sampleRate, 128);
+        client.load(juce::File(path));
+        auto st = waitUntilSettled();
+        INFO(st["error"].toString().toStdString());
+        REQUIRE(st["status"].toString() == "active");
+
+        std::array<float, 128> dry {}, left {}, right {};
+        for (const int blockSize : blockSizes) {
+            client.setStreamFormat(sampleRate, blockSize);
+            st = waitUntilSettled();
+            REQUIRE(st["status"].toString() == "active");
+
+            const double budgetUs = 1.0e6 * static_cast<double>(blockSize) / sampleRate;
+            const auto period = std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<double, std::micro>(budgetUs));
+            const int warmupBlocks = std::max(32, static_cast<int>(0.25 * sampleRate / blockSize));
+            const int measuredBlocks = std::max(64, static_cast<int>(durationSec * sampleRate / blockSize));
+
+            std::uint64_t samplePos = 0;
+            auto nextTick = Clock::now() + 2ms;
+
+            for (int b = 0; b < warmupBlocks; ++b) {
+                waitUntilTime(nextTick);
+                nextTick += period;
+                if (Clock::now() > nextTick + period)
+                    nextTick = Clock::now() + period;
+                synthBlock(dry.data(), blockSize, samplePos);
+                samplePos += static_cast<std::uint64_t>(blockSize);
+                REQUIRE(client.processRt(dry.data(), left.data(), right.data(), blockSize));
+            }
+
+            const auto startLate = static_cast<juce::int64>(client.state()["lateBlocks"]);
+            const auto startProc = static_cast<juce::int64>(client.state()["processedBlocks"]);
+            float prevSample = left[static_cast<std::size_t>(blockSize - 1)];
+            float maxStep = 0.0f;
+            float peakOut = 0.0f;
+
+            for (int b = 0; b < measuredBlocks; ++b) {
+                waitUntilTime(nextTick);
+                nextTick += period;
+                if (Clock::now() > nextTick + period)
+                    nextTick = Clock::now() + period;
+                synthBlock(dry.data(), blockSize, samplePos);
+                samplePos += static_cast<std::uint64_t>(blockSize);
+                REQUIRE(client.processRt(dry.data(), left.data(), right.data(), blockSize));
+                for (int i = 0; i < blockSize; ++i) {
+                    const float s = left[static_cast<std::size_t>(i)];
+                    maxStep = std::max(maxStep, std::abs(s - prevSample));
+                    peakOut = std::max(peakOut, std::abs(s));
+                    prevSample = s;
+                }
+                if ((b & 63) == 0)
+                    MonitorClientTest::tick(client);
+            }
+
+            const auto endState = client.state();
+            const auto lateDelta = static_cast<juce::int64>(endState["lateBlocks"]) - startLate;
+            const auto procDelta = static_cast<juce::int64>(endState["processedBlocks"]) - startProc;
+            std::printf("[Client  RT] 48k/%3d (budget %6.1f us) pipe=%d plugin=%d insertDelay=%.2f ms | "
+                        "proc=%lld late=%lld/%d (%.2f%%) peak=%.3f maxStep=%.4f\n",
+                        blockSize,
+                        budgetUs,
+                        static_cast<int>(endState["pipelineSamples"]),
+                        static_cast<int>(endState["latencySamples"]),
+                        client.insertDelayMs(),
+                        static_cast<long long>(procDelta),
+                        static_cast<long long>(lateDelta),
+                        measuredBlocks,
+                        100.0 * static_cast<double>(lateDelta) / static_cast<double>(measuredBlocks),
+                        peakOut,
+                        maxStep);
+        }
+    }
+    std::fflush(stdout);
 }
 } // namespace

@@ -1869,6 +1869,20 @@ button:disabled {
   pointer-events: none;
 }
 
+.tab-hold {
+  position: absolute;
+  pointer-events: none;
+  left: 50%;
+  height: 3px;
+  background: var(--ink-secondary);
+  opacity: 0.5;
+  z-index: 2;
+}
+.tab-step-cell:has(.selected) .tab-hold {
+  background: var(--accent-primary);
+  opacity: 1;
+}
+
 .tab-note-pill {
   position: relative;
   z-index: 3;

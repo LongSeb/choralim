@@ -168,7 +168,43 @@ const makeChain = (...slots) => ({
 });
 const amp = { name: "Amp", latencySamples: 128, bypassed: false };
 const echo = { name: "Delay", latencySamples: 12, bypassed: false };
+
+test("each rack row follows signal order and puts removal last in the tab sequence", async t => {
+  const { doc } = await studio(t, makeChain(amp, echo));
+  const rows = [...doc.querySelectorAll(".rack-chain > li")];
+  assert.deepEqual(rows.map(row => row.querySelector(".slot-open bdi").textContent), ["Amp", "Delay"]);
+  for (const row of rows)
+    assert.deepEqual([...row.querySelectorAll("button")].map(button => button.dataset.action),
+      ["bypass", "editor", "earlier", "later", "unload"]);
+});
 const room = { name: "Room", latencySamples: 0, bypassed: false };
+
+test("Signal uses the host round trip once and separates the FX share", async t => {
+  const { window, id, poll } = await studio(t, makeChain(amp));
+  const delay = id("monitorInsertLatency");
+  window.choralimMonitorLevels(0, 0, 48000, 12.25);
+  assert.equal(delay.textContent, "Est. round trip 12.3 ms · FX 4.00 ms");
+  assert.match(delay.title, /64 samples.*128 samples/);
+  await poll({ ...makeChain(amp), bypassed: true });
+  window.choralimMonitorLevels(0, 0, 48000, 8.25);
+  assert.equal(delay.textContent, "Est. round trip 8.3 ms");
+  window.choralimMonitorLevels(0, 0, 48000, null);
+  assert.equal(delay.textContent, "");
+});
+
+test("device overruns and late FX blocks stay separate and clear on reset", async t => {
+  const { doc, poll } = await studio(t);
+  const timing = doc.querySelector(".rack-timing");
+  assert.equal(timing.textContent, "");
+  await poll({ ...empty, deviceXRuns: 1 });
+  assert.equal(timing.textContent, "1 I/O overrun");
+  await poll({ ...makeChain(amp), deviceXRuns: 3, lateBlocks: 5 });
+  assert.equal(timing.textContent, "3 I/O overruns · 5 late FX blocks");
+  assert.match(timing.title, /increase the buffer/);
+  await poll({ ...active, deviceXRuns: 0, lateBlocks: 0 });
+  assert.equal(timing.textContent, "");
+  assert.equal(timing.title, "");
+});
 
 test("slot switches and global bypass stay independent and the buffer is counted once", async t => {
   const { id, doc, action, click, calls, window, respond } = await studio(t, makeChain(amp, echo, room));

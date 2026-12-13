@@ -64,6 +64,7 @@
       <div class="rack-header">
         <h2 id="monitorRackTitle">Monitor effects</h2>
         <span class="rack-count mono"></span>
+        <span class="rack-timing mono"></span>
         <button type="button" class="btn-hairline" data-action="bypass" aria-pressed="false"
                 aria-keyshortcuts="Control+Shift+B Meta+Shift+B" hidden>Bypass all</button>
         <button type="button" class="btn-hairline" data-action="choose" aria-disabled="true">Add VST3…</button>
@@ -89,6 +90,7 @@
     const notice = rack.querySelector(".rack-notice");
     const error = rack.querySelector(".insert-error");
     const counter = rack.querySelector(".rack-count");
+    const timing = rack.querySelector(".rack-timing");
     const chain = rack.querySelector(".rack-chain");
     const choose = rack.querySelector('[data-action="choose"]');
     const bypass = rack.querySelector('[data-action="bypass"]');
@@ -106,6 +108,7 @@
     let trace;
     let focusNext;
     let sampleRate = 0;
+    let roundTripMs = null;
 
     function setText(element, value) {
       if (element.textContent !== value) element.textContent = value;
@@ -119,25 +122,25 @@
       const item = document.createElement("li");
       item.dataset.index = index;
       item.innerHTML = `
-        <div class="slot-top">
+        <div class="slot-switch">
           <span class="slot-number mono">${String(index + 1).padStart(2, "0")}</span>
           <button type="button" class="slot-power mono" data-action="bypass" role="switch">
             <span class="slot-lamp" aria-hidden="true"></span><span></span>
           </button>
-          <span class="slot-delay mono"></span>
-          <button type="button" data-action="unload">
-            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4 4l8 8m0-8-8 8"/></svg>
-          </button>
         </div>
+        <button type="button" class="slot-open" data-action="editor">
+          <bdi></bdi><span>Open editor</span>
+        </button>
+        <span class="slot-delay mono"></span>
         <div class="slot-body">
-          <button type="button" class="slot-open" data-action="editor">
-            <bdi></bdi><span>Open editor</span>
-          </button>
           <button type="button" data-action="earlier">
-            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M13 8H3m5-5L3 8l5 5"/></svg>
+            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 13V3m-5 5 5-5 5 5"/></svg>
           </button>
           <button type="button" data-action="later">
-            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8h10M8 3l5 5-5 5"/></svg>
+            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3v10m-5-5 5 5 5-5"/></svg>
+          </button>
+          <button type="button" data-action="unload">
+            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4 4l8 8m0-8-8 8"/></svg>
           </button>
         </div>`;
       chain.append(item);
@@ -185,6 +188,16 @@
       const delay = buffer + latencySamples;
       const ms = sampleRate > 0 ? (delay * 1000 / sampleRate).toFixed(2) + " ms · " : "";
       const audible = state.status === "active" && !state.bypassed && slots.some(slot => !slot.bypassed);
+      if (roundTripMs > 0 && sampleRate > 0) {
+        // The host already included the effects in its estimate. The FX figure is a breakdown.
+        const fx = audible && validDelay(latencySamples);
+        setText(latency, "Est. round trip " + roundTripMs.toFixed(1) + " ms" +
+          (fx ? " · FX " + (delay * 1000 / sampleRate).toFixed(2) + " ms" : ""));
+        latency.title = fx
+          ? "Includes " + samples(buffer) + " for the monitor buffer and " + samples(latencySamples) + " for effects."
+          : "Estimated input and output device delay.";
+        return;
+      }
       setText(latency, audible && validDelay(latencySamples)
         ? (buffer ? "Insert delay" : "Plug-in latency") + " · " + ms + samples(delay) : "");
       latency.title = latency.textContent
@@ -215,6 +228,14 @@
       setText(error, state.error || "");
       error.hidden = !state.error;
       setText(counter, slots.length + " / " + max);
+      const trouble = [];
+      if (Number.isSafeInteger(state.deviceXRuns) && state.deviceXRuns > 0)
+        trouble.push(state.deviceXRuns + (state.deviceXRuns === 1 ? " I/O overrun" : " I/O overruns"));
+      if (Number.isSafeInteger(state.lateBlocks) && state.lateBlocks > 0)
+        trouble.push(state.lateBlocks + (state.lateBlocks === 1 ? " late FX block" : " late FX blocks"));
+      setText(timing, trouble.join(" · "));
+      timing.title = trouble.length ? timing.textContent +
+        ". If these counts keep rising, increase the buffer one step in Audio I/O or bypass effects." : "";
       setText(choose, unavailable ? "Retry" : "Add VST3…");
       choose.setAttribute("aria-disabled", String(busy || slots.length >= max && !unavailable));
       choose.title = unavailable ? "Check the plug-in host" : slots.length >= max
@@ -322,9 +343,10 @@
         trace = makeTrace(workspace);
         setText(label, "Checking plug-in host…");
       }
-      window.choralimMonitorLevels = (peak, rms, rate = 0) => {
-        if (sampleRate !== rate) {
+      window.choralimMonitorLevels = (peak, rms, rate = 0, estimate = null) => {
+        if (sampleRate !== rate || roundTripMs !== estimate) {
           sampleRate = rate;
+          roundTripMs = estimate;
           if (state) renderLatency();
         }
         trace(peak, rms);

@@ -94,6 +94,13 @@ std::vector<std::uint8_t> TabDocument::writeMidi(const GuitarProfile& tuning, in
         for (const auto& note : notes_) {
             if (!note.position || note.position->stringNumber != s)
                 continue;
+            if (note.technique == "x") {
+                if (active >= 0) {
+                    release(std::min(end, ticks(note.onsetSec)));
+                    active = -1;
+                }
+                continue;
+            }
             const auto start = ticks(note.onsetSec);
             if (active >= 0)
                 release(std::min(end, start)); // a re-strike ends the old note first

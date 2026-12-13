@@ -23,14 +23,16 @@ struct PrintedScore {
     // Optional grayscale header raster for scripts requiring platform font
     // shaping. It covers the first 523 x 56 points above the tuning line.
     std::vector<std::uint8_t> heading;
+    bool keepLeadIn = false; // Align the downbeat to recording time zero.
     static constexpr int headingWidth = 2092;
     static constexpr int headingHeight = 224;
     static constexpr int minBpm = 20;
     static constexpr int maxBpm = 400;
 
-    // Offline only. Renders optional staff, TAB frets, and TabNote::technique
-    // annotations ("h", "p", "/", "\\", "b", "~", "PM"). Throws on invalid
-    // tuning, tempo (minBpm..maxBpm), meter (3 or 4 beats/bar), or empty notes.
+    // Offline only. Renders optional staff, TAB frets, rhythmic stems/beams,
+    // and TabNote::technique annotations ("h", "p", "/", "\\", "b", "~", "PM",
+    // "x"). Throws on invalid tuning, tempo (minBpm..maxBpm), meter (3 or 4
+    // beats/bar), or empty notes.
     std::vector<std::uint8_t> pdf() const;
 };
 

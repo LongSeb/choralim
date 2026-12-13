@@ -186,6 +186,13 @@ private:
     int rtHead_ = 0;
     int rtDelay_ = 0;
     int rtPending_ = 0;
+    int rtFadeSamples_ = 32;
+    int rtFadeInTotal_ = 0;
+    int rtFadeInRemaining_ = 0;
+    float rtLastOutL_ = 0.0f;
+    float rtLastOutR_ = 0.0f;
+    bool rtDropPending_ = false;
+    bool rtNeedsFadeIn_ = false;
     host::MonitorShmBlock* rtShm_ = nullptr;
     std::uint32_t rtGeneration_ = 0;
     std::uint64_t rtLastSeq_ = 0;

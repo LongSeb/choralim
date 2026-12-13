@@ -51,7 +51,10 @@ select {
   font-feature-settings: "zero" 1;
 }
 
-.sr-only {
+.sr-only,
+.theme-btn > span:last-child,
+#takeTransport[data-phase="ready"] #takePhase,
+.subbar-left:has(.take-picker:not([hidden])) .subbar-title {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -123,7 +126,7 @@ select {
   justify-content: space-between;
   gap: var(--space-3);
   padding: 0 var(--space-5);
-  background-color: var(--surface-1);
+  background-color: var(--surface-recessed);
   border-bottom: 1px solid var(--border-hairline);
   z-index: var(--z-topbar);
 }
@@ -196,7 +199,7 @@ select {
   padding: 0 13px;
   background-color: transparent;
   border: none;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   cursor: pointer;
   white-space: nowrap;
   transition: color var(--dur-instant) var(--ease-snap),
@@ -204,7 +207,7 @@ select {
 }
 
 .ws-tab:hover {
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
   background-color: var(--hw-hover-tint);
 }
 
@@ -219,7 +222,7 @@ select {
   right: 0;
   bottom: 0;
   height: 2px;
-  background: var(--accent-primary-ramp);
+  background: var(--accent-primary);
 }
 
 .ws-tab-index {
@@ -236,7 +239,7 @@ select {
 
 .ws-tab-label {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   letter-spacing: -0.005em;
 }
@@ -630,6 +633,13 @@ select {
   gap: var(--space-2);
 }
 
+.io-field-row-head .btn-hairline {
+  margin-right: auto;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
 .io-field-label {
   font-size: 9.5px;
   font-weight: 600;
@@ -651,6 +661,12 @@ select {
   background-color: var(--surface-recessed);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-xs);
+}
+
+/* CoreAudio can expose 65 sizes. Keep Apply within reach on laptop screens. */
+#ioBufferSizeGroup {
+  max-height: 118px;
+  overflow-y: auto;
 }
 
 .io-hint {
@@ -896,19 +912,15 @@ select {
   display: inline-flex;
   align-items: center;
   height: 28px;
-  padding: 2px;
-  gap: 2px;
-  background-color: var(--surface-recessed);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-xs);
 }
 
 .theme-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   background-color: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
@@ -923,18 +935,17 @@ select {
 }
 
 .theme-btn:hover {
-  color: var(--ink-secondary);
+  background-color: var(--surface-4);
 }
 
-.theme-btn.is-active {
-  background-color: var(--surface-4);
-  border-color: var(--border-hairline-accent);
-  color: var(--ink-primary);
+.theme-btn.is-active .theme-swatch {
+  outline: 1px solid var(--accent-primary);
+  outline-offset: 3px;
 }
 
 .theme-swatch {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
   border-radius: var(--radius-round);
   flex-shrink: 0;
 }
@@ -3549,7 +3560,8 @@ select.cal-trace-tag {
 
 #tabEditor { flex: none; }
 
-#workspace-tablature .take-footer { display: none; }
+#workspace-tablature .take-footer,
+.take-footer:has(#projectHint:empty):has(#takeOpen[hidden]) { display: none; }
 
 #workspace-record .workspace-subbar,
 #workspace-tablature .workspace-subbar {
@@ -3559,6 +3571,40 @@ select.cal-trace-tag {
   padding-block: 6px;
   gap: var(--space-2);
 }
+
+/* Keep file commands together and leave the accent for transport and edits. */
+.workspace-subbar:has(.take-picker:not([hidden])) .subbar-sep { display: none; }
+.workspace-subbar .take-picker:not([hidden]) {
+  border-color: var(--border-hairline);
+  background-color: var(--surface-2);
+  font-weight: 600;
+}
+.workspace-subbar .take-picker:not([hidden]):hover { border-color: var(--border-bright); }
+.workspace-subbar .btn-hairline:not(#takeMonitor),
+.workspace-subbar :is(#recordProject, #tabProject):not(:disabled),
+#takeTransport :is(#takeReplay, #takeWav) {
+  background: transparent;
+  color: var(--ink-secondary);
+  border-color: transparent;
+  font-weight: 500;
+}
+.workspace-subbar .btn-hairline:not(#takeMonitor):hover:enabled,
+.workspace-subbar :is(#recordProject, #tabProject):hover:enabled,
+#takeTransport :is(#takeReplay, #takeWav):hover:enabled {
+  color: var(--ink-primary);
+  background-color: var(--surface-4);
+  border-color: var(--border-hairline);
+}
+.workspace-subbar :is(#recordProject, #tabProject):not(:disabled) {
+  color: var(--ink-primary);
+  border-color: var(--border-emphasis);
+}
+.workspace-subbar #tabTools {
+  gap: 0;
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--border-emphasis);
+}
+.workspace-subbar #tabTools button { padding-inline: var(--space-2); }
 
 #takeMonitor {
   min-width: 104px;
@@ -3606,7 +3652,8 @@ select.cal-trace-tag {
 }
 
 .take-controls {
-  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--surface-2);
+  border-bottom: 1px solid var(--border-emphasis);
   min-height: 52px;
 }
 
@@ -3629,7 +3676,21 @@ select.cal-trace-tag {
   color: var(--telemetry-clip);
 }
 
-#takePlay { min-width: 82px; }
+#takeTransport[data-phase="ready"] #takeWav { margin-left: auto; }
+
+#takePlay {
+  min-width: 82px;
+  margin-left: calc(-1 * var(--space-2) - 1px);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: var(--surface-4);
+  font-weight: 600;
+}
+#takeStart { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+#takeTransport :is(#takePlay, #takeStart):is(:hover, :focus-visible):enabled {
+  position: relative;
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-wash);
+}
 #takePlay svg { color: var(--accent-primary); }
 #takeReplay { min-width: 112px; }
 #takeReplay svg { color: var(--ink-secondary); }
@@ -3639,15 +3700,24 @@ select.cal-trace-tag {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-left: 8px;
+  margin-inline: var(--space-2);
+  padding-inline: var(--space-3);
+  border-inline: 1px solid var(--border-emphasis);
   font-size: 20px;
   letter-spacing: -.04em;
 }
 
 #takeLimit {
-  color: var(--ink-muted);
+  color: var(--ink-muted-elevated);
   font-size: 12px;
   letter-spacing: normal;
+}
+
+@media (max-width: 1120px) {
+  #takePlay { margin-left: -6px; }
+  .take-clock { margin-inline: var(--space-1); padding-inline: 0; border: 0; }
+  .workspace-subbar #tabTools button { padding-inline: 5px; }
+  .workspace-subbar #tabTools { padding-right: var(--space-1); }
 }
 
 .take-strings {
@@ -3670,6 +3740,10 @@ select.cal-trace-tag {
 #takeStringHint {
   color: var(--ink-muted);
   font-size: 11.5px;
+}
+
+@media (max-width: 1240px) {
+  #takeStringHint { display: none; }
 }
 
 .timeline-tools,
@@ -3851,23 +3925,33 @@ select.cal-trace-tag {
 }
 #timelineHint .btn-ghost-xs:hover { color: var(--ink-primary); }
 #timelineHint #zoomRange { color: var(--accent-primary-soft); }
-#takePrompt {
-  z-index: 4;
-  align-self: center;
-  margin-left: 58px;
-  max-width: calc(100% - 72px);
-  gap: var(--space-3);
-  padding: var(--space-6);
+/* Keep the whole timeline visible while tracking. */
+.timeline-stage:has(#takePrompt:not([hidden])) {
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
 }
-
-#takeTitle { font-size: 22px; }
-#takeHint { font-size: 13px; color: var(--ink-secondary); }
+#scoreScroll { grid-row: 1 / 2; }
+#takePrompt {
+  grid-row: 2;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--border-hairline);
+  background: var(--surface-2);
+  text-align: left;
+}
+#takeTitle { font-size: 13px; }
+#takeHint { font-size: 12px; color: var(--ink-secondary); }
 
 #takeRecord {
-  min-height: 36px;
-  margin-top: var(--space-2);
+  min-width: 182px;
   gap: 10px;
   font-size: 13px;
+}
+@media (max-width: 1000px) {
+  #takeRecord { min-width: 138px; padding-inline: var(--space-2); font-size: 12px; }
+  #takeRecord kbd { display: none; }
 }
 
 #takeRecord::before {
@@ -3979,6 +4063,7 @@ select.cal-trace-tag {
 }
 
 [data-phase="recording"] .take-playhead { color: var(--telemetry-clip); }
+[data-phase="recording"] .take-lane { background-color: var(--timeline-wave-wash); }
 
 .take-footer {
   justify-content: space-between;
@@ -4304,10 +4389,6 @@ select.cal-trace-tag {
 }
 
 @media (max-width: 1320px) {
-  .brand-wordmark {
-    display: none;
-  }
-
   .ws-tab {
     padding: 0 10px;
   }
@@ -4357,14 +4438,8 @@ select.cal-trace-tag {
 }
 
 @media (max-width: 1090px) {
-  .theme-btn span:last-child {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .theme-swatch { width: 9px; height: 9px; }
+  .brand-wordmark { display: none; }
+  .ws-tab-label { font-size: 12px; }
 }
 
 @media (max-width: 960px) {
@@ -4375,7 +4450,6 @@ select.cal-trace-tag {
 
 @media (max-width: 820px) {
   .topbar-left .brand-lockup, .meter-readout { display: none; }
-  .io-telemetry-text { max-width: 85px; overflow: hidden; text-overflow: ellipsis; }
 }
 
 @media (max-height: 675px) {

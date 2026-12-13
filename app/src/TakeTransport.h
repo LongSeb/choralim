@@ -543,6 +543,33 @@ public:
         return static_cast<double>(pos) / sr;
     }
 
+    /// Message thread only. Clear the destination when starting a new take.
+    /// The audio callback publishes an immutable prefix with a release store
+    /// after each copy. Never scan the unfinished bin or rescan older audio.
+    void appendRecordingPeaks(std::vector<float>& peaks) const
+    {
+        if (!isRecording())
+            return;
+        const auto written = writtenSamples_.load(std::memory_order_acquire);
+        const double samplesPerBin = sampleRate() / 20.0;
+        if (!(samplesPerBin >= 1.0))
+            return;
+        const auto boundary = [samplesPerBin](std::size_t i) {
+            return static_cast<std::size_t>(std::round(static_cast<double>(i) * samplesPerBin));
+        };
+        auto begin = boundary(peaks.size());
+        for (;;) {
+            const auto end = boundary(peaks.size() + 1);
+            if (end > written)
+                break;
+            float peak = 0;
+            for (auto i = begin; i < end; ++i)
+                peak = std::max(peak, std::abs(samples_[i]));
+            peaks.push_back(std::min(peak, 1.0f));
+            begin = end;
+        }
+    }
+
     /// Returns a standalone copy of the active (possibly edited) mono timeline once recording has stopped
     /// (including after reaching the bounded duration limit or while playing back).
     /// Returns an empty vector while recording is still active or when no audio is stored.
@@ -953,6 +980,10 @@ public:
 
     public:
         double durationSeconds() const noexcept { return rate > 0 ? static_cast<double>(length) / rate : 0; }
+        double positionSeconds() const noexcept { return rate > 0 ? static_cast<double>(cursor) / rate : 0; }
+        double sampleRate() const noexcept { return rate; }
+        // exchangeStoppedTake trims both vectors to their logical lengths.
+        const std::vector<float>& renderedSamples() const noexcept { return modified ? edited : samples; }
         std::size_t bytes() const noexcept { return (samples.capacity() + edited.capacity()) * sizeof(float); }
     };
 

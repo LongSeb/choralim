@@ -68,11 +68,13 @@ public:
     static constexpr int kMaxBeatsPerBar = 12;
 
     TabDocument(int stringCount, std::vector<TranscribedNote> notes);
+    /// Optional attack marks follow the solved note order and start with empty edit history.
     TabDocument(int stringCount,
                 std::vector<TranscribedNote> notes,
                 double sampleRate,
                 std::size_t sourceSamples,
-                std::size_t maxSamples = 0);
+                std::size_t maxSamples = 0,
+                std::vector<std::string> techniques = {});
     /// Restores a single-clip timeline document from saved rendered audio metadata and active notes.
     /// Rebuilds chords, leaves undo/redo empty, and advances note IDs past all restored IDs.
     static TabDocument restore(int stringCount,
@@ -103,7 +105,9 @@ public:
     bool hasTimeline() const noexcept { return sampleRate_ > 0.0 && !clips_.empty(); }
 
     void edit(int id, TabPosition position);
-    void setTechnique(int id, std::string technique);
+    /// Return false when the requested value is already in effect and history is unchanged.
+    bool setTechnique(int id, std::string technique);
+    bool setDuration(int id, double durationSeconds);
     int insert(double onsetSec, double offsetSec, TabPosition position);
     void remove(int id);
 
@@ -151,6 +155,11 @@ private:
         std::string before;
         std::string after;
     };
+    struct DurationEditRecord {
+        int noteId = 0;
+        double beforeOffsetSec = 0.0;
+        double afterOffsetSec = 0.0;
+    };
     struct ChordChange {
         int noteId = 0;
         int before = 0;
@@ -175,7 +184,11 @@ private:
         TimelineSnapshot before;
         TimelineSnapshot after;
     };
-    using HistoryEntry = std::variant<TabEditRecord, TechniqueEditRecord, NoteInsertRecord, TimelineEditRecord>;
+    using HistoryEntry = std::variant<TabEditRecord,
+                                      TechniqueEditRecord,
+                                      DurationEditRecord,
+                                      NoteInsertRecord,
+                                      TimelineEditRecord>;
 
     struct Clipboard {
         std::vector<TimelineClip> clips;

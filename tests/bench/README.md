@@ -211,6 +211,8 @@ Misses and extra notes reduce F1. String and fret accuracy is undefined without 
 
 For a player's view of the result, `exactNoteRecall` counts correct pitch, string and fret matches divided by **all reference notes**, including missed notes. `exactNotePrecision` divides the same count by **all notes written into the tab**. Their harmonic mean is `exactNoteF1`. For example, writing four positions for each of two plucks with one correct position per pluck yields 100% exact recall, 25% exact precision and 40% exact F1.
 
+`exactNoteWithReleaseF1` also requires the note to end within 50 ms or 20% of the reference duration, whichever is larger. A held bass note cut short by a melody attack loses credit here even if the pitch and fret are right. `releaseAccuracy`, `earlyReleases` and `lateReleases` use the same onset and pitch pairs. These metrics check transcription before PDF quantization.
+
 `extraNotes` and `missedNotes` count unmatched predictions and references after one-to-one onset and pitch matching. A wrong pitch can contribute to both counts. `alternateMatches` counts pitch matches where the correct position appears among the suggested alternatives. These diagnostics leave the three gates unchanged.
 
 `highConfidencePositionAccuracy` measures how often the primary fingering is correct among matched pitches that meet the editor's 85% confidence threshold. The report includes the numerator and denominator so a small sample is visible. Estimates without confidence stay in the main scores and are excluded from this diagnostic.

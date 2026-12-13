@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "AudioEngine.h"
+#include "AudioRoutingPolicy.h"
+#include "CoreAudioRouting.h"
 #include "MonitorHostClient.h"
 
 #include <choralim/core/rt_safety.hpp>
 
 #include <algorithm>
-#include <cstring>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <span>
+#include <vector>
 
 namespace choralim::app {
 
@@ -44,6 +47,12 @@ AudioEngine::AudioEngine()
 #if CHORALIM_WITH_MONITOR
     monitor_ = std::make_unique<MonitorHostClient>();
 #endif
+#if JUCE_MAC
+    // Register our project-owned CoreAudio routing type before any AudioDeviceManager scan so
+    // split devices (distinct physical AudioDeviceIDs) always get continuous drift compensation
+    // and low-latency buffer defaults without modifying JUCE.
+    deviceManager_.addAudioDeviceType(createCoreAudioRoutingDeviceType());
+#endif
     // Device is not open until start() succeeds and audioDeviceAboutToStart() runs.
     takeTransport_->onDeviceStopped();
     // Tap B direct monitoring is opt-in (see header).
@@ -68,10 +77,12 @@ juce::String AudioEngine::start(const juce::XmlElement* savedDeviceState)
                                            savedDeviceState,
                                            true /* selectDefaultDeviceOnFailure */);
 
-    if (savedDeviceState == nullptr)
+    if (savedDeviceState == nullptr) {
         selectPreferredWindowsDeviceType();
+        applyPreferredLowLatencyBuffer(false);
+    }
 
-    ensureMultiChannelInputsOpen();
+    ensureMultiChannelInputsOpen(savedDeviceState != nullptr);
     updateInputSlot(deviceManager_.getCurrentAudioDevice());
 
     // Registering the callback triggers audioDeviceAboutToStart() for an already-open device,
@@ -129,7 +140,31 @@ void AudioEngine::selectPreferredWindowsDeviceType()
 #endif
 }
 
-void AudioEngine::ensureMultiChannelInputsOpen()
+void AudioEngine::applyPreferredLowLatencyBuffer(bool treatAsChosenDevice)
+{
+    auto* device = deviceManager_.getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+
+    const auto sizes = device->getAvailableBufferSizes();
+    if (sizes.isEmpty())
+        return;
+
+    std::vector<int> available;
+    available.reserve(static_cast<std::size_t>(sizes.size()));
+    for (const int s : sizes)
+        available.push_back(s);
+
+    const int preferred = choosePreferredLowLatencyBufferSize(available, device->getCurrentSampleRate());
+    if (preferred <= 0 || preferred == device->getCurrentBufferSizeSamples())
+        return;
+
+    auto setup = deviceManager_.getAudioDeviceSetup();
+    setup.bufferSize = preferred;
+    (void) deviceManager_.setAudioDeviceSetup(setup, treatAsChosenDevice);
+}
+
+void AudioEngine::ensureMultiChannelInputsOpen(bool treatAsChosenDevice)
 {
     auto* device = deviceManager_.getCurrentAudioDevice();
     if (device == nullptr)
@@ -154,7 +189,7 @@ void AudioEngine::ensureMultiChannelInputsOpen()
         setup.useDefaultInputChannels = false;
         setup.inputChannels.clear();
         setup.inputChannels.setRange(0, desiredInputs, true);
-        (void) deviceManager_.setAudioDeviceSetup(setup, true);
+        (void) deviceManager_.setAudioDeviceSetup(setup, treatAsChosenDevice);
     }
 }
 
@@ -385,8 +420,14 @@ DeviceStatus AudioEngine::getDeviceStatus() const
             status.outputDeviceName = device->getName();
 
         if (status.sampleRate > 0.0) {
-            const int roundTripSamples = std::max(status.inputLatencySamples + status.outputLatencySamples,
-                                                  2 * status.bufferSize);
+            const bool hasInput = !device->getActiveInputChannels().isZero();
+            const bool hasOutput = !device->getActiveOutputChannels().isZero();
+            const int roundTripSamples = computeRoundTripLatencySamples(
+                status.inputLatencySamples,
+                status.outputLatencySamples,
+                status.bufferSize,
+                hasInput,
+                hasOutput);
             status.latencyMs = 1000.0 * static_cast<double>(roundTripSamples) / status.sampleRate;
         }
     }
@@ -530,19 +571,26 @@ juce::String AudioEngine::applyAudioConfig(const juce::String& deviceType,
             return "Output device not available: " + outputDevice;
     }
 
+    const bool routeChanged =
+        typeChanged
+        || nextSetup.inputDeviceName != currentSetup.inputDeviceName
+        || nextSetup.outputDeviceName != currentSetup.outputDeviceName;
+
     if (std::isfinite(sampleRate) && sampleRate > 0.0)
         nextSetup.sampleRate = sampleRate;
+    else if (routeChanged)
+        nextSetup.sampleRate = 0.0;
 
     if (bufferSize > 0)
         nextSetup.bufferSize = bufferSize;
+    else if (routeChanged)
+        nextSetup.bufferSize = 0;
 
     // Fast path: if only the mono Hi-Z input channel index changed and the active hardware
     // device already streams that channel contiguously, switch lock-free without restarting I/O.
     auto* currentDevice = deviceManager_.getCurrentAudioDevice();
     const bool deviceOrClockChanged =
-        typeChanged
-        || nextSetup.inputDeviceName != currentSetup.inputDeviceName
-        || nextSetup.outputDeviceName != currentSetup.outputDeviceName
+        routeChanged
         || (nextSetup.sampleRate > 0.0 && currentDevice != nullptr
             && std::abs(nextSetup.sampleRate - currentDevice->getCurrentSampleRate()) > 0.5)
         || (nextSetup.bufferSize > 0 && currentDevice != nullptr
@@ -572,6 +620,9 @@ juce::String AudioEngine::applyAudioConfig(const juce::String& deviceType,
     // Publish the selection before reopening so audioDeviceAboutToStart maps the right slot.
     inputChannelIndex_.store(sanitizedChannel, std::memory_order_relaxed);
     auto error = deviceManager_.setAudioDeviceSetup(nextSetup, true);
+
+    if (error.isEmpty() && routeChanged && bufferSize <= 0)
+        applyPreferredLowLatencyBuffer(true);
 
     auto* opened = deviceManager_.getCurrentAudioDevice();
     if (error.isEmpty() && opened != nullptr) {

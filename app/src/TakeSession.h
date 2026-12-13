@@ -38,6 +38,10 @@ public:
     TakeProject snapshotForProject() const;
     void openProject(TakeProject project, const juce::String& name);
     void markProjectSaved(const juce::String& name);
+    bool canSaveAll() const noexcept;
+    TakeSet snapshotForSet() const;
+    void openSet(TakeSet set);
+    void markSetSaved();
     TakeExport snapshotForExport(const juce::String& format) const;
 
 private:
@@ -49,7 +53,7 @@ private:
         TakeProject::Sections sections;
     };
     // Keep separate, editable documents for auditioning alternate performances.
-    // The active document is saved independently as a portable project.
+    // A portable project saves one document. A set saves all open documents.
     struct Alternate {
         TakeTransport::StoredTake audio;
         core::GuitarProfile profile;
@@ -58,10 +62,12 @@ private:
         int singleString = 0, bpm = 120, beats = 4;
         bool dirty = false;
     };
-    static constexpr int kMaxTakes = 6;
+    static constexpr auto kMaxTakes = TakeSet::kMaxTakes;
     std::map<int, Alternate> alternates_;
     int takeId_ = 0, nextTakeId_ = 1;
     bool canAddTake() const noexcept;
+    std::size_t renderedSampleCount() const noexcept;
+    Alternate prepareTake(TakeSet::Entry entry) const;
     void selectTake(int id);
 
     enum class Rollback { abandon, redo, undo };
@@ -78,6 +84,7 @@ private:
     juce::var notePayload(const core::TabNote& note, unsigned occupied) const;
 
     TakeTransport& transport_;
+    mutable std::vector<float> livePeaks_;
     Phase phase_ = Phase::empty;
     core::GuitarProfile profile_;
     int singleString_ = 0;

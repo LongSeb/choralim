@@ -436,6 +436,10 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
         const auto sample = t == count ? frames.back().sample + kAnalysisHop : frames[t * 3].sample;
         return static_cast<double>(sample) / kAnalysisRate;
     };
+    // Training gives sustained frames 3x weight and labels at least two
+    // frames per note. Full log(3) correction clips quiet tails in room
+    // recordings. Half that bias balances early and late releases.
+    constexpr float kSustainThreshold = 0.54930615f;
     for (std::size_t p = 0; p < pitches; ++p) {
         const auto row = [&](std::size_t t) { return scores.data() + (t * pitches + p) * channels; };
         std::vector<std::size_t> attacks;
@@ -454,8 +458,9 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
         attacks.push_back(count);
         for (std::size_t i = 1; i < attacks.size(); ++i) {
             const auto t = attacks[i - 1], limit = attacks[i];
-            std::size_t end = std::min(t + 3, limit);
-            while (end < limit && (row(end)[1] > 0 || (end + 1 < limit && row(end + 1)[1] > 0)))
+            std::size_t end = std::min(t + 2, limit);
+            while (end < limit && (row(end)[1] > kSustainThreshold ||
+                                   (end + 1 < limit && row(end + 1)[1] > kSustainThreshold)))
                 ++end;
             NoteObservation note;
             note.onsetSec = seconds(t);
@@ -463,22 +468,28 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
             const auto midi = static_cast<int>(40 + p);
             note.pitchHz = Tuning::midiToHz(midi);
             auto& prior = note.fretPrior.emplace();
-            const auto until = std::min(t + 6, end);
+            const auto until = std::min(t + 12, end);
             float level = 0;
+            double totalWeight = 0.0;
+            std::array<double, 6> accum{};
             for (auto j = t; j < until; ++j) {
                 const auto* logits = row(j) + 2;
                 const auto maximum = *std::max_element(logits, logits + 6);
                 double sum = 0;
                 for (int s = 0; s < 6; ++s)
                     sum += std::exp(static_cast<double>(logits[s] - maximum));
-                for (int s = 0; s < 6; ++s) {
-                    const int fret = midi - kStandardOpen[s];
-                    if (fret < 0 || fret >= kFrets)
-                        continue;
-                    prior[s * kFrets + fret] += static_cast<float>(
-                        std::exp(static_cast<double>(logits[s] - maximum)) / sum / static_cast<double>(until - t));
-                }
-                level = std::max(level, frames[j * 3].raw[36 + p * 3]);
+                const double w = static_cast<double>(logitToProbability(row(j)[1] - kSustainThreshold)) + 0.1;
+                totalWeight += w;
+                for (int s = 0; s < 6; ++s)
+                    accum[s] += w * std::exp(static_cast<double>(logits[s] - maximum)) / sum;
+                if (j < t + 6)
+                    level = std::max(level, frames[j * 3].raw[36 + p * 3]);
+            }
+            for (int s = 0; s < 6; ++s) {
+                const int fret = midi - kStandardOpen[s];
+                if (fret < 0 || fret >= kFrets)
+                    continue;
+                prior[s * kFrets + fret] = static_cast<float>(accum[s] / totalWeight);
             }
             note.velocity = std::clamp(std::sqrt(5.0 * level), 0.05, 1.0);
             notes.push_back(std::move(note));

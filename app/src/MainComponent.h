@@ -80,9 +80,10 @@ private:
     std::unique_ptr<juce::FileChooser> exportChooser_;
     ExportCallback exportCallback_;
     std::future<juce::Result> exportJob_;
-    std::future<TakeProject> openJob_;
+    std::future<TakeSet> openJob_;
     juce::String projectFileName_;
     bool projectPending_ = false;
+    bool savingSet_ = false;
     bool pageLoaded_ = false;
     bool webViewRevealed_ = false;
     int timerTicks_ = 0;

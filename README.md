@@ -28,7 +28,9 @@ In **Record** or **Tablature**, choose **Open project** or press **Ctrl+O** (**C
 
 Switch between up to six takes in memory. Each keeps its own tuning, edits, undo history and playhead. Switching pauses playback. The monitor rack is shared across the session.
 
-**Save each take separately before quitting.** An asterisk marks unsaved changes. Only the active take is saved or played. The number of takes can be lower for large high-rate recordings. You can edit without an audio device. For playback, set the device to the take's sample rate.
+**Save all takes** (**Ctrl+Shift+S**, **Cmd+Shift+S** on Mac) bundles two or more open takes in one `.choralimset` file. **Open project** restores them in order, including the active take and each playhead. Existing takes stay open. The six-take limit and a 512 MiB audio budget apply when opening a set. For large high-rate recordings, save individual projects instead.
+
+An asterisk marks unsaved changes. **Save project** saves just the active take. You can edit without an audio device. For playback, set the device to the take's sample rate.
 
 ### Navigating a song
 
@@ -48,7 +50,9 @@ At the start of a verse or chorus, choose **+ Section** and name it. The section
 | Find a passage | Click the overview to seek. When zoomed in, drag the highlighted window to pan through the take. |
 | Add a missing note | Click a blank spot on a string, then type the fret. **Grid** snaps new notes only. Choose **Free** to place them by ear. |
 | Change the fingering | Drag the solid dot anywhere on the fretboard. Rings and **Move to** update as you drag. Click a ring or press **Alt + ↑** or **Alt + ↓** to keep the pitch. |
-| Mark a technique | Choose a hammer-on, pull-off, slide, bend, vibrato or palm mute. Select it again to clear it. PDF and ASCII include the markings. |
+| Change a note’s length | Select a fret and choose a note value at the current tempo. A note can ring under another string, up to the next attack on its own string or the end of the take. This leaves the recording untouched. |
+| Mark a technique | Select the starting note for a hammer-on, pull-off or slide. You can also mark a bend, vibrato or palm mute. Select the same marking again to clear it. |
+| Write a dead note | Select the note and press **X**. Tab and ASCII show an **x**. MIDI omits the muted hit. Press **X** again to recover the fret. |
 | Rearrange a phrase | Pause and drag over the waveform to select a range. Cut, move or paste it with its notes. Press **S** to split at the playhead. |
 | Print a part | In **Save PDF**, enter the tempo and meter. Choose tab alone or add a staff. PDF rhythm rounds to sixteenths in 3/4 or 4/4. MIDI preserves the take's timing. |
 
@@ -59,6 +63,8 @@ The **DAW insert** provides calibration and dry passthrough. Place it before an 
 The [included neural model](models/README.md) estimates note attacks, sustain and string choice. A fretboard solver checks possible fingerings against the tuning and hand movement. An underline flags an uncertain position. A missed note or an extra attack can still slip through, especially in dense chords.
 
 For the neural preview, use **six strings, E standard, A4 = 440 Hz and All strings** in an ONNX-enabled build. Other tunings, seven strings and single-string exercises use the signal-processing engine. See [recorded guitar results](models/README.md#evaluation) for separate pitch and exact-tab scores, including extra and missed notes.
+
+After recording, Choralim checks isolated same-string transitions for hammer-ons, pull-offs and slides. If the pitch movement or attack is unclear, it leaves the notes unmarked. Select the starting fret to correct a mark. Palm mutes, dead notes, bends and vibrato are manual.
 
 ## Build from source
 
@@ -81,6 +87,12 @@ ctest --preset macos-universal-release
 ```
 
 Find the app in `build/<preset>/app/Choralim_artefacts/Release/`. Keep its helper programs, runtime libraries and model together. The DAW insert builds in `build/<preset>/plugin/ChoralimPlugin_artefacts/Release/`.
+
+### Try the score editor
+
+After configuring a desktop preset, run `cmake --build build/<preset> --target choralim-score-example`. Open **Night Ferry.choralim** from the build's `score-samples` folder. This original 12-bar study includes synthesized guide audio, a ringing bass line, muted attacks, slides and legato phrases. Compare the two PDFs in that folder, then try shortening the bass note in bar one and printing again.
+
+For a take recorded to the click, choose **Keep opening rests from the recording** in **Save PDF** to keep the bar numbers aligned with the editor. Leave it off to put the first attack on beat one.
 
 ## Transcribe a WAV
 

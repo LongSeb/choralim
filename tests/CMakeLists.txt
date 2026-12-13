@@ -55,6 +55,7 @@ add_executable(choralim-core-tests
     test_transcription.cpp
     test_transcription_dsp.cpp
     test_transcription_model.cpp
+    test_technique_detection.cpp
     test_fretboard_solver.cpp
     test_tab_document.cpp
     test_score_pdf.cpp
@@ -82,12 +83,61 @@ catch_discover_tests(choralim-core-tests
     DISCOVERY_MODE PRE_TEST
 )
 
+# =============================================================================
+# choralim-routing-tests — deterministic split-clock drift & routing tests
+# =============================================================================
+if(CHORALIM_HAS_JUCE)
+    juce_add_console_app(choralim-routing-tests PRODUCT_NAME "choralim-routing-tests")
+    target_sources(choralim-routing-tests
+        PRIVATE
+            rt_alloc_hook.cpp
+            test_audio_routing.cpp
+            ../app/src/SplitAudioIODevice.cpp
+    )
+    target_link_libraries(choralim-routing-tests
+        PRIVATE
+            choralim::core
+            Catch2::Catch2WithMain
+            Threads::Threads
+            juce::juce_audio_devices
+    )
+    target_compile_definitions(choralim-routing-tests PRIVATE
+        CHORALIM_ROUTING_TESTS_WITH_JUCE=1
+        JUCE_USE_CURL=0
+        JUCE_WEB_BROWSER=0)
+else()
+    add_executable(choralim-routing-tests
+        rt_alloc_hook.cpp
+        test_audio_routing.cpp
+    )
+    target_link_libraries(choralim-routing-tests
+        PRIVATE
+            choralim::core
+            Catch2::Catch2WithMain
+            Threads::Threads
+    )
+endif()
+
+target_include_directories(choralim-routing-tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src
+)
+
+choralim_configure_test_target(choralim-routing-tests)
+
+catch_discover_tests(choralim-routing-tests
+    TEST_PREFIX "routing."
+    DISCOVERY_MODE PRE_TEST
+)
+
 find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME bench.mic-stress
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/mic_stress_test.py")
     add_test(NAME bench.metrics
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_eval_golden_wav.py")
+    add_test(NAME bench.monitor-latency
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_monitor_latency.py")
     if(TARGET choralim-cli)
         set(_cli_test_options)
         if(CHORALIM_ENABLE_ONNX)
@@ -114,6 +164,7 @@ if(CHORALIM_BUILD_PLUGIN)
     add_executable(choralim-plugin-tests
         ../app/src/TakeProject.cpp
         test_take_project.cpp
+        test_studio_score.cpp
         ../app/src/TakeSession.cpp
         test_take_session.cpp
         test_take_transport.cpp
@@ -133,9 +184,15 @@ if(CHORALIM_BUILD_PLUGIN)
         target_include_directories(choralim-plugin-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
         target_sources(choralim-plugin-tests PRIVATE test_monitor_worker.cpp ../app/src/MonitorHostClient.cpp)
         target_compile_definitions(choralim-plugin-tests PRIVATE CHORALIM_WITH_MONITOR=1)
-        add_custom_command(TARGET choralim-plugin-tests POST_BUILD
+        # MonitorHostClient finds the helper beside the test binary. Refresh it even when
+        # only the worker changed, so its benchmark and the direct IPC tests use the same build.
+        add_custom_target(choralim-stage-test-host
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:choralim-plugin-tests>"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:choralim-plugin-host>"
-                "$<TARGET_FILE_DIR:choralim-plugin-tests>" VERBATIM)
+                "$<TARGET_FILE_DIR:choralim-plugin-tests>"
+            DEPENDS choralim-plugin-host
+            VERBATIM)
+        add_dependencies(choralim-plugin-tests choralim-stage-test-host)
         target_link_libraries(choralim-plugin-tests PRIVATE choralim::host_ipc)
     endif()
 
@@ -159,6 +216,14 @@ if(CHORALIM_BUILD_PLUGIN)
     )
 
     choralim_configure_test_target(choralim-plugin-tests)
+
+    # Generate a playable project and both PDF proofs with the production codecs.
+    add_custom_target(choralim-score-example
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/score-samples"
+        COMMAND ${CMAKE_COMMAND} -E env "CHORALIM_SCORE_EXAMPLE_DIR=${CMAKE_BINARY_DIR}/score-samples"
+                "$<TARGET_FILE:choralim-plugin-tests>" "[studio-score]"
+        DEPENDS choralim-plugin-tests
+        VERBATIM)
 
     catch_discover_tests(choralim-plugin-tests
         TEST_PREFIX "plugin."
