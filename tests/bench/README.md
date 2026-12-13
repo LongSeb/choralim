@@ -227,3 +227,20 @@ To check for regressions, pass `--baseline` with a prior `--json-out` report on 
 | `3` | A CLI invocation failed, timed out, or returned invalid output |
 
 An incomplete run produces no aggregate scores or gate verdicts. With `--json-out`, per-case results and the error remain available. Check `suite.kind`, `suite.fullyCalibrated`, and the run verdict when consuming a benchmark report.
+
+## Microphone stress tests
+
+After importing the development microphone suite and building an ONNX-enabled
+CLI as described in the [model notes](../../models/README.md), run
+
+```powershell
+python -B tests/bench/mic_stress_test.py
+python -B tests/bench/mic_stress.py --cli build/studio-ml/choralim-cli.exe --model models/standard.onnx --source build/mic-dev --out build/mic-stress --seed 20261213
+```
+
+The stress tool generates five variations of the same takes under the ignored
+build directory. It measures quieter input, microphone EQ, room reflections,
+ambient noise and their combined effect against the original note labels.
+Use `summary.json` to compare extra and missed notes, pitch F1 and exact tab F1.
+These simulated conditions are development checks. Keep independent recordings
+for validation and keep their audio out of Git.

@@ -84,6 +84,8 @@ catch_discover_tests(choralim-core-tests
 
 find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME bench.mic-stress
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/mic_stress_test.py")
     add_test(NAME bench.metrics
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_eval_golden_wav.py")
     if(TARGET choralim-cli)
