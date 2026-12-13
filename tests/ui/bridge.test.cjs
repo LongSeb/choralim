@@ -1345,3 +1345,73 @@ test("typing a fret previews its new voicings and Escape restores the original w
   assert.ok(id("tabFretboard").querySelector('[aria-selected="true"][data-string="2"][data-fret="5"]'));
   assert.equal(calls.filter(c => c.name === "takeCommand").length, 0);
 });
+
+test("Open project works offline and brings the saved take into Tablature without transcription", async t => {
+  const { id, doc, calls, replies, state, takeEvent } = await openStudio(t, "standalone", false, takeState());
+  state({ deviceOpen: false });
+  id("tab-record").click();
+  assert.ok(id("takeRecord").disabled);
+  assert.equal(id("recordProject").disabled, false);
+  const name = "Night <3.choralim";
+  replies.projectFile = { ok: true, name, take: readyTake({ projectName: name, projectDirty: false }) };
+  keyDown(doc.body, "o", { ctrlKey: true });
+  keyDown(doc.body, "r");
+  await settle();
+  assert.deepEqual(calls.filter(c => c.name === "takeCommand"), []);
+  assert.deepEqual(calls.filter(c => c.name === "projectFile").map(c => c.params[0].action), ["open"]);
+  assert.equal(id("workspace-tablature").hidden, false);
+  assert.equal(id("tabProjectName").textContent, name);
+  assert.equal(id("tabProjectName").classList.contains("unsaved"), false);
+  assert.equal(id("tabProject").textContent, "Save project");
+  assert.equal(id("takeClear").textContent, "Close project");
+  assert.equal(id("scoreNotes").querySelectorAll("button").length, 3);
+  assert.equal(id("takePlay").disabled, true);
+  keyDown(doc.body, "o", { metaKey: true });
+  assert.equal(calls.filter(c => c.name === "projectFile").length, 1);
+  takeEvent(readyTake({ revision: 5, projectName: name, projectDirty: true }));
+  assert.equal(id("tabProjectName").classList.contains("unsaved"), true);
+  assert.match(id("discardText").textContent, /last save/);
+});
+
+test("project cancellation and file errors leave a zero-note take editable from either workspace", async t => {
+  const { id, doc, replies, calls } = await openStudio(t, "standalone", false, readyTake({ notes: [], ascii: "" }));
+  id("tab-record").click();
+  replies.projectFile = { cancelled: true };
+  id("recordProject").click();
+  id("recordProject").click();
+  await settle();
+  assert.equal(id("recordProjectName").textContent, "Untitled");
+  assert.equal(id("recordProjectName").classList.contains("unsaved"), true);
+  assert.equal(calls.filter(c => c.name === "projectFile").length, 1);
+  id("tab-tablature").click();
+  replies.projectFile = { error: "Disk full" };
+  keyDown(doc.body, "s", { metaKey: true });
+  await settle();
+  assert.equal(id("takeError").textContent, "Disk full");
+  assert.equal(id("tabProjectName").classList.contains("unsaved"), true);
+  replies.projectFile = { ok: true, name: "New.choralim" };
+  id("tabProject").click();
+  await settle();
+  assert.equal(id("takeNotice").hidden, true);
+  assert.equal(id("recordProjectName").textContent, "New.choralim");
+  assert.equal(id("tabProjectName").classList.contains("unsaved"), false);
+  assert.equal(id("workspace-tablature").inert, false);
+});
+
+test("save snapshots the pending fret and prevents another edit during file selection", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const notes = readyTake().notes;
+  notes[0].fret = 1;
+  replies.takeCommand = readyTake({ notes, revision: 5 });
+  replies.projectFile = { ok: true, name: "Line.choralim",
+    take: readyTake({ notes, revision: 6, projectName: "Line.choralim", projectDirty: false }) };
+  keyDown(doc.body, "1");
+  keyDown(doc.body, "s", { ctrlKey: true });
+  keyDown(doc.body, "8");
+  await settle();
+  assert.deepEqual(calls.filter(c => ["takeCommand", "projectFile"].includes(c.name))
+    .map(c => [c.name, c.params[0].action]), [["takeCommand", "edit"], ["projectFile", "save"]]);
+  assert.equal(id("tabFret").value, "1");
+  assert.equal(id("tabProjectName").textContent, "Line.choralim");
+});

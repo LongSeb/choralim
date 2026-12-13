@@ -501,3 +501,96 @@ TEST_CASE("Blank takes accept new guitar notes, recompute voicings and export th
         CHECK(static_cast<int>(row["alternatives"][i]["stringNumber"]) != 1);
     CHECK(transport.copySamples() == silence);
 }
+
+TEST_CASE("A saved project reopens offline with the edited audio, voicings, timing and marks")
+{
+    constexpr int rate = 48000;
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("drop-a-7"));
+    auto send = [&](const juce::var& r) { return session.command(r, snapshot, rate, true); };
+    auto record = request("record");
+    record.getDynamicObject()->setProperty("singleString", 3);
+    REQUIRE(send(record)["phase"].toString() == "recording");
+    REQUIRE(session.projectDirty());
+    REQUIRE_THROWS(session.snapshotForProject());
+    std::vector<float> take(rate);
+    // Attack on the G string, fret 13. No calibration file or hardware needed.
+    for (int i = 0; i < rate / 2; ++i) {
+        const double t = i / static_cast<double>(rate);
+        for (int k = 1; k <= 8; ++k)
+            take[static_cast<std::size_t>(i + 9600)] += static_cast<float>(
+                0.2 * std::sin(2.0 * std::numbers::pi * 415.305 * k * t) * std::exp(-3.0 * t) / k);
+    }
+    transport.processCapture(take.data(), take.size(), rate);
+    send(request("stop"));
+    const auto original = finishAnalysis(session);
+    REQUIRE(original["phase"].toString() == "ready");
+    REQUIRE(original["notes"].size() == 1);
+    REQUIRE(send(timelineRequest("trim", {{"startSec", 0.1}, {"endSec", 0.95}}))["error"].toString().isEmpty());
+    auto mark = [&](const char* value) {
+        auto r = request("technique");
+        r.getDynamicObject()->setProperty("id", original["notes"][0]["id"]);
+        r.getDynamicObject()->setProperty("technique", value);
+        return send(r);
+    };
+    REQUIRE(mark("~")["error"].toString().isEmpty());
+    auto add = request("insert");
+    add.getDynamicObject()->setProperty("onsetSec", 0.7);
+    add.getDynamicObject()->setProperty("offsetSec", 0.8);
+    add.getDynamicObject()->setProperty("stringNumber", 2);
+    add.getDynamicObject()->setProperty("fret", 8);
+    REQUIRE(send(add)["notes"].size() == 2);
+    auto rhythm = request("rhythm");
+    rhythm.getDynamicObject()->setProperty("bpm", 137);
+    rhythm.getDynamicObject()->setProperty("beatsPerBar", 3);
+    rhythm.getDynamicObject()->setProperty("enabled", true);
+    const auto before = send(rhythm);
+    const auto midi = session.snapshotForExport("midi").midi;
+    const auto samples = transport.copySamples();
+
+    juce::TemporaryFile file(".choralim");
+    const auto saved = session.snapshotForProject().write(file.getFile());
+    INFO(saved.getErrorMessage().toStdString());
+    REQUIRE(saved.wasOk());
+    session.markProjectSaved("Demo.choralim");
+    CHECK_FALSE(session.projectDirty());
+    REQUIRE_THROWS(session.openProject(ca::TakeProject::read(file.getFile()), "Other.choralim"));
+    CHECK(transport.copySamples() == samples);
+    CHECK(mark("b")["error"].toString().isEmpty());
+    CHECK(session.projectDirty());
+
+    ca::TakeTransport offline(2.0);
+    offline.onDeviceStopped();
+    ca::TakeSession reopened(offline);
+    auto invalid = ca::TakeProject::read(file.getFile());
+    invalid.notes.front().position->fret = 25;
+    REQUIRE_THROWS(reopened.openProject(std::move(invalid), "Invalid.choralim"));
+    CHECK_FALSE(reopened.hasTake());
+    CHECK(offline.copySamples().empty());
+    reopened.openProject(ca::TakeProject::read(file.getFile()), "Demo.choralim");
+    const auto after = reopened.state();
+    CHECK(after["phase"].toString() == "ready");
+    CHECK(after["projectName"].toString() == "Demo.choralim");
+    CHECK_FALSE(reopened.projectDirty());
+    CHECK_FALSE(static_cast<bool>(after["metronome"]));
+    CHECK_FALSE(static_cast<bool>(after["playing"]));
+    CHECK_FALSE(static_cast<bool>(after["canUndo"]));
+    CHECK(after["ascii"] == before["ascii"]);
+    CHECK(after["bpm"] == before["bpm"]);
+    CHECK(after["beatsPerBar"] == before["beatsPerBar"]);
+    CHECK(after["singleString"] == before["singleString"]);
+    CHECK(offline.copySamples() == samples);
+    CHECK(reopened.snapshotForExport("midi").midi == midi);
+    REQUIRE(after["notes"].size() == 2);
+    CHECK(after["notes"][0]["technique"].toString() == "~");
+    CHECK(static_cast<bool>(after["notes"][1]["inserted"]));
+    CHECK(after["notes"][1]["alternatives"].size() == before["notes"][1]["alternatives"].size());
+    auto erase = request("delete");
+    erase.getDynamicObject()->setProperty("id", after["notes"][1]["id"]);
+    const auto removed = reopened.command(erase, {}, 0, false);
+    REQUIRE(removed["notes"].size() == 1);
+    CHECK(reopened.projectDirty());
+    CHECK(reopened.command(request("undo"), {}, 0, false)["ascii"] == before["ascii"]);
+}

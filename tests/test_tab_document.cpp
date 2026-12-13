@@ -832,3 +832,242 @@ TEST_CASE("MIDI export writes tempo and time signature metadata while preserving
     CHECK_THROWS_AS(tab.midi(guitar, 120, 13), std::invalid_argument);
     CHECK_THROWS_AS(tab.midi(sevenStr, 120, 4), std::invalid_argument);
 }
+
+TEST_CASE("TabDocument::restore rebuilds a single-clip take with evidence, edits, IDs, chords and future edits")
+{
+    cc::TabNote editedInferred;
+    editedInferred.id = 3;
+    editedInferred.chord = 99; // stale chord index must be rebuilt
+    editedInferred.onsetSec = 0.50;
+    editedInferred.offsetSec = 0.80;
+    editedInferred.velocity = 0.72;
+    editedInferred.original = {1, 0, 0.61};
+    editedInferred.alternatives = {{2, 5, 0.34}, {3, 9, 0.05}};
+    editedInferred.position = cc::TabPosition{2, 5};
+    editedInferred.technique = "h";
+    editedInferred.inserted = false;
+
+    cc::TabNote chordMateInserted;
+    chordMateInserted.id = 12;
+    chordMateInserted.chord = 0;
+    chordMateInserted.onsetSec = 0.52;
+    chordMateInserted.offsetSec = 0.85;
+    chordMateInserted.velocity = 0.80;
+    chordMateInserted.original = {};
+    chordMateInserted.position = cc::TabPosition{3, 7};
+    chordMateInserted.technique = "PM";
+    chordMateInserted.inserted = true;
+
+    cc::TabNote uneditedInferred;
+    uneditedInferred.id = 7;
+    uneditedInferred.chord = 0;
+    uneditedInferred.onsetSec = 1.50;
+    uneditedInferred.offsetSec = 4.004; // open-ended note ringing past take end
+    uneditedInferred.velocity = 0.65;
+    uneditedInferred.original = {4, 2, 0.93};
+    uneditedInferred.position = cc::TabPosition{4, 2};
+    uneditedInferred.inserted = false;
+
+    // Pass unsorted notes to verify canonical onset ordering and chord rebuilding.
+    auto restored = cc::TabDocument::restore(
+        6, {uneditedInferred, chordMateInserted, editedInferred}, kRate, 4000, 6000);
+
+    CHECK(restored.hasTimeline());
+    CHECK(restored.sampleRate() == Approx(kRate));
+    CHECK(restored.sourceSampleCount() == 4000);
+    CHECK(restored.sampleCount() == 4000);
+    CHECK(restored.maxSampleCount() == 6000);
+    CHECK(restored.durationSeconds() == Approx(4.0));
+    CHECK(sources(restored) == Sources{{0, 4000}});
+    CHECK(restored.splits().empty());
+    CHECK_FALSE(restored.hasClipboard());
+    CHECK_FALSE(restored.canUndo());
+    CHECK_FALSE(restored.canRedo());
+
+    REQUIRE(restored.notes().size() == 3);
+    CHECK(ids(restored) == std::vector<int>{3, 12, 7});
+
+    const auto& n0 = restored.notes()[0];
+    CHECK(n0.id == 3);
+    CHECK(n0.chord == 1);
+    CHECK(n0.onsetSec == Approx(0.50));
+    CHECK(n0.offsetSec == Approx(0.80));
+    CHECK(n0.velocity == Approx(0.72));
+    CHECK(n0.original.stringNumber == 1);
+    CHECK(n0.original.fret == 0);
+    CHECK(n0.original.confidence == Approx(0.61));
+    REQUIRE(n0.alternatives.size() == 2);
+    CHECK(n0.alternatives[0].stringNumber == 2);
+    CHECK(n0.alternatives[0].fret == 5);
+    CHECK(n0.alternatives[0].confidence == Approx(0.34));
+    CHECK(n0.position == cc::TabPosition{2, 5});
+    CHECK(n0.technique == "h");
+    CHECK_FALSE(n0.inserted);
+    CHECK(n0.edited());
+
+    const auto& n1 = restored.notes()[1];
+    CHECK(n1.id == 12);
+    CHECK(n1.chord == 1); // grouped with note 3 within chordOnsetToleranceSec
+    CHECK(n1.inserted);
+    CHECK(n1.edited());
+    CHECK(n1.technique == "PM");
+    CHECK(n1.original.stringNumber == 0);
+    CHECK(n1.original.confidence == 0.0);
+    CHECK(n1.alternatives.empty());
+
+    const auto& n2 = restored.notes()[2];
+    CHECK(n2.id == 7);
+    CHECK(n2.chord == 2);
+    CHECK_FALSE(n2.inserted);
+    CHECK_FALSE(n2.edited());
+    CHECK(n2.offsetSec == Approx(4.004));
+
+    // Future inserts advance past the highest restored ID (12 -> 13) and undo cleanly.
+    const int nextId = restored.insert(2.5, 2.9, {1, 12});
+    CHECK(nextId == 13);
+    CHECK(restored.canUndo());
+    CHECK_FALSE(restored.canRedo());
+    CHECK(noteById(restored, 13)->chord == 3);
+
+    // Future edits, techniques, clipboard paste up to capacity, and exports all work.
+    restored.edit(7, {5, 7});
+    CHECK(noteById(restored, 7)->edited());
+    CHECK(noteById(restored, 7)->original.stringNumber == 4);
+    restored.copy(0.0, 2.0);
+    CHECK(restored.paste(4.0).timelineChanged);
+    CHECK(restored.sampleCount() == 6000);
+    CHECK_THROWS_AS(restored.paste(0.0), std::invalid_argument); // exceeds 6000 cap
+    CHECK_FALSE(restored.ascii(120, 4).empty());
+    CHECK_FALSE(restored.midi(cc::makeDefaultGuitarProfile(cc::Tuning{}), 120, 4).empty());
+
+    // Undo walks back cleanly to the restored baseline and stops there.
+    while (restored.canUndo())
+        restored.undo();
+    CHECK(restored.sampleCount() == 4000);
+    CHECK(ids(restored) == std::vector<int>{3, 12, 7});
+    CHECK_FALSE(noteById(restored, 7)->edited());
+
+    // Timeline-spliced takes can place two non-simultaneous notes on the same string
+    // within chord tolerance; restore rebuilds them into separate chords cleanly.
+    cc::TabNote spliceA = uneditedInferred;
+    spliceA.id = 1;
+    spliceA.onsetSec = 0.98;
+    spliceA.offsetSec = 1.00;
+    cc::TabNote spliceB = uneditedInferred;
+    spliceB.id = 2;
+    spliceB.onsetSec = 1.01;
+    spliceB.offsetSec = 1.25;
+    auto spliced = cc::TabDocument::restore(6, {spliceA, spliceB}, kRate, 4000, 4000);
+    REQUIRE(spliced.notes().size() == 2);
+    CHECK(spliced.notes()[0].chord == 1);
+    CHECK(spliced.notes()[1].chord == 2);
+
+    // Restoring an empty note list and a 7-string take with default capacity (0) works.
+    auto emptyRestored = cc::TabDocument::restore(7, {}, kRate, 2000, 0);
+    CHECK(emptyRestored.notes().empty());
+    CHECK(emptyRestored.maxSampleCount() >= 2000);
+    CHECK(emptyRestored.insert(0.5, 0.9, {7, 24}) == 1);
+}
+
+TEST_CASE("TabDocument::restore rejects malformed values and collisions")
+{
+    const auto validNote = [](int id, double onset, int str = 1, int fret = 0) {
+        cc::TabNote n;
+        n.id = id;
+        n.onsetSec = onset;
+        n.offsetSec = onset + 0.2;
+        n.velocity = 0.7;
+        n.original = {str, fret, 0.8};
+        n.position = cc::TabPosition{str, fret};
+        return n;
+    };
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // Document-level parameters.
+    CHECK_THROWS_AS(cc::TabDocument::restore(5, {}, kRate, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(8, {}, kRate, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, 0.0, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, -1000.0, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, nan, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, inf, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, 500000.0, 1000, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, kRate, 0, 1000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {}, kRate, 2000, 1000), std::invalid_argument);
+
+    // Invalid and colliding IDs.
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {validNote(0, 0.5)}, kRate, 4000, 4000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {validNote(-2, 0.5)}, kRate, 4000, 4000), std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {validNote(std::numeric_limits<int>::max(), 0.5)}, kRate, 4000, 4000),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(cc::TabDocument::restore(6, {validNote(4, 0.5, 1, 0), validNote(4, 1.5, 2, 0)}, kRate, 4000, 4000),
+                    std::invalid_argument);
+
+    // Removed note (empty optional position) and out-of-range positions.
+    {
+        auto removed = validNote(1, 0.5);
+        removed.position.reset();
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {removed}, kRate, 4000, 4000), std::invalid_argument);
+    }
+    for (const auto& badPos : {cc::TabPosition{0, 0}, {7, 0}, {1, -1}, {1, 25}}) {
+        auto n = validNote(1, 0.5);
+        n.position = badPos;
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {n}, kRate, 4000, 4000), std::invalid_argument);
+    }
+
+    // Invalid timing and velocity.
+    for (const auto& [onset, offset] : std::vector<std::pair<double, double>>{
+             {-0.1, 0.5}, {0.5, 0.5}, {0.6, 0.4}, {4.0, 4.2}, {5.0, 5.2}, {nan, 0.5}, {0.5, inf}}) {
+        auto n = validNote(1, 0.5);
+        n.onsetSec = onset;
+        n.offsetSec = offset;
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {n}, kRate, 4000, 4000), std::invalid_argument);
+    }
+    for (const double badVel : {-0.01, 1.01, nan, inf}) {
+        auto n = validNote(1, 0.5);
+        n.velocity = badVel;
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {n}, kRate, 4000, 4000), std::invalid_argument);
+    }
+
+    // Invalid technique.
+    {
+        auto n = validNote(1, 0.5);
+        n.technique = "pm";
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {n}, kRate, 4000, 4000), std::invalid_argument);
+    }
+
+    // Invalid original evidence / alternatives on inferred notes.
+    {
+        auto badOrig = validNote(1, 0.5);
+        badOrig.original = {0, 0, 0.5};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badOrig}, kRate, 4000, 4000), std::invalid_argument);
+        badOrig.original = {1, 25, 0.5};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badOrig}, kRate, 4000, 4000), std::invalid_argument);
+        badOrig.original = {1, 0, 1.5};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badOrig}, kRate, 4000, 4000), std::invalid_argument);
+        badOrig.original = {1, 0, nan};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badOrig}, kRate, 4000, 4000), std::invalid_argument);
+
+        auto badAlt = validNote(1, 0.5);
+        badAlt.alternatives = {{7, 0, 0.2}};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badAlt}, kRate, 4000, 4000), std::invalid_argument);
+        badAlt.alternatives = {{2, 5, -0.1}};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badAlt}, kRate, 4000, 4000), std::invalid_argument);
+    }
+
+    // Invalid inserted note carrying inference evidence or alternatives.
+    {
+        auto badIns = validNote(1, 0.5);
+        badIns.inserted = true;
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badIns}, kRate, 4000, 4000), std::invalid_argument);
+        badIns.original = {};
+        badIns.alternatives = {{2, 5, 0.2}};
+        CHECK_THROWS_AS(cc::TabDocument::restore(6, {badIns}, kRate, 4000, 4000), std::invalid_argument);
+    }
+
+    // Same-string simultaneous onset collision.
+    CHECK_THROWS_AS(
+        cc::TabDocument::restore(6, {validNote(1, 0.5, 2, 3), validNote(2, 0.5, 2, 5)}, kRate, 4000, 4000),
+        std::invalid_argument);
+}

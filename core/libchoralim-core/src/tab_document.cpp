@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 
@@ -189,11 +190,37 @@ void rebuildChords(std::vector<TabNote>& notes) noexcept
 
 } // namespace
 
-TabDocument::TabDocument(int stringCount, std::vector<TranscribedNote> notes)
+TabDocument::TabDocument(int stringCount)
     : stringCount_(stringCount)
 {
     if (stringCount != 6 && stringCount != 7)
         throw std::invalid_argument("Expected six or seven strings.");
+}
+
+void TabDocument::initTimeline(double sampleRate, std::size_t sourceSamples, std::size_t maxSamples)
+{
+    if (!std::isfinite(sampleRate) || !(sampleRate > 0.0) || sampleRate > kMaxSampleRate)
+        throw std::invalid_argument("Invalid timeline sample rate.");
+    if (sourceSamples == 0)
+        throw std::invalid_argument("Timeline requires at least one audio sample.");
+    std::size_t resolvedCap = maxSamples;
+    if (resolvedCap == 0) {
+        const double defaultRaw = std::round(kDefaultCapSeconds * sampleRate);
+        const auto defaultCap = static_cast<std::size_t>(std::max(1.0, defaultRaw));
+        resolvedCap = std::max(sourceSamples, defaultCap);
+    } else if (sourceSamples > resolvedCap) {
+        throw std::invalid_argument("Recorded take exceeds maximum timeline capacity.");
+    }
+    sampleRate_ = sampleRate;
+    sourceSamples_ = sourceSamples;
+    maxSamples_ = resolvedCap;
+    totalSamples_ = sourceSamples;
+    clips_.assign(1, TimelineClip{0, sourceSamples, 0});
+}
+
+TabDocument::TabDocument(int stringCount, std::vector<TranscribedNote> notes)
+    : TabDocument(stringCount)
+{
     if (notes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::length_error("Too many notes.");
     notes_.reserve(notes.size());
@@ -232,23 +259,73 @@ TabDocument::TabDocument(int stringCount,
                          std::size_t maxSamples)
     : TabDocument(stringCount, std::move(notes))
 {
-    if (!std::isfinite(sampleRate) || !(sampleRate > 0.0) || sampleRate > kMaxSampleRate)
-        throw std::invalid_argument("Invalid timeline sample rate.");
-    if (sourceSamples == 0)
-        throw std::invalid_argument("Timeline requires at least one audio sample.");
-    std::size_t resolvedCap = maxSamples;
-    if (resolvedCap == 0) {
-        const double defaultRaw = std::round(kDefaultCapSeconds * sampleRate);
-        const auto defaultCap = static_cast<std::size_t>(std::max(1.0, defaultRaw));
-        resolvedCap = std::max(sourceSamples, defaultCap);
-    } else if (sourceSamples > resolvedCap) {
-        throw std::invalid_argument("Recorded take exceeds maximum timeline capacity.");
+    initTimeline(sampleRate, sourceSamples, maxSamples);
+}
+
+TabDocument TabDocument::restore(int stringCount,
+                                 std::vector<TabNote> notes,
+                                 double sampleRate,
+                                 std::size_t sourceSamples,
+                                 std::size_t capacitySamples)
+{
+    TabDocument doc(stringCount);
+    doc.initTimeline(sampleRate, sourceSamples, capacitySamples);
+    if (notes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        throw std::length_error("Too many notes.");
+
+    const double durationSec = doc.durationSeconds();
+    std::unordered_set<int> seenIds;
+    seenIds.reserve(notes.size());
+    int maxId = 0;
+
+    for (const auto& note : notes) {
+        if (note.id < 1 || note.id == std::numeric_limits<int>::max())
+            throw std::invalid_argument("Invalid note ID.");
+        if (!seenIds.insert(note.id).second)
+            throw std::invalid_argument("Duplicate note ID.");
+        if (!note.position)
+            throw std::invalid_argument("Saved notes must have an active position.");
+        validate(*note.position, stringCount);
+        if (!std::isfinite(note.onsetSec) || !std::isfinite(note.offsetSec) ||
+            note.onsetSec < 0.0 || note.onsetSec >= durationSec || note.offsetSec <= note.onsetSec)
+            throw std::invalid_argument("Invalid note timing.");
+        if (!std::isfinite(note.velocity) || note.velocity < 0.0 || note.velocity > 1.0)
+            throw std::invalid_argument("Invalid note velocity.");
+        validateTechnique(note.technique);
+
+        if (note.inserted) {
+            if (note.original.stringNumber != 0 || note.original.fret != 0 ||
+                !std::isfinite(note.original.confidence) || note.original.confidence != 0.0 ||
+                !note.alternatives.empty())
+                throw std::invalid_argument("Inserted notes cannot carry original inference evidence.");
+        } else {
+            validate({note.original.stringNumber, note.original.fret}, stringCount);
+            if (!std::isfinite(note.original.confidence) ||
+                note.original.confidence < 0.0 || note.original.confidence > 1.0)
+                throw std::invalid_argument("Invalid note confidence.");
+            for (const auto& alt : note.alternatives) {
+                validate({alt.stringNumber, alt.fret}, stringCount);
+                if (!std::isfinite(alt.confidence) || alt.confidence < 0.0 || alt.confidence > 1.0)
+                    throw std::invalid_argument("Invalid alternative confidence.");
+            }
+        }
+        maxId = std::max(maxId, note.id);
     }
-    sampleRate_ = sampleRate;
-    sourceSamples_ = sourceSamples;
-    maxSamples_ = resolvedCap;
-    totalSamples_ = sourceSamples;
-    clips_.push_back(TimelineClip{0, sourceSamples, 0});
+
+    rebuildChords(notes);
+
+    std::array<double, 8> lastOnsetByString{};
+    lastOnsetByString.fill(-1.0);
+    for (const auto& note : notes) {
+        const auto s = static_cast<std::size_t>(note.position->stringNumber);
+        if (lastOnsetByString[s] >= 0.0 && note.onsetSec - lastOnsetByString[s] <= kBoundaryEpsSec)
+            throw std::invalid_argument("Two notes collide on the same string.");
+        lastOnsetByString[s] = note.onsetSec;
+    }
+
+    doc.notes_ = std::move(notes);
+    doc.nextNoteId_ = maxId + 1;
+    return doc;
 }
 
 std::vector<double> TabDocument::splits() const

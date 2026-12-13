@@ -865,12 +865,14 @@
         <div class="workspace-subbar">
           <div class="subbar-left">
             <h1 class="subbar-title">Record</h1>
+            <span class="project-name" id="recordProjectName" hidden></span>
             <span id="takeSource" class="subbar-desc mono" hidden></span>
           </div>
           <div class="subbar-right">
             <button type="button" class="btn-hairline" id="takeMonitor" hidden aria-pressed="false"
                     aria-controls="tapBLane" title="Listen while recording. Use headphones with a microphone.">Monitor off</button>
             <button type="button" class="btn-hairline is-muted" id="takeInput" hidden>Check input</button>
+            <button type="button" class="btn-primary-accent" id="recordProject" hidden>Open project</button>
           </div>
         </div>
 
@@ -1028,7 +1030,7 @@
             <button type="button" id="takeRefresh" class="btn-hairline" hidden>Refresh take</button>
           </div>
           <div class="take-footer">
-            <span>Save your WAV and tab before closing Choralim.</span>
+            <span id="projectHint">Open a .choralim project to continue editing a previous take.</span>
             <button class="btn-primary-accent" id="takeOpen" type="button" hidden>Open tablature</button>
           </div>
         </div>
@@ -1047,13 +1049,17 @@
           <div class="subbar-left">
             <h1 class="subbar-title" id="tabTitle">Tab preview</h1>
             <span class="subbar-sep" aria-hidden="true"></span>
+            <span class="project-name" id="tabProjectName" hidden></span>
             <span class="subbar-desc mono" id="tabTuningChip">6-STR &middot; E STANDARD</span>
           </div>
-          <div class="subbar-right" id="tabTools" hidden>
+          <div class="subbar-right" id="tabFileTools">
+            <div id="tabTools" hidden>
             <button type="button" class="btn-hairline is-muted" id="tabReview" title="Review previous or next underlined note ([ / ])" hidden></button>
             <button type="button" class="btn-hairline" id="tabCopy">Copy ASCII tab</button>
             <button type="button" class="btn-hairline" id="tabMidi">Save MIDI</button>
-            <button type="button" class="btn-primary-accent" id="tabPdf">Save PDF</button>
+            <button type="button" class="btn-hairline" id="tabPdf">Save PDF</button>
+            </div>
+            <button type="button" class="btn-primary-accent" id="tabProject" hidden>Open project</button>
           </div>
         </div>
 
@@ -1074,6 +1080,7 @@
             </div>
 
             <div class="tab-empty-caption">
+              <span id="tabProjectError" role="alert" hidden></span>
               <span class="empty-stage-copy" id="tabCaption">Lines follow the tuning in Calibrate.</span>
               <button type="button" class="btn-hairline" id="tabRecord" hidden>Go to Record</button>
             </div>
@@ -1153,6 +1160,7 @@
           <dt>Previous or next note</dt><dd>← →</dd>
           <dt>Review underlined notes</dt><dd>[ ]</dd>
           <dt>Insert at playhead</dt><dd>I</dd>
+          <dt>Open / save project</dt><dd>Ctrl + O / Ctrl + S</dd>
           <dt>Metronome</dt><dd>M</dd>
           <dt>Hammer-on / pull-off</dt><dd>H / P</dd>
           <dt>Slide up or down</dt><dd>/ or \</dd>
@@ -1186,7 +1194,7 @@
     </dialog>
     <dialog class="take-dialog" id="takeConfirm" aria-labelledby="discardTitle" aria-describedby="discardText">
       <h2 class="empty-stage-title" id="discardTitle">Discard this take?</h2>
-      <p id="discardText">The recording and all tab edits will be lost. This cannot be undone.</p>
+      <p id="discardText">Unsaved audio and tab edits will be lost.</p>
       <div>
         <button type="button" class="btn-hairline" id="keepTake" autofocus>Keep take</button>
         <button type="button" class="btn-hairline" id="discardTake">Discard take</button>

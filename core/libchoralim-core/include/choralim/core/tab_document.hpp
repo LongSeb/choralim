@@ -73,6 +73,13 @@ public:
                 double sampleRate,
                 std::size_t sourceSamples,
                 std::size_t maxSamples = 0);
+    /// Restores a single-clip timeline document from saved rendered audio metadata and active notes.
+    /// Rebuilds chords, leaves undo/redo empty, and advances note IDs past all restored IDs.
+    static TabDocument restore(int stringCount,
+                               std::vector<TabNote> notes,
+                               double sampleRate,
+                               std::size_t sourceSamples,
+                               std::size_t capacitySamples = 0);
 
     const std::vector<TabNote>& notes() const noexcept { return notes_; }
     const std::vector<TimelineClip>& clips() const noexcept { return clips_; }
@@ -129,6 +136,8 @@ public:
     std::vector<std::uint8_t> midi(const GuitarProfile& tuning, int bpm, int beatsPerBar = 4) const;
 
 private:
+    explicit TabDocument(int stringCount);
+    void initTimeline(double sampleRate, std::size_t sourceSamples, std::size_t maxSamples);
     static void validateTempoAndMeter(int bpm, int beatsPerBar);
     std::vector<std::uint8_t> writeMidi(const GuitarProfile& tuning, int bpm, std::optional<int> meter) const;
 

@@ -241,8 +241,18 @@ MainComponent::MainComponent()
                                       [this](const Args&, Completion completion) {
                                           completion(createStatePayload());
                                       })
+                  .withNativeFunction("projectFile",
+                                      [this](const Args& args, Completion completion) {
+                                          projectFile(args.isEmpty() ? juce::var{} : args[0], std::move(completion));
+                                      })
                   .withNativeFunction("takeCommand",
                                       [this](const Args& args, Completion completion) {
+                                          if (projectPending_) {
+                                              auto response = take_.state();
+                                              response.getDynamicObject()->setProperty("error", "Finish the project file operation first.");
+                                              completion(response);
+                                              return;
+                                          }
                                           const auto status = engine_.getDeviceStatus();
                                           const auto* device = engine_.getDeviceManager().getCurrentAudioDevice();
                                           const bool output = status.isOpen && device != nullptr &&
@@ -349,9 +359,20 @@ void MainComponent::timerCallback()
     if (timerTicks_ % kTelemetryWorkerDivider == 0)
         pluginPicker_->tick();
    #endif
+    if (openJob_.valid() && openJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            take_.openProject(openJob_.get(), projectFileName_);
+            finishExport({});
+        } catch (const std::exception& e) {
+            finishExport(juce::String::fromUTF8(e.what()));
+        }
+    }
     if (exportJob_.valid() && exportJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
-            finishExport(exportJob_.get().getErrorMessage());
+            const auto result = exportJob_.get();
+            if (projectPending_ && result.wasOk())
+                take_.markProjectSaved(projectFileName_);
+            finishExport(result.getErrorMessage());
         } catch (const std::exception& e) {
             finishExport(juce::String::fromUTF8(e.what()));
         }
@@ -389,8 +410,66 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* /*source*/)
 
 void MainComponent::finishExport(const juce::String& error, bool cancelled)
 {
+    auto response = exportResponse(error, cancelled);
+    if (std::exchange(projectPending_, false) && !cancelled && error.isEmpty()) {
+        response.getDynamicObject()->setProperty("name", projectFileName_);
+        response.getDynamicObject()->setProperty("take", take_.state());
+    }
+    projectFileName_.clear();
     if (auto callback = std::exchange(exportCallback_, {}))
-        callback(exportResponse(error, cancelled));
+        callback(response);
+}
+
+void MainComponent::projectFile(const juce::var& request, ExportCallback completion)
+{
+    const auto action = request.getProperty("action", {}).toString();
+    const bool save = action == "save";
+    if (exportCallback_ || (!save && action != "open")) {
+        completion(exportResponse(exportCallback_ ? "Finish the current export first." : "Unknown project action.", false));
+        return;
+    }
+    if (!save && take_.hasTake()) {
+        completion(exportResponse("Close the current take before opening another project.", false));
+        return;
+    }
+
+    projectPending_ = true;
+    exportCallback_ = std::move(completion);
+    try {
+        using Browser = juce::FileBrowserComponent;
+        const auto folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+        const auto initial = save ? folder.getNonexistentChildFile("Choralim Take", ".choralim") : folder;
+        exportChooser_ = std::make_unique<juce::FileChooser>(save ? "Save project" : "Open project",
+                                                              initial, "*.choralim");
+        const auto mode = save ? Browser::saveMode | Browser::warnAboutOverwriting : Browser::openMode;
+        exportChooser_->launchAsync(mode | Browser::canSelectFiles, [this, save](const juce::FileChooser& chooser) {
+            try {
+                auto file = chooser.getResult();
+                if (file == juce::File{}) {
+                    finishExport({}, true);
+                    return;
+                }
+                if (save && file.getFileExtension().isEmpty() && !file.withFileExtension(".choralim").exists())
+                    file = file.withFileExtension(".choralim");
+                if (!file.hasFileExtension(".choralim")) {
+                    finishExport("Choose a file ending in .choralim.");
+                    return;
+                }
+                projectFileName_ = file.getFileName();
+                if (save) {
+                    exportJob_ = std::async(std::launch::async, [file, project = take_.snapshotForProject()] {
+                        return project.write(file);
+                    });
+                } else {
+                    openJob_ = std::async(std::launch::async, [file] { return TakeProject::read(file); });
+                }
+            } catch (const std::exception& e) {
+                finishExport(juce::String::fromUTF8(e.what()));
+            }
+        });
+    } catch (const std::exception& e) {
+        finishExport(juce::String::fromUTF8(e.what()));
+    }
 }
 
 void MainComponent::exportTake(const juce::var& request, ExportCallback completion)

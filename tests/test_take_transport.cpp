@@ -1438,3 +1438,194 @@ TEST_CASE("TakeTransport metronome RT callbacks perform zero heap allocations",
     REQUIRE(playbackAllocs == 0);
     CHECK_FALSE(transport.isPlaying());
 }
+
+TEST_CASE("TakeTransport::loadTake installs exact mono audio without input or matching device and never auto-plays",
+          "[take][transport][load]")
+{
+    constexpr double kTakeRate = 44100.0;
+    constexpr double kOtherRate = 48000.0;
+    const std::size_t total = 22050; // 0.5 s at 44.1 kHz
+    const std::vector<float> saved = makeSignal(total, kTakeRate);
+
+    // 1. Missing/closed device and disconnected input still allow loading a saved take.
+    ca::TakeTransport transport(1.0); // 44100-sample cap at 44.1 kHz
+    transport.onDeviceStopped();
+    REQUIRE(transport.loadTake(saved, kTakeRate));
+    CHECK_FALSE(transport.isRecording());
+    CHECK_FALSE(transport.isPlaying());
+    CHECK_FALSE(transport.reachedLimit());
+    CHECK_FALSE(transport.timelineEdited());
+    CHECK(transport.error().empty());
+    CHECK(transport.sampleRate() == Approx(kTakeRate));
+    CHECK(transport.sampleCount() == total);
+    CHECK(transport.sourceSampleCount() == total);
+    CHECK(transport.capacitySamples() == 44100);
+    CHECK(transport.durationSeconds() == Approx(0.5));
+    CHECK(transport.positionSeconds() == Approx(0.0));
+    CHECK(transport.positionSample() == 0);
+    REQUIRE(vectorsBitIdentical(transport.copySamples(), saved));
+    CHECK(transport.peakEnvelope(32).size() == 32);
+
+    // No playback until play() is called.
+    {
+        std::vector<float> outL(256, 0.25f);
+        std::vector<float> outR(256, -0.25f);
+        transport.processPlayback(outL.data(), outR.data(), outL.size(), kTakeRate);
+        for (std::size_t i = 0; i < outL.size(); ++i) {
+            CHECK(outL[i] == 0.25f);
+            CHECK(outR[i] == -0.25f);
+        }
+    }
+
+    // Playback refuses while device is closed or mismatched, preserving the loaded take rate.
+    CHECK_FALSE(transport.play(0.0));
+    CHECK(transport.sampleRate() == Approx(kTakeRate));
+    transport.onDeviceAboutToStart(kOtherRate, false);
+    CHECK_FALSE(transport.play(0.0));
+    CHECK(transport.sampleRate() == Approx(kTakeRate));
+    REQUIRE(vectorsBitIdentical(transport.copySamples(), saved));
+
+    // Once output opens at matching rate (even with input disconnected), play() and metronome work with 0 RT allocs.
+    transport.onDeviceAboutToStart(kTakeRate, false);
+    transport.setMetronome(true, 120, 4);
+    REQUIRE(transport.play(0.0));
+    CHECK(transport.isPlaying());
+    std::vector<float> outL(512, 0.0f);
+    std::vector<float> outR(512, 0.0f);
+    {
+        const ScopedSilentViolationHandler silent;
+        const cc::RTAllocGuard guard;
+        cc::resetRealTimeAllocationCount();
+        transport.processPlayback(outL.data(), outR.data(), outL.size(), kTakeRate);
+        CHECK(cc::getRealTimeAllocationCount() == 0);
+    }
+    // Audio + beat 1 metronome click rendered into stereo output.
+    CHECK(vectorsBitIdentical(outL, outR));
+    CHECK(std::fabs(outL[16] - saved[16]) > 0.01f); // click present over dry signal
+    transport.pause();
+
+    // Disable metronome and verify bit-identical playback of the loaded audio.
+    transport.setMetronome(false, 120, 4);
+    REQUIRE(transport.play(0.0));
+    std::vector<float> pureL(256, 0.0f);
+    transport.processPlayback(pureL.data(), nullptr, pureL.size(), kTakeRate);
+    CHECK(std::equal(saved.begin(), saved.begin() + 256, pureL.begin()));
+    transport.pause();
+
+    // 2. Loading while device is mismatched from the start preserves the take rate directly.
+    transport.clear();
+    transport.onDeviceAboutToStart(kOtherRate, false);
+    REQUIRE(transport.loadTake(saved, kTakeRate));
+    CHECK(transport.sampleRate() == Approx(kTakeRate));
+    CHECK_FALSE(transport.play(0.0));
+    CHECK(transport.sampleRate() == Approx(kTakeRate));
+}
+
+TEST_CASE("TakeTransport::loadTake enforces empty-only precondition, validation, capacity and future edits",
+          "[take][transport][load][timeline]")
+{
+    constexpr double kRate = 48000.0;
+    const std::size_t total = 4800; // 0.1 s
+    const std::vector<float> saved = makeSignal(total, kRate);
+    ca::TakeTransport transport(0.15); // 7200-sample cap
+
+    // Reject invalid inputs while idle without leaving partial state.
+    CHECK_FALSE(transport.loadTake({}, kRate));
+    CHECK_FALSE(transport.error().empty());
+    CHECK_FALSE(transport.loadTake(saved, 0.0));
+    CHECK_FALSE(transport.loadTake(saved, -kRate));
+    CHECK_FALSE(transport.loadTake(saved, std::numeric_limits<double>::quiet_NaN()));
+    CHECK_FALSE(transport.loadTake(saved, std::numeric_limits<double>::infinity()));
+    CHECK_FALSE(transport.loadTake(saved, 1.0e9));
+    CHECK_FALSE(transport.loadTake(std::vector<float>(7201, 0.1f), kRate)); // exceeds cap
+    {
+        auto withNan = saved;
+        withNan[100] = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE(transport.loadTake(withNan, kRate));
+        auto withInf = saved;
+        withInf[100] = std::numeric_limits<float>::infinity();
+        CHECK_FALSE(transport.loadTake(withInf, kRate));
+    }
+    CHECK(transport.sampleCount() == 0);
+    CHECK(transport.sampleRate() == 0.0);
+    CHECK(transport.copySamples().empty());
+
+    // Valid load succeeds; subsequent loads while stopped, playing, or recording are rejected without clobbering.
+    REQUIRE(transport.loadTake(saved, kRate));
+    const std::vector<float> other(1024, 0.5f);
+    CHECK_FALSE(transport.loadTake(other, kRate));
+    CHECK(vectorsBitIdentical(transport.copySamples(), saved));
+
+    REQUIRE(transport.play(0.0));
+    CHECK_FALSE(transport.loadTake(other, kRate));
+    CHECK(transport.isPlaying());
+    CHECK(vectorsBitIdentical(transport.copySamples(), saved));
+    transport.pause();
+
+    // Future timeline edits and pastes up to capacity work, and identity restores exact loaded samples.
+    REQUIRE(transport.capacitySamples() == 7200);
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, total}, {0, 2400}}, 1200));
+    CHECK(transport.timelineEdited());
+    CHECK(transport.sampleCount() == 7200);
+    CHECK(transport.sourceSampleCount() == total);
+    CHECK(transport.positionSample() == 1200);
+    CHECK_FALSE(transport.setTimeline(std::vector<Segment>{{0, total}, {0, 2401}}, 0));
+    CHECK(transport.sampleCount() == 7200);
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, total}}, 0));
+    CHECK_FALSE(transport.timelineEdited());
+    CHECK(vectorsBitIdentical(transport.copySamples(), saved));
+
+    // Reject loadTake during active recording without interrupting capture.
+    transport.clear();
+    transport.onDeviceAboutToStart(kRate, true);
+    REQUIRE(transport.startRecording(kRate));
+    transport.processCapture(saved.data(), 512, kRate, true);
+    CHECK_FALSE(transport.loadTake(other, kRate));
+    CHECK(transport.isRecording());
+    transport.stopRecording();
+    CHECK(transport.sampleCount() == 512);
+    CHECK_FALSE(transport.loadTake(other, kRate)); // still non-empty after stopRecording
+
+    // Clear returns to empty so loadTake succeeds again.
+    transport.clear();
+    REQUIRE(transport.loadTake(other, kRate));
+    CHECK(vectorsBitIdentical(transport.copySamples(), other));
+}
+
+TEST_CASE("TakeTransport::loadTake and timeline swaps are race-free under a concurrent RT thread",
+          "[take][transport][load][concurrency]")
+{
+    constexpr double kRate = 48000.0;
+    const std::size_t total = 4800;
+    const std::vector<float> saved = makeSignal(total, kRate);
+    ca::TakeTransport transport(0.2); // 9600-sample cap
+    transport.onDeviceAboutToStart(kRate, false);
+
+    std::atomic<bool> running{true};
+    std::thread rt([&] {
+        std::vector<float> outL(64, 0.0f);
+        std::vector<float> outR(64, 0.0f);
+        while (running.load(std::memory_order_acquire)) {
+            std::fill(outL.begin(), outL.end(), 0.0f);
+            std::fill(outR.begin(), outR.end(), 0.0f);
+            transport.processPlayback(outL.data(), outR.data(), outL.size(), kRate);
+            for (float s : outL)
+                if (!std::isfinite(s) || std::fabs(s) > 1.5f)
+                    std::abort();
+        }
+    });
+
+    for (int i = 0; i < 60; ++i) {
+        REQUIRE(transport.loadTake(saved, kRate));
+        REQUIRE(transport.play(0.0));
+        std::this_thread::yield();
+        REQUIRE(transport.setTimeline(std::vector<Segment>{{0, total}, {0, 1200}}, 0));
+        REQUIRE(transport.play(0.0));
+        std::this_thread::yield();
+        transport.clear();
+    }
+
+    running.store(false, std::memory_order_release);
+    rt.join();
+    CHECK(transport.sampleCount() == 0);
+}

@@ -15,7 +15,9 @@
 - Monitor through a VST3 effect while recording dry. The effect runs in a separate process. Monitoring returns to the dry signal if the worker exits.
 - Zoom and pan the waveform and tab together. Split, trim, cut, paste or move a section with its notes. Audio edits and fingering corrections share an undo history. Press **Shift + Space** to play from a selected note or range and **Z** to zoom to a range.
 - Review uncertain fingerings, move pitches between strings and edit individual frets. Save a PDF with optional standard notation, export per-string MIDI, copy ASCII tab or save the edited dry WAV.
-- The preview keeps a single take in memory. Export before closing the app.
+- Drag a note on the fretboard or click a ring to change strings at the same pitch. Add missing notes by clicking the tab. Annotate slides, hammer-ons, pull-offs, bends, vibrato and palm muting.
+- Tap a tempo or enter BPM, set 3/4 or 4/4, and use the metronome while recording or playing back. Use the overview to find a bar or drag the visible range.
+- Save and reopen a single take as a `.choralim` project. Edited dry audio, tab, techniques, guitar profile, tempo and meter travel together. Reopening starts a fresh undo history.
 
 ### Tuning and calibration
 

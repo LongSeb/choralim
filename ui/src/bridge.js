@@ -300,7 +300,7 @@
       const resultId = this.nextPromiseId++;
       return new Promise((resolve, reject) => {
         // A native save picker may stay open until the player returns.
-        const picker = name === "exportTake" ||
+        const picker = name === "exportTake" || name === "projectFile" ||
           (name === "monitorCommand" && params[0]?.action === "choose");
         const timer = picker ? null : setTimeout(() => {
           if (this.pendingPromises.has(resultId)) {
@@ -3296,12 +3296,16 @@
     let scrubbing = false;
     let fault = "";
     const requests = [];
+    const projectButtons = [byId("recordProject"), byId("tabProject")];
+    let projectAction = "";
+    let projectError = "";
+    let projectFocus = null;
     let exporting = false;
     let exportMessage = "";
     let scoreKey = "";
     let digitTimer = 0;
     let copyTimer = 0;
-    const active = () => take.phase === "recording" || take.playing;
+    const active = () => !!projectAction || take.phase === "recording" || take.playing;
     const ready = () => take.phase === "ready";
     const uncertain = note => !note.edited && note.confidence < 0.85;
     const pitch = note => strings[note.stringNumber - 1].midiNote + note.fret;
@@ -3347,9 +3351,101 @@
     byId("tabRecord").hidden = transport.hidden = false;
     byId("tabTitle").textContent = "Tablature";
 
+    function projectControls(empty, busy) {
+      const visible = ready() || empty;
+      const saving = projectAction === "save";
+      const name = take.projectName || "Untitled";
+      const dirty = take.projectDirty ?? !take.projectName;
+      for (const button of projectButtons) {
+        button.hidden = !visible;
+        button.disabled = !!projectAction || exporting || (empty && busy);
+        const text = projectAction ? (saving ? "Saving…" : "Opening…") : empty ? "Open project" : "Save project";
+        if (button.textContent !== text) button.textContent = text;
+        const key = empty ? "O" : "S";
+        const mac = /Mac|iPad|iPhone/.test(navigator.platform);
+        button.setAttribute("aria-keyshortcuts", (mac ? "Meta+" : "Control+") + key);
+        button.title = (empty ? "Open a .choralim project" : "Save edited dry audio and tablature together") +
+          (mac ? " (Cmd+" : " (Ctrl+") + key + ")";
+      }
+      for (const label of [byId("recordProjectName"), byId("tabProjectName")]) {
+        label.hidden = !ready();
+        if (label.textContent !== name) label.textContent = name;
+        label.classList.toggle("unsaved", dirty);
+        label.title = name + (dirty ? " · Unsaved changes" : " · Saved");
+        label.setAttribute("aria-label", label.title);
+      }
+      byId("projectHint").textContent = empty ? "Open a .choralim project to continue editing a previous take." :
+        ready() ? dirty ? "Save the edited audio and tab together. Undo history stays in this session." :
+          "Project saved. Reopen the file to continue editing." :
+        take.phase === "error" ? "Save the WAV before discarding this take." : "";
+      byId("tabProjectError").hidden = !empty || !projectError;
+      byId("tabProjectError").textContent = projectError;
+      const clean = ready() && !dirty;
+      byId("takeClear").textContent = clean ? "Close project" : "Discard take";
+      byId("discardTitle").textContent = clean ? "Close project?" : "Discard this take?";
+      byId("discardText").textContent = clean ? "Your saved file will stay on disk. Undo history will be cleared." :
+        take.projectName ? "Changes since your last save will be lost. Your saved file will stay on disk." :
+          "Unsaved audio and tab edits will be lost. This cannot be undone.";
+      byId("discardTake").textContent = clean ? "Close project" : "Discard take";
+    }
+
+    function lockProject(action) {
+      if (action) projectFocus = document.activeElement;
+      projectAction = action;
+      for (const view of [dom.workspaceViews.record, dom.workspaceViews.tablature]) {
+        view.inert = !!action;
+        view.setAttribute("aria-busy", String(!!action));
+      }
+      refresh();
+      renderCalibrationTunerReadouts();
+      if (!action && projectFocus) {
+        if (projectFocus.isConnected && !projectFocus.closest("[hidden]")) projectFocus.focus({ preventScroll: true });
+        projectFocus = null;
+      }
+    }
+
+    async function chooseProject() {
+      const opening = projectAction === "open";
+      try {
+        if (opening ? take.phase !== "empty" : !ready()) return;
+        const result = await bridge.invoke("projectFile", { action: projectAction });
+        if (result?.cancelled) return;
+        if (!result?.ok || (opening && result.take?.phase !== "ready")) {
+          throw new Error(result?.error || (opening ? "Could not open the project." : "Could not save the project."));
+        }
+        update({ ...take, projectName: result.name, projectDirty: false, ...result.take }, true);
+        if (opening) {
+          setWorkspace("tablature");
+          projectFocus = staff.querySelector('[aria-pressed="true"]') || track;
+        }
+        announce((opening ? "Opened " : "Saved ") + result.name);
+      } catch (error) {
+        projectError = error.message;
+        if (!["tablature", "record"].includes(state.activeWorkspace)) setWorkspace("record");
+      } finally {
+        lockProject("");
+      }
+    }
+
+    function requestProject(action) {
+      if (projectAction || exporting || drag || projectButtons[0].disabled) return;
+      if (action === "open" ? take.phase !== "empty" : !ready()) return;
+      // Commit a pending fret or tempo before taking the snapshot.
+      if (document.activeElement === fretField || document.activeElement === byId("takeBpm")) document.activeElement.blur();
+      if (digitTimer && selected) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
+      projectError = "";
+      lockProject(action);
+      if (!requests.length) chooseProject();
+    }
+    for (const button of projectButtons) {
+      button.addEventListener("click", () => requestProject(ready() ? "save" : "open"));
+    }
+
     // Serialize fast key sequences. A seek issued by selecting a note must
     // not swallow the first fret edit while the host is answering.
     async function command(action, fields = {}, playAfterSeek = false) {
+      if (projectAction) return;
+      if (!["get", "seek", "play", "pause"].includes(action)) projectError = "";
       const request = { action, fields, playAfterSeek };
       if (action === "seek" && requests.length > 1 && requests[requests.length - 1].action === "seek") {
         requests[requests.length - 1] = request;
@@ -3381,6 +3477,7 @@
             announce(label(selected) + ". Type a fret number to change it.");
           }
           requests.shift();
+          if (projectAction && result.error) lockProject("");
           // Don't play from a stale position if the seek failed, the take
           // changed, or the player issued another transport command.
           if (current.playAfterSeek && !requests.length && !result.error && result.revision === take.revision &&
@@ -3389,10 +3486,12 @@
           }
         } catch {
           requests.length = 0;
+          if (projectAction) lockProject("");
           fault = "No take response. Refresh to check the recording before continuing.";
           refresh();
         }
       }
+      if (projectAction) chooseProject();
     }
 
     function update(delta, fromCommand = false) {
@@ -3400,6 +3499,7 @@
       const previous = take;
       take = { ...take, ...delta };
       const changed = previous.revision !== take.revision || previous.phase !== take.phase;
+      if (previous.phase !== take.phase) projectError = "";
       if (previous.phase !== take.phase || (ready() && previous.durationSec !== take.durationSec)) {
         selection = drag = null;
         moving = scrubbing = false;
@@ -3748,7 +3848,8 @@
       byId("takeClear").disabled = take.playing;
       byId("takeStart").hidden = byId("takePlay").hidden = !ready();
       byId("takePlay").disabled = !take.playing && (busy || !state.deviceOpen || !take.durationSec);
-      byId("takePlayText").textContent = take.playing ? "Pause" : "Play";
+      byId("takePlayText").textContent = take.playing ? "Pause" : !state.deviceOpen && ready() ? "Offline" : "Play";
+      byId("takePlay").title = state.deviceOpen ? "Play or pause (Space)" : "Open Audio I/O to enable playback.";
       byId("takePlayIcon").setAttribute("d", take.playing ? "M2 1h3v10H2zM7 1h3v10H7z" : "M2 1v10l9-5z");
       byId("takeOpen").hidden = !ready() || editing;
       byId("takeLimit").textContent = "/ " + takeTime(empty || recording ? maxSeconds : take.durationSec);
@@ -3765,7 +3866,8 @@
         if (take.playing) moving = false;
         renderRange();
       }
-      const message = fault || take.error || (ready() && !state.deviceOpen ? "Open Audio I/O to enable playback." : "");
+      projectControls(empty, busy);
+      const message = projectError || fault || take.error || (ready() && !editing && !state.deviceOpen ? "Open Audio I/O to enable playback." : "");
       byId("takeNotice").hidden = !message && !exportMessage;
       const errorText = [message, exportMessage].filter(Boolean).join(" ");
       if (byId("takeError").textContent !== errorText) byId("takeError").textContent = errorText;
@@ -4191,6 +4293,13 @@
 
     function shortcuts(event) {
       if (event.defaultPrevented || event.isComposing || state.audioIo.open || document.querySelector("dialog[open]")) return;
+      const fileKey = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ["o", "s"].includes(fileKey)) {
+        event.preventDefault();
+        if (!event.repeat) requestProject(fileKey === "o" ? "open" : "save");
+        return;
+      }
+      if (projectAction) return;
       const editing = event.target.closest?.("input, select, textarea, [contenteditable], [role=spinbutton]");
       if (editing && !(event.target === seek && event.key === " ")) return;
       const tab = state.activeWorkspace === "tablature";

@@ -78,7 +78,9 @@ public:
             return;
         const auto* studio = mainWindow_ != nullptr
                            ? dynamic_cast<MainComponent*>(mainWindow_->getContentComponent()) : nullptr;
-        if (studio == nullptr || !studio->hasTake()) {
+        if (studio != nullptr && studio->projectBusy())
+            return;
+        if (studio == nullptr || !studio->hasUnsavedTake()) {
             quit();
             return;
         }
@@ -86,7 +88,7 @@ public:
         juce::NativeMessageBox::showAsync(juce::MessageBoxOptions()
             .withAssociatedComponent(mainWindow_.get())
             .withTitle("Discard this take?")
-            .withMessage("Closing Choralim discards this take and its edits. Save your WAV and MIDI files first if you want to keep them.")
+            .withMessage("This take has unsaved changes. Choose Keep working and save the project to keep your recording and tab together.")
             .withButton("Keep working")
             .withButton("Discard and quit"), [this](int button) {
                 confirmingQuit_ = false;

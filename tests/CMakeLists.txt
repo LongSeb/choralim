@@ -112,6 +112,8 @@ if(CHORALIM_BUILD_PLUGIN)
     endif()
 
     add_executable(choralim-plugin-tests
+        ../app/src/TakeProject.cpp
+        test_take_project.cpp
         ../app/src/TakeSession.cpp
         test_take_session.cpp
         test_take_transport.cpp

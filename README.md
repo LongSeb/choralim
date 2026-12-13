@@ -2,7 +2,7 @@
 
 **Turn a guitar take into editable tab.** Choralim is an open-source desktop app for Windows and macOS. Record through a microphone or audio interface, listen back and change the fingering before printing a part with or without standard notation.
 
-[Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md)
+[Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Songwriting goals](ROADMAP.md)
 
 [![Nine-note guitar tab with the eighth note highlighted at fret 11 on the G string. Play the recording and edit this note.](docs/assets/guitarset-phrase.svg)](https://longseb.github.io/choralim/#interactive-demo)
 
@@ -12,11 +12,19 @@ For your own music, build the standalone app or [transcribe a WAV](#transcribe-a
 
 ## Your first take
 
-1. **Choose an input.** For acoustic guitar, use a microphone and headphones. Play a few notes and check the meter. Keep the microphone in the same place through calibration and recording.
+1. **Choose an input.** For direct electric guitar, select the interface channel with the guitar connected and check its instrument setting. For acoustic guitar, use a microphone and headphones. Play a few notes and check the meter. Keep the microphone in the same place through calibration and recording.
 2. **Tune and calibrate.** In **Tuner & Calibrate**, the chromatic tuner follows any note. Set the string targets to match your guitar. Start calibration, mute the strings for the noise check, then pluck each string as prompted. If you choose the 12th-fret pass, press down at fret 12. Save the profile for this guitar and tuning.
 3. **Play a short phrase.** In **Record**, choose **All strings** or restrict a line to one string. Press **Record**, play up to two minutes, then choose **Stop & transcribe**. The app analyzes the take locally.
 4. **Check the fingering.** In **Tablature**, select an underlined note to review the suggested positions. Pick the position you played. Changing a fret leaves the recorded sound alone.
-5. **Keep your work.** Export a PDF, MIDI file, ASCII tab or dry WAV. The app holds one take in memory. **Save the audio and tab separately before closing or discarding the take.**
+5. **Keep your work.** Choose **Save project** or press **Ctrl+S** (**Cmd+S** on Mac). Open the resulting `.choralim` file on a computer with Choralim to resume editing. You can also export a PDF, MIDI file, ASCII tab or dry WAV.
+
+### What travels with a project
+
+The file contains the edited dry recording, the tab with your corrections and techniques, the guitar profile used for the take, tempo and meter. Your recording stays on your computer. If you share the file, the recipient also gets that audio and profile.
+
+A saved project opens paused with the click off and the edited audio as one new clip. The undo history, clipboard, removed audio and monitor effects stay out of the file. Save a separate original before making cuts if you might need the whole recording later.
+
+To switch projects, close the current one and choose **Open project** or press **Ctrl+O** (**Cmd+O** on Mac). You can edit without an audio device. For playback, set the device to the take's sample rate.
 
 ### Editing and playback
 

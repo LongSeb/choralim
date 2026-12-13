@@ -50,6 +50,8 @@ target_sources(Choralim
         src/AudioEngine.cpp
         src/PluginPicker.h
         src/TakeTransport.h
+        src/TakeProject.cpp
+        src/TakeProject.h
         src/TakeSession.h
         src/TakeSession.cpp
         src/MainComponent.h

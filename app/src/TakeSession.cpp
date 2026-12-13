@@ -63,6 +63,64 @@ std::vector<float> resample(std::vector<float> audio, double rate)
 
 bool TakeSession::playing() const { return transport_.isPlaying(); }
 
+TakeProject TakeSession::snapshotForProject() const
+{
+    if (phase_ != Phase::ready || !result_)
+        throw std::logic_error("Finish transcription before saving the project.");
+    TakeProject project;
+    project.samples = transport_.copySamples();
+    project.sampleRate = transport_.sampleRate();
+    project.profile = profile_;
+    project.singleString = singleString_;
+    project.bpm = transport_.bpm();
+    project.beatsPerBar = transport_.beatsPerBar();
+    for (const auto& note : result_->tab.notes())
+        if (note.position)
+            project.notes.push_back(note);
+    return project;
+}
+
+void TakeSession::markProjectSaved(const juce::String& name)
+{
+    projectDirty_ = false;
+    projectName_ = name;
+    ++revision_;
+}
+
+void TakeSession::openProject(TakeProject project, const juce::String& name)
+{
+    if (hasTake())
+        throw std::logic_error("Close the current take before opening a project.");
+    const double rate = project.sampleRate;
+    if (!(rate >= 8000 && rate <= 384000) || !core::validateGuitarProfile(project.profile) ||
+        project.singleString < 0 || project.singleString > project.profile.instrument.stringCount ||
+        project.bpm < 30 || project.bpm > 300 || (project.beatsPerBar != 3 && project.beatsPerBar != 4))
+        throw std::invalid_argument("Invalid project tuning or timing.");
+    const auto capacity = static_cast<std::size_t>(std::round(rate * transport_.maxDurationSeconds()));
+    if (project.samples.empty() || project.samples.size() > capacity)
+        throw std::invalid_argument("Project audio is empty or exceeds the take limit.");
+
+    // Validate the entire score before installing any samples. The rendered
+    // take becomes a new editable source, with no dependency on local profiles.
+    auto tab = core::TabDocument::restore(project.profile.instrument.stringCount, std::move(project.notes),
+                                           rate, project.samples.size(), capacity);
+    if (!transport_.loadTake(std::move(project.samples), rate))
+        throw std::runtime_error("Could not load the project's audio.");
+    try {
+        result_.emplace(Result{std::move(tab), transport_.peakEnvelope(kWaveformBins), "project"});
+        profile_ = std::move(project.profile);
+    } catch (...) {
+        transport_.clear();
+        result_.reset();
+        throw;
+    }
+    singleString_ = project.singleString;
+    transport_.setMetronome(false, project.bpm, project.beatsPerBar);
+    phase_ = Phase::ready;
+    error_.clear();
+    markProjectSaved(name);
+}
+
 TakeExport TakeSession::snapshotForExport(const juce::String& format) const
 {
     if (phase_ == Phase::ready || phase_ == Phase::error) {
@@ -207,6 +265,8 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
             throw std::invalid_argument("Use 30 to 300 BPM and a 3/4 or 4/4 meter.");
         if (static_cast<bool>(enabled) && !transport_.metronomeEnabled() && !outputAvailable)
             throw std::logic_error("Select an audio output to hear the metronome.");
+        if (hasTake() && (tempo != transport_.bpm() || beats != transport_.beatsPerBar()))
+            projectDirty_ = true;
         transport_.setMetronome(static_cast<bool>(enabled), tempo, beats);
     } else if (action == "record") {
         if (phase_ != Phase::empty)
@@ -221,6 +281,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         profile_ = calibration.profile;
         if (!transport_.startRecording(inputRate))
             throw std::runtime_error("Could not start recording. Check your audio device.");
+        projectDirty_ = true;
         singleString_ = selected;
         phase_ = Phase::recording;
     } else if (action == "stop" && recording()) {
@@ -232,6 +293,8 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
     } else if (action == "clear") {
         transport_.clear();
         result_.reset();
+        projectDirty_ = false;
+        projectName_.clear();
         profile_ = {};
         singleString_ = 0;
         error_.clear();
@@ -304,6 +367,8 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         } else {
             throw std::invalid_argument("Unknown take command.");
         }
+        if (action != "copy")
+            projectDirty_ = true;
     } else {
         throw std::logic_error("Retry transcription or discard the take.");
     }
@@ -395,6 +460,8 @@ juce::var TakeSession::state(bool full) const
     obj.setProperty("phase", names[static_cast<int>(phase_)]);
     obj.setProperty("revision", revision_);
     obj.setProperty("singleString", singleString_);
+    obj.setProperty("projectDirty", projectDirty_);
+    obj.setProperty("projectName", projectName_);
     obj.setProperty("bpm", transport_.bpm());
     obj.setProperty("beatsPerBar", transport_.beatsPerBar());
     obj.setProperty("metronome", transport_.metronomeEnabled());

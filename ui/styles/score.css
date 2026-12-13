@@ -147,3 +147,36 @@
   #workspace-tablature #timelineTools { padding-block: 2px; }
   #tabInspector .tab-voicing { margin-top: 1px; }
 }
+
+/* The project name has priority over repeated tuning details on small displays. */
+#workspace-record .workspace-subbar, #workspace-tablature .workspace-subbar { flex-wrap: nowrap; }
+#workspace-record .subbar-left, #workspace-tablature .subbar-left { flex: 1; }
+#tabTools { display: flex; align-items: center; gap: var(--space-2); }
+#tabFileTools, #workspace-record .subbar-right { gap: var(--space-2); }
+#recordProject, #tabProject { font-size: 12px; min-width: 99px; }
+.project-name {
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.project-name.unsaved::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin: 0 7px 2px 0;
+  background: var(--accent-primary);
+}
+#tabProjectError { color: var(--telemetry-warn); }
+@media (max-width: 1040px) {
+  #tabProjectName:not([hidden]) + #tabTuningChip, #recordProjectName:not([hidden]) + #takeSource { display: none; }
+  .project-name { max-width: none; }
+  #tabTools, #tabFileTools { gap: 4px; }
+  #tabTools button { padding-inline: 7px; }
+}

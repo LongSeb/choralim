@@ -11,7 +11,7 @@
 //      setMetronome(), metronomeEnabled(), bpm(), beatsPerBar(),
 //      setMetronomeOffsetSeconds(), metronomeOffsetSeconds()
 //  * Message thread (serialized caller):
-//      startRecording(), stopRecording(), play(), pause(), seek(), clear(),
+//      startRecording(), stopRecording(), loadTake(), play(), pause(), seek(), clear(),
 //      copySamples(), error(), onDeviceAboutToStart(), onDeviceStopped(),
 //      setDeviceSampleRate(), setInputConnected(), setTimeline(), peakEnvelope()
 //
@@ -181,6 +181,67 @@ public:
                 playheadSamples_.store(0, std::memory_order_release);
             }
         }
+    }
+
+    /// Installs a saved mono take directly into the stopped state when the transport is empty.
+    /// Does not require an open audio device, connected input, or matching playback sample rate,
+    /// preserves `sampleRate` verbatim, and never starts playback until play() is called.
+    /// Rejects non-empty transports, invalid sample rates, empty/non-finite audio, or takes
+    /// exceeding maxDurationSeconds without disturbing existing state.
+    bool loadTake(std::vector<float> samples, double sampleRate)
+    {
+        if (state_.load(std::memory_order_acquire) != State::Idle)
+            return false;
+
+        if (!isValidSampleRate(sampleRate)) {
+            setMessageError("Invalid take sample rate.");
+            return false;
+        }
+
+        if (samples.empty()) {
+            setMessageError("Saved take contains no audio samples.");
+            return false;
+        }
+
+        const std::size_t maxSamples = computeMaxSamples(sampleRate, maxDurationSeconds_);
+        if (maxSamples == 0) {
+            setMessageError("Invalid take buffer duration.");
+            return false;
+        }
+
+        if (samples.size() > maxSamples) {
+            setMessageError("Saved take exceeds maximum take duration.");
+            return false;
+        }
+
+        if (!std::all_of(samples.begin(), samples.end(), [](float s) { return std::isfinite(s); })) {
+            setMessageError("Saved take contains non-finite audio samples.");
+            return false;
+        }
+
+        // Quiesce any exiting RT callback before replacing backing storage and metronome params.
+        state_.store(State::Idle, std::memory_order_seq_cst);
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+        waitForRtQuiesce();
+        resetTimelineStorage();
+        metronomeParams_ = computeMetronomeParams(sampleRate);
+        recordMetronomeSample_.store(0, std::memory_order_release);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
+
+        samples_ = std::move(samples);
+        const std::size_t loadedSamples = samples_.size();
+
+        clearError();
+        activeData_.store(samples_.data(), std::memory_order_release);
+        maxSamples_.store(maxSamples, std::memory_order_release);
+        writtenSamples_.store(loadedSamples, std::memory_order_release);
+        playheadSamples_.store(0, std::memory_order_release);
+        pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
+        takeSampleRate_.store(sampleRate, std::memory_order_release);
+        limitReached_.store(false, std::memory_order_release);
+
+        state_.store(State::Stopped, std::memory_order_seq_cst);
+        return true;
     }
 
     /// Starts playback of the stopped take from `fromSeconds` (clamped to [0, duration]).
@@ -1415,7 +1476,7 @@ private:
     std::size_t sourceSamples_ = 0;
     bool timelineEdited_ = false;
     std::string messageError_;
-    MetronomeParams metronomeParams_ {}; // prepared in startRecording() while RT is quiesced
+    MetronomeParams metronomeParams_ {}; // prepared in startRecording()/loadTake() while RT is quiesced
 
     // Shared control / RT state on its own cache line.
     alignas(core::kCacheLineSize) std::atomic<State> state_ { State::Idle };

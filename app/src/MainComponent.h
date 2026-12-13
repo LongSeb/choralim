@@ -32,7 +32,8 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
-    bool hasTake() const noexcept { return take_.hasTake(); }
+    bool hasUnsavedTake() const noexcept { return take_.projectDirty(); }
+    bool projectBusy() const noexcept { return projectPending_; }
 
 private:
     class StudioWebView;
@@ -57,6 +58,7 @@ private:
     void revealWebView();
     void saveSettings();
     using ExportCallback = std::function<void(juce::var)>;
+    void projectFile(const juce::var& request, ExportCallback completion);
     void exportTake(const juce::var& request, ExportCallback completion);
     void finishExport(const juce::String& error, bool cancelled = false);
 
@@ -78,6 +80,9 @@ private:
     std::unique_ptr<juce::FileChooser> exportChooser_;
     ExportCallback exportCallback_;
     std::future<juce::Result> exportJob_;
+    std::future<TakeProject> openJob_;
+    juce::String projectFileName_;
+    bool projectPending_ = false;
     bool pageLoaded_ = false;
     bool webViewRevealed_ = false;
     int timerTicks_ = 0;

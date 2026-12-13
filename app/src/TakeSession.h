@@ -2,6 +2,7 @@
 #pragma once
 
 #include "TakeExport.h"
+#include "TakeProject.h"
 
 #include <choralim/core/calibration_session.hpp>
 #include <choralim/core/tab_document.hpp>
@@ -31,6 +32,10 @@ public:
     bool recording() const noexcept { return phase_ == Phase::recording; }
     bool hasTake() const noexcept { return phase_ != Phase::empty; }
     bool playing() const;
+    bool projectDirty() const noexcept { return projectDirty_; }
+    TakeProject snapshotForProject() const;
+    void openProject(TakeProject project, const juce::String& name);
+    void markProjectSaved(const juce::String& name);
     TakeExport snapshotForExport(const juce::String& format) const;
 
 private:
@@ -63,6 +68,8 @@ private:
     int revision_ = 0;
     int publishedRevision_ = 0;
     bool wasPlaying_ = false;
+    bool projectDirty_ = false;
+    juce::String projectName_;
 };
 
 } // namespace choralim::app
