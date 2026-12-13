@@ -481,6 +481,7 @@
     dom.calResetTuningBtn = document.getElementById("calResetTuningBtn");
 
     dom.calStageEyebrow = document.getElementById("calStageEyebrow");
+    dom.tunerFocus = document.getElementById("tunerFocus");
     dom.calTargetTitle = document.getElementById("calTargetTitle");
     dom.calTargetHz = document.getElementById("calTargetHz");
     dom.calMeasuredHz = document.getElementById("calMeasuredHz");
@@ -1627,12 +1628,30 @@
     return cal.strings[strNum] || cal.strings[cal.stringCount] || Object.values(cal.strings)[0];
   }
 
+  function setTunerFocus(large) {
+    dom.workspaceViews.calibrate.classList.toggle("tuner-only", large);
+    dom.tunerFocus.setAttribute("aria-pressed", String(large));
+    dom.tunerFocus.querySelector("span").textContent = large ? "Exit large tuner" : "Expand";
+    if (large) {
+      dom.tunerFocus.focus({ preventScroll: true });
+      dom.workspaceViews.calibrate.parentElement.scrollTop = 0;
+    } else {
+      renderHarmonicCanvas();
+    }
+  }
+
   function renderCalibrationTunerReadouts() {
     const cal = state.calibration;
     const target = getActiveTargetStringData();
     if (!target) return;
 
     const chromatic = state.nativeConnected && !cal.isRunning;
+    // Keep the dial still as the mic gate opens and closes. Only calibration
+    // state changes whether there is a spectrum worth showing.
+    const showSpectrum = Object.values(cal.strings).some(s => s.calibrated || s.partials?.length);
+    dom.workspaceViews.calibrate.classList.toggle("free-tuning", chromatic && !showSpectrum);
+    dom.tunerFocus.hidden = !chromatic;
+    if (!chromatic && dom.workspaceViews.calibrate.classList.contains("tuner-only")) setTunerFocus(false);
     const isFret12 = cal.phase === "fret12";
     const measuringNoise = cal.phase === "noise_floor";
     const hasPitch = cal.pitchValid && Number.isFinite(cal.detectedHz) && !measuringNoise;
@@ -3245,6 +3264,10 @@
     const confirm = byId("takeConfirm");
     const textDialog = byId("tabTextDialog");
     const pdfDialog = byId("pdfDialog");
+    const shortcutDialog = byId("shortcutDialog");
+    const replay = byId("takeReplay");
+    const noteButtons = [];
+    const sounding = new Set();
     const gutter = byId("timelineGutter");
     const ruler = byId("scoreRuler");
     const rangeBox = byId("clipRange");
@@ -3294,8 +3317,8 @@
 
     // Serialize fast key sequences. A seek issued by selecting a note must
     // not swallow the first fret edit while the host is answering.
-    async function command(action, fields = {}) {
-      const request = { action, ...fields };
+    async function command(action, fields = {}, playAfterSeek = false) {
+      const request = { action, fields, playAfterSeek };
       if (action === "seek" && requests.length > 1 && requests[requests.length - 1].action === "seek") {
         requests[requests.length - 1] = request;
         return;
@@ -3304,7 +3327,8 @@
       if (requests.length > 1) return;
       while (requests.length) {
         try {
-          const result = await bridge.invoke("takeCommand", requests[0]);
+          const current = requests[0];
+          const result = await bridge.invoke("takeCommand", { action: current.action, ...current.fields });
           if (!result?.phase) throw new Error("Missing take state");
           fault = "";
           const completed = requests[0].action;
@@ -3314,6 +3338,12 @@
           }
           update(result, true);
           requests.shift();
+          // Don't play from a stale position if the seek failed, the take
+          // changed, or the player issued another transport command.
+          if (current.playAfterSeek && !requests.length && !result.error && result.revision === take.revision &&
+              ready() && !take.playing && !byId("takePlay").disabled) {
+            requests.push({ action: "play" });
+          }
         } catch {
           requests.length = 0;
           fault = "No take response. Refresh to check the recording before continuing.";
@@ -3337,6 +3367,7 @@
           setFollow(true);
           byId("pdfForm").reset();
           if (pdfDialog.open) pdfDialog.close();
+          if (shortcutDialog.open) shortcutDialog.close();
         }
       }
       if (changed) {
@@ -3362,7 +3393,32 @@
       byId("takeHead").style.left = recording ? seconds / maxSeconds * 100 + "%" : percent(seconds);
       if (!ready()) return;
       byId("scoreHead").style.left = percent(seconds);
+      lightAttacks(seconds);
       if (!drag && (scrubbing || (take.playing && follow))) reveal(seconds);
+    }
+
+    // Follow attacks, including chords, without moving the edit cursor or
+    // changing keyboard focus. Searching by onset also handles backward seeks.
+    function lightAttacks(seconds) {
+      const playing = take.playing && !scrubbing && state.activeWorkspace === "tablature";
+      for (const i of sounding) {
+        if (!playing || seconds < notes[i].onsetSec || seconds >= Math.min(notes[i].offsetSec, notes[i].onsetSec + 0.24)) {
+          noteButtons[i].classList.remove("sounding");
+          sounding.delete(i);
+        }
+      }
+      if (!playing) return;
+      let low = 0, high = notes.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (notes[mid].onsetSec <= seconds) low = mid + 1;
+        else high = mid;
+      }
+      for (let i = low - 1; i >= 0 && notes[i].onsetSec > seconds - 0.24; i--) {
+        if (sounding.has(i) || notes[i].offsetSec <= seconds) continue;
+        noteButtons[i].classList.add("sounding");
+        sounding.add(i);
+      }
     }
 
     // The DI, ruler and score occupy one physical track. All pointer, keyboard
@@ -3475,6 +3531,19 @@
       byId("tabRedo").disabled = !take.canRedo || (supportsClips() && take.playing);
       const hasRange = bounds && bounds.endSec > bounds.startSec;
       const whole = hasRange && bounds.startSec === 0 && bounds.endSec === take.durationSec;
+      const inTab = state.activeWorkspace === "tablature";
+      replay.hidden = !hasRange && !(inTab && selected);
+      replay.disabled = moving || byId("takePlay").disabled;
+      byId("replayLabel").textContent = hasRange ? "From range" : "From note";
+      replay.title = hasRange ? "Play from the start of the range (Shift + Space)" :
+        "Play the take from just before the selected note (Shift + Space)";
+      byId("clipKeys").hidden = !supportsClips();
+      byId("clipGuide").hidden = !supportsClips() || !!bounds;
+      byId("clipPaste").hidden = !(take.clipboardSeconds > 0);
+      for (const id of ["clipCut", "clipCopy", "clipTrim", "clipMove", "clipDelete"]) {
+        byId(id).hidden = !hasRange;
+      }
+      byId("zoomRange").hidden = !hasRange || whole || moving;
       byId("clipSplit").disabled = locked || !cursor() || cursor() >= take.durationSec ||
         take.splits.some(s => Math.abs(s - cursor()) < 0.0001);
       byId("clipPaste").disabled = locked || !(take.clipboardSeconds > 0);
@@ -3492,7 +3561,8 @@
       hint.textContent = moving ? "Click to place, or use arrows and Enter · " + takeTime(destination) :
         bounds ? takeTime(bounds.startSec) + " – " + takeTime(bounds.endSec) + "  ·  " +
           takeTime(bounds.endSec - bounds.startSec) :
-          supportsClips() ? "Drag to select · Double-click a clip · Shift + arrows to extend" : "Click to seek";
+          inTab ? "Select a fret to edit · [ ] to review" :
+          supportsClips() ? "Double-click a clip to select it" : "Click to seek";
     }
 
     function setRange(anchor, end) {
@@ -3523,6 +3593,22 @@
       seconds = clamp(seconds, 0, take.durationSec);
       reveal(seconds);
       command("seek", { seconds });
+    }
+
+    function playFromSelection() {
+      if (replay.hidden || replay.disabled || !ready()) return;
+      const seconds = rangeBounds()?.startSec ?? Math.max(0, selected.onsetSec - 0.1);
+      reveal(seconds);
+      command("seek", { seconds }, true);
+    }
+
+    function zoomToSelection() {
+      if (byId("zoomRange").hidden || !viewWidth) return;
+      const { startSec, endSec } = rangeBounds();
+      // Keep the handles and a short lead-in in view at either edge.
+      layoutTimeline(take.durationSec / ((endSec - startSec) * 1.2));
+      panTo((startSec + endSec) / (2 * take.durationSec) * timelineWidth - viewWidth / 2);
+      if (take.playing && follow && !inView(cursor())) setFollow(false);
     }
 
     function refreshStrings(empty, editing, pitches) {
@@ -3629,6 +3715,8 @@
       }).join(""));
       byId("takeOnsets").setAttribute("d", notes.map(n => "M" + (1000 * n.onsetSec / take.durationSec) + ",94v6").join(""));
       staff.replaceChildren();
+      sounding.clear();
+      noteButtons.length = 0;
       byId("scoreLabels").replaceChildren();
       byId("clipMarkers").replaceChildren();
       if (!ready()) {
@@ -3672,6 +3760,7 @@
           if (moving) placeClip(note.onsetSec);
           else selectNote(note);
         });
+        noteButtons.push(button);
         staff.append(button);
       }
       const count = notes.filter(uncertain).length;
@@ -3702,6 +3791,10 @@
     function inspectNote() {
       byId("tabInspector").hidden = !selected;
       if (!selected) return;
+      const index = notes.indexOf(selected);
+      byId("noteIndex").textContent = (index + 1) + " / " + notes.length;
+      byId("prevNote").disabled = index <= 0;
+      byId("nextNote").disabled = index === notes.length - 1;
       byId("tabPitch").textContent = midiToNoteName(pitch(selected));
       byId("tabTime").textContent = takeTime(selected.onsetSec) + " – " + takeTime(selected.offsetSec);
       byId("tabString").textContent = "String " + selected.stringNumber + " · Fret";
@@ -3730,7 +3823,7 @@
         previous.tabIndex = -1;
       }
       selected = note;
-      const button = staff.querySelectorAll("button")[notes.indexOf(note)];
+      const button = noteButtons[notes.indexOf(note)];
       button.setAttribute("aria-pressed", "true");
       button.tabIndex = 0;
       button.focus({ preventScroll: true });
@@ -3926,6 +4019,17 @@
       if (end > 0) setRange(boundaries[end - 1], boundaries[end]);
     });
     byId("rangeClear").addEventListener("click", clearRange);
+    byId("zoomRange").addEventListener("click", zoomToSelection);
+    replay.addEventListener("click", playFromSelection);
+    byId("prevNote").addEventListener("click", () => selectNote(notes[notes.indexOf(selected) - 1]));
+    byId("nextNote").addEventListener("click", () => selectNote(notes[notes.indexOf(selected) + 1]));
+    if (/Mac|iPad|iPhone/.test(navigator.platform)) {
+      for (const key of shortcutDialog.querySelectorAll("dd")) {
+        key.textContent = key.textContent.replaceAll("Ctrl", "Cmd").replaceAll("Alt", "Option");
+      }
+    }
+    byId("showKeys").addEventListener("click", () => shortcutDialog.showModal());
+    byId("closeKeys").addEventListener("click", () => shortcutDialog.close());
     byId("clipMove").addEventListener("click", () => {
       moving = !moving;
       destination = cursor();
@@ -3942,7 +4046,7 @@
     byId("clipPaste").addEventListener("click", () => command("paste", { seconds: cursor() }));
 
     function shortcuts(event) {
-      if (event.defaultPrevented || event.isComposing || state.audioIo.open || confirm.open || textDialog.open || pdfDialog.open) return;
+      if (event.defaultPrevented || event.isComposing || state.audioIo.open || document.querySelector("dialog[open]")) return;
       const editing = event.target.closest?.("input, select, textarea, [contenteditable], [role=spinbutton]");
       if (editing && !(event.target === seek && event.key === " ")) return;
       const tab = state.activeWorkspace === "tablature";
@@ -3959,7 +4063,10 @@
       if (plain && letter === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {
         run = () => byId("takeRecord").click();
       } else if (!ready()) return;
+      else if (key === "?" && !modifier && !event.altKey) run = () => shortcutDialog.showModal();
       else if (plain && key === " " && !onButton) run = () => byId("takePlay").click();
+      else if (event.shiftKey && !modifier && !event.altKey && key === " " && !replay.hidden) run = playFromSelection;
+      else if (plain && letter === "z" && selection) run = zoomToSelection;
       else if (!modifier && !event.altKey && ["+", "=", "-"].includes(key)) run = () => zoomBy(key === "-" ? 1 / 1.5 : 1.5);
       else if (plain && letter === "f") run = () => layoutTimeline(1);
       else if (plain && key === "Escape" && selection) run = clearRange;
@@ -4002,6 +4109,9 @@
       } else if (plain && /^\d$/.test(key)) run = () => typeDigit(key);
       else if (plain && (key === "Delete" || key === "Backspace")) run = () => byId("tabDelete").click();
       else if (plain && key === "Escape" && digitTimer) run = cancelDigits;
+      else if (event.shiftKey && !event.altKey && !modifier && (key === "ArrowUp" || key === "ArrowDown")) {
+        run = () => edit({ stringNumber: selected.stringNumber, fret: selected.fret + (key === "ArrowUp" ? 1 : -1) });
+      }
       else if (event.altKey && !modifier && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown")) {
         run = () => {
           const direction = key === "ArrowUp" ? -1 : 1;
@@ -4142,6 +4252,16 @@
         setAudioPopoverOpen(false);
         if (dom.ioPopoverTrigger) dom.ioPopoverTrigger.focus();
         return;
+      }
+      if (state.activeWorkspace === "calibrate" && !state.audioIo.open && !dom.tunerFocus.hidden &&
+          !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.repeat && !event.isComposing &&
+          !event.target.closest?.("input, select, textarea, [contenteditable], [role=spinbutton]")) {
+        const large = dom.workspaceViews.calibrate.classList.contains("tuner-only");
+        if (event.key.toLowerCase() === "t" || (large && event.key === "Escape")) {
+          event.preventDefault();
+          setTunerFocus(!large);
+          return;
+        }
       }
 
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
@@ -4416,6 +4536,9 @@
     });
 
     // Session Action Buttons
+    dom.tunerFocus.addEventListener("click", () => {
+      setTunerFocus(!dom.workspaceViews.calibrate.classList.contains("tuner-only"));
+    });
     if (dom.calStartBtn) {
       dom.calStartBtn.addEventListener("click", () => {
         startCalibrationSession();

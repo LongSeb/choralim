@@ -408,7 +408,17 @@
             <div class="cal-tuner-pane">
               <div class="cal-tuner-readout-row">
                 <div class="cal-target-identity">
-                  <span class="cal-stage-eyebrow mono" id="calStageEyebrow">Chromatic tuner</span>
+                  <div class="cal-stage-heading">
+                    <span class="cal-stage-eyebrow mono" id="calStageEyebrow">Chromatic tuner</span>
+                    <button id="tunerFocus" type="button" class="btn-hairline is-muted" hidden
+                            aria-pressed="false" aria-keyshortcuts="T" aria-label="Large tuner"
+                            title="Toggle large tuner (T)">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/>
+                      </svg>
+                      <span>Expand</span>
+                    </button>
+                  </div>
                   <div class="cal-target-line">
                     <h2 class="cal-target-title" id="calTargetTitle" aria-live="polite" aria-atomic="true">&mdash;</h2>
                     <span class="cal-target-hz mono" id="calTargetHz">A4 440.0 Hz</span>
@@ -851,7 +861,7 @@
         hidden>
         <div class="workspace-subbar">
           <div class="subbar-left">
-            <h1 class="subbar-title">Record &amp; Transcribe</h1>
+            <h1 class="subbar-title">Record</h1>
             <span id="takeSource" class="subbar-desc mono" hidden></span>
           </div>
           <div class="subbar-right">
@@ -885,6 +895,13 @@
               </svg>
               <span id="takePlayText">Play</span>
             </button>
+            <button class="btn-hairline is-muted" id="takeReplay" type="button" hidden
+                    aria-keyshortcuts="Shift+Space" title="Play from the selection (Shift + Space)">
+              <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M6 2 2 6l4 4M2 6h8a4 4 0 0 1 0 8H7"/>
+              </svg>
+              <span id="replayLabel">From note</span>
+            </button>
             <div class="take-clock mono">
               <span id="takePosition">00:00.00</span>
               <span id="takeLimit"></span>
@@ -916,6 +933,7 @@
               <button type="button" id="clipMove" title="Choose a destination on the timeline" aria-pressed="false">Move</button>
               <button type="button" id="clipDelete" title="Delete selected audio and notes (Delete)" aria-keyshortcuts="Delete Backspace">Delete</button>
             </div>
+            <span id="clipGuide">Drag to select audio</span>
             <div class="tool-group timeline-zoom" role="group" aria-label="Timeline view">
               <button type="button" id="takeFollow" aria-pressed="true" title="Keep the playhead in view during playback">
                 <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M1 8h5M10 8h5m-3-3 3 3-3 3"/></svg>Follow
@@ -970,14 +988,22 @@
           <div id="timelineHint" hidden>
             <span id="rangeHint"></span>
             <button type="button" class="btn-ghost-xs" id="rangeClear" aria-keyshortcuts="Escape" hidden>Clear selection</button>
+            <button type="button" class="btn-ghost-xs" id="zoomRange" aria-keyshortcuts="Z" title="Zoom to selection (Z)" hidden>Zoom to selection</button>
             <span class="timeline-gestures">Wheel to zoom &nbsp; &middot; &nbsp; Shift + wheel to pan</span>
+            <button type="button" class="btn-ghost-xs" id="showKeys" aria-haspopup="dialog" aria-keyshortcuts="Shift+/" title="Keyboard shortcuts (?)">
+              <svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true" fill="none" stroke="currentColor">
+                <rect x="1" y="1.5" width="16" height="11" rx="1.5"/>
+                <path stroke-width="1.5" d="M3 4.5h2m1 0h2m1 0h2m1 0h2M4 7h2m1 0h2m1 0h2m1 0h2M6 9.5h6"/>
+              </svg>
+              Shortcuts
+            </button>
           </div>
           <div class="take-notice" id="takeNotice" hidden>
             <span id="takeError" role="alert"></span>
             <button type="button" id="takeRefresh" class="btn-hairline" hidden>Refresh take</button>
           </div>
           <div class="take-footer">
-            <span>Save audio and tab separately before closing Choralim.</span>
+            <span>Save your WAV and tab before closing Choralim.</span>
             <button class="btn-primary-accent" id="takeOpen" type="button" hidden>Open tablature</button>
           </div>
         </div>
@@ -1032,6 +1058,15 @@
           <p id="scoreEmpty" class="empty-stage-copy" hidden>No notes in this take.</p>
           <div id="tabInspector" hidden>
             <div class="tab-selection">
+              <div class="note-nav tool-group" role="group" aria-label="Navigate notes">
+                <button type="button" id="prevNote" aria-label="Previous note" title="Previous note (Left arrow)" aria-keyshortcuts="ArrowLeft">
+                  <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg>
+                </button>
+                <span id="noteIndex" class="mono"></span>
+                <button type="button" id="nextNote" aria-label="Next note" title="Next note (Right arrow)" aria-keyshortcuts="ArrowRight">
+                  <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+                </button>
+              </div>
               <strong id="tabPitch" class="mono"></strong>
               <span id="tabTime" class="mono"></span>
               <label for="tabFret" class="mono" id="tabString"></label>
@@ -1042,12 +1077,52 @@
               <span id="tabMove">Move to</span>
               <div id="tabAlternatives" role="group" aria-label="Same pitch on other strings"></div>
             </div>
-            <div id="tabKeys" class="mono">← → Select &nbsp; 0–24 Fret &nbsp; Alt + ↑ ↓ Change string &nbsp; Space Play / pause</div>
+            <div id="tabKeys" class="sr-only">Left and right select notes. Type 0 to 24 to change fret. Alt and up or down move the same pitch to another string.</div>
           </div>
         </div>
       </section>
 
     </main>
+
+    <dialog class="take-dialog" id="shortcutDialog" aria-labelledby="shortcutHeading">
+      <header>
+        <h2 id="shortcutHeading">Keyboard shortcuts</h2>
+        <button class="btn-hairline is-muted" type="button" id="closeKeys" autofocus>Close</button>
+      </header>
+      <section>
+        <h3>Playback</h3>
+        <dl>
+          <dt>Play or pause</dt><dd>Space</dd>
+          <dt>Play from selected note or range</dt><dd>Shift + Space</dd>
+          <dt>Return to start</dt><dd>Home</dd>
+          <dt>Seek by 10 ms</dt><dd>Alt + ← →</dd>
+          <dt>Zoom in or out</dt><dd>+ / −</dd>
+          <dt>Fit entire take</dt><dd>F</dd>
+          <dt>Undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd>
+        </dl>
+      </section>
+      <section id="clipKeys">
+        <h3>Audio and tab</h3>
+        <dl>
+          <dt>Split at playhead</dt><dd>S</dd>
+          <dt>Extend selection</dt><dd>Shift + ← →</dd>
+          <dt>Zoom to selection</dt><dd>Z</dd>
+          <dt>Cut / copy / paste</dt><dd>Ctrl + X / C / V</dd>
+          <dt>Clear selection</dt><dd>Esc</dd>
+        </dl>
+      </section>
+      <section>
+        <h3>Tablature</h3>
+        <dl>
+          <dt>Previous or next note</dt><dd>← →</dd>
+          <dt>Review underlined notes</dt><dd>[ ]</dd>
+          <dt>Set fret</dt><dd>0 – 24</dd>
+          <dt>Raise or lower one fret</dt><dd>Shift + ↑ ↓</dd>
+          <dt>Move pitch to another string</dt><dd>Alt + ↑ ↓</dd>
+          <dt>Delete selected note</dt><dd>Backspace</dd>
+        </dl>
+      </section>
+    </dialog>
 
     <dialog class="take-dialog" id="pdfDialog" aria-labelledby="pdfHeading">
       <form id="pdfForm">

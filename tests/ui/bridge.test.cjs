@@ -76,6 +76,30 @@ async function openStudio(t, mode, manualFrames = false, take) {
 }
 
 for (const mode of ["standalone", "plugin"]) {
+  test(mode + " can enlarge the live tuner without affecting calibration", async t => {
+    const { doc, id, calibration } = await openStudio(t, mode, true);
+    const expanded = () => id("workspace-calibrate").classList.contains("tuner-only");
+    const freeTuning = () => id("workspace-calibrate").classList.contains("free-tuning");
+    assert.equal(freeTuning(), true);
+    keyDown(doc.querySelector('[aria-label="String 3 target note"]'), "t");
+    assert.equal(expanded(), false);
+    keyDown(doc.body, "t");
+    assert.equal(expanded(), true);
+    calibration({ liveTuner: { valid: true, frequencyHz: 185 } });
+    assert.equal(id("calTargetTitle").textContent, "F#3");
+    calibration({ liveTuner: { valid: false } });
+    assert.equal(freeTuning(), true);
+    keyDown(doc.body, "Escape");
+    assert.equal(expanded(), false);
+    id("tunerFocus").click();
+    assert.equal(expanded(), true);
+    id("calStartBtn").click();
+    await settle();
+    assert.equal(expanded(), false);
+    assert.equal(id("tunerFocus").hidden, true);
+    assert.equal(freeTuning(), false);
+  });
+
   test(mode + " tunes chromatically without selecting a string or editing the profile", async t => {
     const { doc, id, calibration, calls, telemetry } = await openStudio(t, mode, true);
     const ui = doc.defaultView.ChoralimUI;
@@ -681,6 +705,79 @@ test("one pointer-anchored viewport follows playback across Record and Tab, with
   assert.equal(track.style.width, "1500px");
   keyDown(doc.body, "-");
   assert.equal(track.style.width, "1000px");
+});
+
+test("zoom and play from a range keep the original selection intact", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({ durationSec: 10, splits: [] }));
+  const { id, calls, doc, replies } = studio;
+  const { scroll, track, pointer } = timelineFixture(studio);
+  assert.ok(id("clipCut").hidden && id("zoomRange").hidden && id("takeReplay").hidden);
+  pointer("pointerdown", 650);
+  pointer("pointermove", 450);
+  pointer("pointerup", 450);
+  assert.equal(id("clipCut").hidden, false);
+  assert.equal(id("replayLabel").textContent, "From range");
+  keyDown(doc.body, "z");
+  const width = parseInt(track.style.width);
+  assert.ok(width > 4000 && width < 4300);
+  assert.ok(Math.abs(width * .55 - scroll.scrollLeft - 500) < 1);
+  replies.takeCommand = { phase: "ready", revision: 5, positionSec: 4.5 };
+  keyDown(doc.body, " ", { shiftKey: true });
+  await settle();
+  const commands = calls.filter(call => call.name === "takeCommand").map(call => call.params[0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(commands)), [{ action: "seek", seconds: 4.5 }, { action: "play" }]);
+  assert.equal(id("clipRange").hidden, false);
+  keyDown(doc.body, "Escape");
+  assert.ok(id("takeReplay").hidden);
+});
+
+test("note navigation and replay preserve edits, playback ownership and keyboard focus", async t => {
+  const { id, doc, calls, replies, takeEvent } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const notes = [...id("scoreNotes").querySelectorAll("button")];
+  assert.equal(id("noteIndex").textContent, "1 / 3");
+  assert.ok(id("prevNote").disabled);
+  replies.takeCommand = { phase: "ready", revision: 5, positionSec: 1.3 };
+  id("nextNote").click();
+  await settle();
+  assert.equal(doc.activeElement, notes[1]);
+  assert.equal(id("noteIndex").textContent, "2 / 3");
+  replies.takeCommand = { phase: "ready", revision: 6, playing: true, positionSec: 1.2 };
+  id("takeReplay").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "seek", seconds: 1.2 });
+  takeEvent({ revision: 6, playing: true, positionSec: 1.34 });
+  assert.deepEqual(notes.map(note => note.classList.contains("sounding")), [false, true, true]);
+  takeEvent({ revision: 6, playing: true, positionSec: 0.32 });
+  assert.deepEqual(notes.map(note => note.classList.contains("sounding")), [true, false, false]);
+  takeEvent({ revision: 6, playing: false });
+  assert.equal(id("scoreNotes").querySelector(".sounding"), null);
+  assert.equal(doc.activeElement, notes[1]);
+  replies.takeCommand = { phase: "ready", revision: 7, error: "Seek failed" };
+  keyDown(notes[1], " ", { shiftKey: true });
+  await settle();
+  assert.equal(lastRequest(calls).action, "seek");
+  assert.equal(id("takeError").textContent, "Seek failed");
+  keyDown(notes[1], "ArrowUp", { shiftKey: true });
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 9, stringNumber: 3, fret: 10 });
+});
+
+test("shortcut reference reflects native clip support and keeps edits out of dialogs", async t => {
+  const { id, doc, calls } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  keyDown(id("tabFret"), "?", { shiftKey: true });
+  assert.equal(id("shortcutDialog").open, false);
+  keyDown(doc.body, "?", { shiftKey: true });
+  assert.ok(id("shortcutDialog").open);
+  assert.ok(id("clipKeys").hidden);
+  const before = calls.length;
+  keyDown(doc.body, "Delete");
+  keyDown(doc.body, " ", { shiftKey: true });
+  keyDown(doc.body, "ArrowUp", { shiftKey: true });
+  assert.equal(calls.length, before);
+  id("closeKeys").click();
+  assert.equal(id("shortcutDialog").open, false);
 });
 
 test("wheel zoom away from playback keeps the pointer anchor and skips offscreen note focus", async t => {

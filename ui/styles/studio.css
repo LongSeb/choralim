@@ -2546,6 +2546,107 @@ select {
   color: var(--accent-primary);
 }
 
+.cal-stage-heading {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+#tunerFocus {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+/* Keep the same tuner, needle and live status when stepping away from the
+   desk. Fixed columns prevent a gate opening or a sharp sign moving the dial. */
+.tuner-only .cal-config-bar,
+.tuner-only .cal-strings-strip,
+.tuner-only .cal-harmonic-pane,
+.tuner-only .cal-rail-column,
+.tuner-only .cal-progress-track {
+  display: none;
+}
+
+.tuner-only .cal-studio-grid { display: flex; }
+.tuner-only .cal-primary-column { flex: 1; border-right: 0; }
+.free-tuning .cal-harmonic-pane { display: none; }
+:is(.tuner-only, .free-tuning) .cal-tuner-pane {
+  position: relative;
+  padding: 0;
+  min-height: 456px;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(22px, 5vh, 64px);
+}
+:is(.tuner-only, .free-tuning) .cal-stage-heading {
+  position: absolute;
+  inset: 16px var(--space-5) auto;
+  justify-content: space-between;
+}
+:is(.tuner-only, .free-tuning) #tunerFocus { height: 30px; padding-inline: 10px; }
+:is(.tuner-only, .free-tuning) .cal-stage-eyebrow { font-size: 12px; }
+:is(.tuner-only, .free-tuning) .cal-tuner-readout-row,
+:is(.tuner-only, .free-tuning) .cal-needle-deck,
+:is(.tuner-only, .free-tuning) .cal-strobe-shell { width: min(83%, 1040px); }
+:is(.tuner-only, .free-tuning) .cal-tuner-readout-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  margin-top: 40px;
+}
+:is(.tuner-only, .free-tuning) .cal-target-line {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  align-items: center;
+  justify-content: center;
+  row-gap: 12px;
+}
+:is(.tuner-only, .free-tuning) .cal-target-line.is-chromatic .cal-target-title {
+  grid-column: 1 / -1;
+  text-align: center;
+  font-size: clamp(76px, min(10vw, 16vh), 160px);
+  letter-spacing: -.055em;
+}
+:is(.tuner-only, .free-tuning) .cal-target-line.is-chromatic .cal-measured-hz,
+:is(.tuner-only, .free-tuning) .cal-target-hz { font-size: clamp(13px, 1.25vw, 18px); }
+:is(.tuner-only, .free-tuning) .cal-target-line.is-chromatic .cal-measured-hz { text-align: right; }
+:is(.tuner-only, .free-tuning) .cal-cents-cluster {
+  flex-direction: column-reverse;
+  gap: var(--space-5);
+  border-left: 1px solid var(--border-emphasis);
+}
+:is(.tuner-only, .free-tuning) .cal-cents-hero {
+  text-align: center;
+  font-size: clamp(46px, min(6.2vw, 10vh), 92px);
+}
+:is(.tuner-only, .free-tuning) .cal-dir-badge { height: 30px; padding-inline: 14px; font-size: 14px; }
+:is(.tuner-only, .free-tuning) .cal-needle-deck { margin-top: 0; }
+:is(.tuner-only, .free-tuning) .cal-action-strip {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+}
+
+/* Leave space for string targets and the calibration rail in the normal view. */
+.free-tuning:not(.tuner-only) .cal-tuner-pane {
+  min-height: 0;
+  padding-bottom: 52px;
+  gap: clamp(12px, 3vh, 34px);
+}
+.free-tuning:not(.tuner-only) .cal-target-line.is-chromatic .cal-target-title {
+  font-size: clamp(48px, min(8vw, 12vh), 112px);
+}
+.free-tuning:not(.tuner-only) .cal-cents-hero {
+  font-size: clamp(32px, min(4.5vw, 8vh), 70px);
+}
+@media (max-width: 1060px), (max-height: 680px) {
+  .free-tuning:not(.tuner-only) .cal-tuner-readout-row { width: 94%; }
+  .free-tuning:not(.tuner-only) .cal-strobe-shell { display: none; }
+  .free-tuning:not(.tuner-only) .cal-target-line.is-chromatic .cal-measured-hz,
+  .free-tuning:not(.tuner-only) .cal-target-hz { font-size: 11px; }
+}
+
 .cal-target-line {
   display: flex;
   align-items: baseline;
@@ -3530,6 +3631,8 @@ select.cal-trace-tag {
 
 #takePlay { min-width: 82px; }
 #takePlay svg { color: var(--accent-primary); }
+#takeReplay { min-width: 112px; }
+#takeReplay svg { color: var(--ink-secondary); }
 #takeTransport .btn-hairline, #tabTools button { font-size: 12px; }
 #takeClear { background: transparent; color: var(--ink-secondary); }
 #takeClear:hover:enabled, #clipDelete:hover:enabled, #tabDelete:hover:enabled { color: var(--telemetry-clip); }
@@ -3538,7 +3641,7 @@ select.cal-trace-tag {
   align-items: baseline;
   gap: 8px;
   margin-left: 8px;
-  font-size: 18px;
+  font-size: 20px;
   letter-spacing: -.04em;
 }
 
@@ -3588,6 +3691,12 @@ select.cal-trace-tag {
 }
 
 .tool-group { gap: 2px; }
+
+#clipGuide {
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border-emphasis);
+  color: var(--ink-muted-elevated);
+}
 
 #clipTools {
   padding-left: var(--space-3);
@@ -3725,14 +3834,24 @@ select.cal-trace-tag {
 #workspace-record .score-band { display: none; }
 
 #timelineHint {
-  min-height: 34px;
+  min-height: 36px;
   font-size: 11.5px;
   color: var(--ink-secondary);
   border-top: 1px solid var(--border-hairline);
 }
 
 #rangeHint.mono { color: var(--accent-primary-soft); }
-.timeline-gestures { color: var(--ink-muted); }
+.timeline-gestures { color: var(--ink-muted-elevated); }
+#timelineHint .btn-ghost-xs {
+  height: 25px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  text-transform: none;
+  letter-spacing: normal;
+}
+#timelineHint .btn-ghost-xs:hover { color: var(--ink-primary); }
+#timelineHint #zoomRange { color: var(--accent-primary-soft); }
 #takePrompt {
   z-index: 4;
   align-self: center;
@@ -3884,6 +4003,37 @@ select.cal-trace-tag {
 }
 
 .take-dialog::backdrop { background: var(--border-recess); }
+#shortcutDialog {
+  width: min(480px, 88vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 0;
+}
+#shortcutDialog header, #shortcutDialog section { padding: 14px var(--space-5); }
+#shortcutDialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  background: var(--surface-1);
+}
+#shortcutDialog h2, #shortcutDialog h3 { margin: 0; color: var(--ink-primary); font-size: 16px; }
+#shortcutDialog h3 { font-size: 13px; margin-bottom: 8px; color: var(--accent-primary-soft); }
+#shortcutDialog section { border-top: 1px solid var(--border-hairline); }
+#shortcutDialog dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px var(--space-3);
+  margin: 0;
+}
+#shortcutDialog dd {
+  margin: 0;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
 .take-dialog > div {
   display: flex;
   justify-content: flex-end;
@@ -3987,6 +4137,14 @@ select.cal-trace-tag {
 }
 #scoreNotes button.dense.uncertain::after { inset-inline: 0; }
 #scoreNotes button:hover { background: var(--surface-4); z-index: 4; }
+#scoreNotes button.sounding:not([aria-pressed="true"]) {
+  background: var(--telemetry-di);
+  color: var(--ink-inverse);
+}
+#scoreNotes button.sounding[aria-pressed="true"] {
+  outline: 2px solid var(--telemetry-di);
+  outline-offset: 2px;
+}
 #scoreNotes button[aria-pressed="true"] {
   z-index: 4;
   color: var(--ink-inverse);
@@ -4003,12 +4161,26 @@ select.cal-trace-tag {
 
 #tabInspector {
   border-top: 1px solid var(--border-hairline);
-  padding: var(--space-4) var(--space-5);
+  padding: var(--space-3) var(--space-5);
   background: var(--surface-2);
 }
 
 .tab-selection { gap: var(--space-3); }
+.note-nav {
+  gap: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-sm);
+}
+.note-nav button { padding: 0; }
+#noteIndex {
+  min-width: 8ch;
+  text-align: center;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
 #tabPitch {
+  min-width: 3ch;
   font-size: 18px;
   color: var(--accent-primary-soft);
 }
@@ -4032,24 +4204,49 @@ select.cal-trace-tag {
 
 #tabDelete { margin-left: auto; }
 .tab-voicing {
-  margin-block: var(--space-3);
+  margin-top: var(--space-3);
   min-height: 30px;
   color: var(--ink-secondary);
 }
 
-#tabAlternatives button { font-family: var(--font-mono); }
-#tabKeys { font-size: 11px; color: var(--ink-muted); }
+#tabAlternatives button {
+  font-family: var(--font-mono);
+  background: var(--surface-1);
+  font-variant-numeric: tabular-nums;
+}
+#tabAlternatives button:hover {
+  border-color: var(--border-hairline-accent);
+  color: var(--accent-primary-soft);
+}
 
 @media (max-height: 740px), (max-width: 1050px) {
   #takeTransport .take-controls, #tabInspector { padding-block: 8px; }
-  .tab-voicing { margin-block: 6px; }
+  .tab-voicing { margin-top: 6px; }
   .tool-group button { padding-inline: 6px; }
   .timeline-tools, #timelineHint { gap: 8px; }
   .timeline-gestures { font-size: 11px; }
 }
 
+@media (max-height: 710px) {
+  #shortcutDialog header, #shortcutDialog section { padding-block: 9px; }
+  #shortcutDialog dl { row-gap: 4px; }
+}
+
+@media (max-width: 1000px) {
+  #workspace-record [data-phase="ready"] #takeStrings { display: none; }
+  #timelineHint:has(#zoomRange:not([hidden])) .timeline-gestures { display: none; }
+  #showKeys { margin-left: auto; }
+  #timelineHint .timeline-gestures { margin-left: auto; }
+  #tabAlternatives { gap: 4px; }
+  #tabAlternatives button { padding-inline: 7px; }
+}
+
 @media (max-width: 860px) {
   #takeTransport .take-controls, .timeline-tools, #timelineHint { padding-inline: 12px; }
+  #takeTransport .tool-group button { padding-inline: 4px; }
+  #tabInspector { padding-inline: 12px; }
+  #tabAlternatives button { padding-inline: 5px; font-size: 11px; }
+  .tab-selection { gap: 8px; }
   #takeFollow { margin-right: 0; }
   .take-phase { padding: 0; }
   .take-strings { margin-left: 0; flex-wrap: wrap; }
@@ -4230,6 +4427,10 @@ select.cal-trace-tag {
     min-height: auto;
     grid-template-columns: 1fr;
     grid-template-rows: minmax(555px, 1fr) auto;
+  }
+
+  .free-tuning:not(.tuner-only) .cal-studio-grid {
+    grid-template-rows: clamp(360px, 100vh - 210px, 555px) auto;
   }
 
   .cal-primary-column {
