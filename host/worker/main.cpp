@@ -27,6 +27,12 @@
 #include <string>
 #include <string_view>
 
+#if defined(__APPLE__) && defined(CHORALIM_HOST_WITH_JUCE) && CHORALIM_HOST_WITH_JUCE
+namespace choralim::host {
+void initialiseMacApplication();
+}
+#endif
+
 #if defined(CHORALIM_HOST_WITH_JUCE) && CHORALIM_HOST_WITH_JUCE
 #  include <juce_audio_processors/juce_audio_processors.h>
 #  include <juce_gui_basics/juce_gui_basics.h>
@@ -579,6 +585,11 @@ int runSession(std::string_view sessionId)
     }
 
     {
+        // This helper has a console main, so it bypasses JUCEApplicationBase::main.
+        // On macOS the message loop sends run to NSApp, which must exist first.
+#if defined(__APPLE__)
+        choralim::host::initialiseMacApplication();
+#endif
         const juce::ScopedJuceInitialiser_GUI juceInit;
         MonitorWorker worker(channel);
         juce::MessageManager::getInstance()->runDispatchLoop();

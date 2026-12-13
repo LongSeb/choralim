@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   # ============================================================================
-  # Phase 0 (Active Now): Repository Governance, Docs & YAML Integrity
+  # Repository Governance, Docs & YAML Integrity
   # ============================================================================
   governance-and-docs:
     name: Governance, YAML & Docs Validation
@@ -105,10 +105,10 @@ jobs:
           PY
 
   # ============================================================================
-  # Phase 0 (Active Now): Interactive Web Prototype HTML / JS Validation
+  # Studio, product site and browser demo
   # ============================================================================
   web-prototype-check:
-    name: HTML / JS Prototype Validation
+    name: Studio & Website Validation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -279,6 +279,15 @@ jobs:
       - name: Run Catch2, real-time safety, WAV decoding and benchmark tests
         run: ctest --test-dir build --output-on-failure --no-tests=error
 
+      - name: Save native test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctest-${{ runner.os }}
+          path: build/Testing/Temporary/*.log
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Run Offline Golden-WAV Regression Gate (Choralim-Bench-Mini)
         if: ${{ hashFiles('tests/fixtures/golden/suite.json', 'tests/fixtures/golden/**/*.wav') != '' }}
         shell: bash
@@ -292,11 +301,8 @@ jobs:
           fi
           python tests/bench/eval_golden_wav.py --cli "$cli" --suite "$suite" "${baseline[@]}"
 
-      - name: Validate AU / VST3 Plugin Compliance (auval & pluginval)
-        if: ${{ runner.os == 'macOS' && hashFiles('build/plugin/ChoralimPlugin_artefacts/Release/VST3/Choralim.vst3') != '' }}
-        shell: bash
-        run: |
-          echo "Phase 1 Gate: Execute pluginval --strictness-level 10 and auval -v aufx Chrl Chrm"
+      - name: Verify the desktop package, plug-ins and isolated helpers
+        run: python scripts/package_preview.py build build/preview ci
 
   core-isolation-check:
     name: Pure Core C++20 Isolation (Zero JUCE, -Werror)

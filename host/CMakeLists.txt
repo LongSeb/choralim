@@ -74,6 +74,9 @@ if(CHORALIM_HAS_JUCE AND COMMAND juce_add_console_app)
 
     _choralim_add_juce_host_tool(choralim-scanner scanner/main.cpp)
     _choralim_add_juce_host_tool(choralim-plugin-host worker/main.cpp)
+    if(APPLE)
+        target_sources(choralim-plugin-host PRIVATE worker/MacApplication.mm)
+    endif()
 
     # Expose staged helper locations for app/ packaging (artefact paths are generator-specific).
     set(CHORALIM_HOST_TOOLS choralim-scanner choralim-plugin-host CACHE INTERNAL "Choralim helper targets")

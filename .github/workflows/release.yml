@@ -34,11 +34,13 @@ jobs:
 
       - name: Parse SemVer tag and verify CHANGELOG.md alignment
         id: meta
+        env:
+          DRY_RUN_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
+            TAG="$DRY_RUN_TAG"
           fi
 
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -86,7 +88,7 @@ jobs:
   #    (Auto-activates in Phase 1 when CMakeLists.txt is present)
   # ============================================================================
   package-macos:
-    name: Package & Notarize macOS Universal
+    name: Package macOS Universal
     needs: prepare-release
     if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
     runs-on: macos-15
@@ -96,13 +98,18 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install Ninja if needed
+        run: command -v ninja >/dev/null || brew install ninja
+
       - name: Configure & Build Universal Binary (arm64 + x86_64)
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
-            -DCHORALIM_VERSION="${{ needs.prepare-release.outputs.version }}"
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           cmake --build build --parallel
+
+      - name: Run native tests before packaging
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Sign, Package (.dmg & .pkg) and Notarize (when Apple secrets configured)
         env:
@@ -117,7 +124,7 @@ jobs:
           if [[ -x "scripts/package_macos.sh" ]]; then
             ./scripts/package_macos.sh "${{ needs.prepare-release.outputs.version }}" release-artifacts
           else
-            echo "::notice::scripts/package_macos.sh not yet present; skipping native macOS packaging."
+            python3 scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}"
           fi
 
       - name: Upload macOS release artifacts
@@ -125,14 +132,14 @@ jobs:
         with:
           name: release-macos
           path: release-artifacts/*
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # ============================================================================
   # 3. Windows x64 Installer (.msi / Inno Setup) & Authenticode Signing
   #    (Auto-activates in Phase 1 when CMakeLists.txt is present)
   # ============================================================================
   package-windows:
-    name: Package & Sign Windows x64
+    name: Package Windows x64
     needs: prepare-release
     if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
     runs-on: windows-2022
@@ -142,10 +149,19 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up the Visual Studio x64 compiler
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Configure & Build Windows x64
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHORALIM_VERSION="${{ needs.prepare-release.outputs.version }}"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHORALIM_ENABLE_ONNX=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel
+
+      - name: Run native tests before packaging
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Package Installer & Authenticode Sign (when signing secrets configured)
         shell: pwsh
@@ -154,7 +170,7 @@ jobs:
           if (Test-Path "scripts/package_windows.ps1") {
             & ./scripts/package_windows.ps1 -Version "${{ needs.prepare-release.outputs.version }}" -OutDir "release-artifacts"
           } else {
-            Write-Host "::notice::scripts/package_windows.ps1 not yet present; skipping native Windows packaging."
+            python scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}"
           }
 
       - name: Upload Windows release artifacts
@@ -162,7 +178,7 @@ jobs:
         with:
           name: release-windows
           path: release-artifacts/*
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # ============================================================================
   # 4. Generate Checksums, Attest Provenance & Publish GitHub Release
