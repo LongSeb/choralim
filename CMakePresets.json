@@ -57,7 +57,7 @@
       "displayName": "Windows x64 Release (MSVC + Ninja)",
       "description": "Requires an x64 Visual Studio developer environment (vcvars64 / msvc-dev-cmd).",
       "inherits": "windows-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CHORALIM_ENABLE_ONNX": "ON" }
     },
     {
       "name": "macos-debug",

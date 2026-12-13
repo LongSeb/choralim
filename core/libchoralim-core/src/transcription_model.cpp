@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <string_view>
@@ -22,8 +21,25 @@
 #endif
 
 #include <stdexcept>
+#include <cmath>
 
 namespace choralim::core {
+
+static constexpr int kStandardOpen[] = {64, 59, 55, 50, 45, 40};
+
+bool supportsStandardModel(const GuitarProfile& profile)
+{
+    if (profile.instrument.stringCount != 6 || profile.strings.size() != 6 ||
+        profile.instrument.referenceA4Hz != 440.0)
+        return false;
+    for (std::uint8_t s = 1; s <= 6; ++s) {
+        const auto* string = profile.findString(s);
+        if (!string || string->midiNote != kStandardOpen[s - 1] ||
+            !(std::abs(string->targetHz - Tuning::midiToHz(string->midiNote)) < 0.01))
+            return false;
+    }
+    return true;
+}
 
 #ifdef CHORALIM_ENABLE_ONNX
 namespace {
@@ -372,7 +388,110 @@ ModelFrame readModelFrame(const std::array<const float*, kOutputNames.size()>& d
     return frame;
 }
 
-std::vector<NoteObservation> runModel(Ort::Session& session, std::span<const FeatureFrame> frames,
+// Run on every third native frame. Keep a full receptive field on both
+// sides of internal chunk boundaries, then find attacks on one timeline.
+std::vector<NoteObservation> standardNotes(Ort::Session& session,
+        std::span<const FeatureFrame> frames, const GuitarProfile& profile)
+{
+    if (!supportsStandardModel(profile))
+        throw std::invalid_argument("This model requires a six-string guitar in E standard at A4 = 440 Hz.");
+    constexpr std::size_t chunk = 160, context = 32, pitches = 49, channels = 8;
+    constexpr std::array<std::int64_t, 3> inputShape{1, chunk, kVqtBins};
+    constexpr std::array<std::int64_t, 4> scoresShape{1, chunk, pitches, channels};
+    constexpr const char* inputName = "vqt16";
+    constexpr const char* outputName = "notes6";
+    checkShape(namedShape(session, inputName, true), inputShape, inputName);
+    checkShape(namedShape(session, outputName, false), scoresShape, outputName);
+    const auto count = (frames.size() + 2) / 3;
+    std::vector<float> scores(count * pitches * channels);
+    std::vector<float> input(chunk * kVqtBins);
+    const auto cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    for (std::size_t first = 0; first < count;) {
+        const auto start = first - std::min(context, first);
+        const auto length = std::min(chunk, count - start);
+        const auto stop = start + length == count ? count : start + length - context;
+        std::fill(input.begin(), input.end(), 0.0f);
+        for (std::size_t t = 0; t < length; ++t) {
+            const auto& bins = frames[(start + t) * 3].raw;
+            std::copy(bins.begin(), bins.end(), input.data() + t * kVqtBins);
+        }
+        if (!std::ranges::all_of(input, [](float f) { return f >= 0 && std::isfinite(f); }))
+            throw std::invalid_argument("Invalid VQT magnitude");
+        auto tensor = Ort::Value::CreateTensor<float>(cpu, input.data(), input.size(),
+                                                      inputShape.data(), inputShape.size());
+        auto out = session.Run(Ort::RunOptions{nullptr}, &inputName, &tensor, 1, &outputName, 1);
+        checkShape(floatShape(out.front().GetTypeInfo(), outputName), scoresShape, outputName);
+        const auto* data = out.front().GetTensorData<float>();
+        std::copy_n(data + (first - start) * pitches * channels, (stop - first) * pitches * channels,
+                    scores.data() + first * pitches * channels);
+        first = stop;
+    }
+    if (!std::ranges::all_of(scores, [](float f) { return std::isfinite(f); }))
+        throw std::runtime_error("Non-finite note scores");
+
+    std::vector<NoteObservation> notes;
+    if (frames.empty())
+        return notes;
+    const auto seconds = [&](std::size_t t) {
+        const auto sample = t == count ? frames.back().sample + kAnalysisHop : frames[t * 3].sample;
+        return static_cast<double>(sample) / kAnalysisRate;
+    };
+    for (std::size_t p = 0; p < pitches; ++p) {
+        const auto row = [&](std::size_t t) { return scores.data() + (t * pitches + p) * channels; };
+        std::vector<std::size_t> attacks;
+        for (std::size_t t = 0; t < count; ++t) {
+            const auto score = row(t)[0];
+            if (score < 2.5f)
+                continue;
+            // One event per peak, resolving plateaus towards the first frame.
+            bool peak = true;
+            for (auto j = t - std::min<std::size_t>(t, 3); j < std::min(t + 4, count); ++j)
+                if (row(j)[0] > score || (j < t && row(j)[0] == score))
+                    peak = false;
+            if (peak)
+                attacks.push_back(t);
+        }
+        attacks.push_back(count);
+        for (std::size_t i = 1; i < attacks.size(); ++i) {
+            const auto t = attacks[i - 1], limit = attacks[i];
+            std::size_t end = std::min(t + 3, limit);
+            while (end < limit && (row(end)[1] > 0 || (end + 1 < limit && row(end + 1)[1] > 0)))
+                ++end;
+            NoteObservation note;
+            note.onsetSec = seconds(t);
+            note.offsetSec = seconds(end);
+            const auto midi = static_cast<int>(40 + p);
+            note.pitchHz = Tuning::midiToHz(midi);
+            auto& prior = note.fretPrior.emplace();
+            const auto until = std::min(t + 6, end);
+            float level = 0;
+            for (auto j = t; j < until; ++j) {
+                const auto* logits = row(j) + 2;
+                const auto maximum = *std::max_element(logits, logits + 6);
+                double sum = 0;
+                for (int s = 0; s < 6; ++s)
+                    sum += std::exp(static_cast<double>(logits[s] - maximum));
+                for (int s = 0; s < 6; ++s) {
+                    const int fret = midi - kStandardOpen[s];
+                    if (fret < 0 || fret >= kFrets)
+                        continue;
+                    prior[s * kFrets + fret] += static_cast<float>(
+                        std::exp(static_cast<double>(logits[s] - maximum)) / sum / static_cast<double>(until - t));
+                }
+                level = std::max(level, frames[j * 3].raw[36 + p * 3]);
+            }
+            note.velocity = std::clamp(std::sqrt(5.0 * level), 0.05, 1.0);
+            notes.push_back(std::move(note));
+        }
+    }
+    std::stable_sort(notes.begin(), notes.end(), [](const auto& a, const auto& b) {
+        return a.onsetSec < b.onsetSec;
+    });
+    return notes;
+}
+
+
+std::vector<NoteObservation> fullModel(Ort::Session& session, std::span<const FeatureFrame> frames,
                                       const GuitarProfile& profile,
                                       std::array<float, kConditioningSize> conditioning)
 {
@@ -417,7 +536,16 @@ std::vector<NoteObservation> runModel(Ort::Session& session, std::span<const Fea
         }
     }
     const auto endTime = (static_cast<double>(frames.back().sample) + kAnalysisHop) / kAnalysisRate;
-    auto notes = decoder.finish(endTime);
+    return decoder.finish(endTime);
+}
+
+std::vector<NoteObservation> runModel(Ort::Session& session, std::span<const FeatureFrame> frames,
+                                      const GuitarProfile& profile,
+                                      std::array<float, kConditioningSize> conditioning)
+{
+    auto notes = session.GetInputCount() == 1 && session.GetOutputCount() == 1
+        ? standardNotes(session, frames, profile)
+        : fullModel(session, frames, profile, conditioning);
     // The velocity head is musical expression, not measured signal level.
     // Estimate SNR from the observed fundamental so the solver can weight
     // calibrated inharmonicity evidence on neural notes as well as DSP notes.
@@ -458,6 +586,7 @@ std::string_view accelerator()
 Ort::SessionOptions makeSessionOptions(bool accelerated)
 {
     Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(2);
     options.SetExecutionMode(ORT_SEQUENTIAL).SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     if (accelerated) {
         options.AddConfigEntry(kOrtSessionOptionsRecordEpGraphAssignmentInfo, "1");
@@ -481,9 +610,11 @@ Ort::SessionOptions makeSessionOptions(bool accelerated)
 std::vector<NoteObservation> inferGuitarNotes(std::span<const FeatureFrame> frames,
                                               const GuitarProfile& profile,
                                               const std::filesystem::path& modelPath,
-                                              std::string& provider)
+                                              std::string& provider, bool* usedStandardModel)
 {
     provider.clear();
+    if (usedStandardModel)
+        *usedStandardModel = false;
 #ifdef CHORALIM_ENABLE_ONNX
     if (modelPath.empty())
         throw std::invalid_argument("An ONNX model path is required for neural transcription");
@@ -508,6 +639,8 @@ std::vector<NoteObservation> inferGuitarNotes(std::span<const FeatureFrame> fram
                 const auto usesAccelerator = std::ranges::any_of(assignments, [&](const auto& graph) {
                     return graph.GetEpName() == acceleratedProvider;
                 });
+                if (usedStandardModel)
+                    *usedStandardModel = session.GetInputCount() == 1;
                 provider = usesAccelerator ? acceleratedProvider : kCpuProvider;
                 return notes;
             } catch (const Ort::Exception& e) {
@@ -517,6 +650,8 @@ std::vector<NoteObservation> inferGuitarNotes(std::span<const FeatureFrame> fram
         try {
             Ort::Session session(env, modelPath.c_str(), makeSessionOptions(false));
             auto notes = runModel(session, frames, profile, conditioning);
+            if (usedStandardModel)
+                *usedStandardModel = session.GetInputCount() == 1;
             provider = kCpuProvider;
             return notes;
         } catch (const Ort::Exception& e) {

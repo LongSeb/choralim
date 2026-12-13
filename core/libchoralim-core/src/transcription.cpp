@@ -490,6 +490,90 @@ std::optional<GuitarProfile> estimateWoundSet(std::span<const NoteObservation> n
     return inferred;
 }
 
+// On repeated isolated plucks there is no hand movement to locate the
+// finger. Only promote the stiffness evidence when successive independent
+// measurements agree and actually fit a playable string in this preset.
+bool consistentRepeats(std::span<const NoteObservation> notes, const GuitarProfile& profile)
+{
+    if (notes.size() < 2 || !notes.front().fletcherB || !(*notes.front().fletcherB > 0))
+        return false;
+    const auto pitch = notes.front().pitchHz;
+    const auto b = *notes.front().fletcherB;
+    double lastEnd = 0;
+    for (const auto& note : notes) {
+        if (note.onsetSec < lastEnd || note.offsetSec - note.onsetSec < 0.15 ||
+            note.cleanPartials < kReliablePartialCount || !note.fletcherB ||
+            std::abs(*note.fletcherB / b - 1) > 0.12 || std::abs(std::log2(note.pitchHz / pitch)) > 0.025)
+            return false;
+        lastEnd = note.offsetSec;
+    }
+    for (const auto& string : profile.strings) {
+        const auto fret = std::lround(12 * std::log2(pitch / string.targetHz));
+        if (fret < 0 || fret > 24)
+            continue;
+        const auto predicted = profile.predictFletcherB(string.stringIndex, static_cast<int>(fret));
+        if (std::abs(predicted / b - 1) < 0.15)
+            return true;
+    }
+    return false;
+}
+
+// The training set has no measurements of the player's instrument. On a
+// clear calibrated line, trust its measured partials when the model also
+// heard every attack. Do not let this path erase a newly picked chord voice.
+bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const NoteObservation> line,
+                      std::span<const NoteObservation> predictions)
+{
+    if (line.empty() || predictions.size() < line.size())
+        return false;
+    const auto samePitch = [](const auto& a, const auto& b) {
+        return std::abs(std::log2(a.pitchHz / b.pitchHz)) < 0.5 / 12.0;
+    };
+    constexpr double tolerance = 0.050;
+    std::vector<bool> paired(predictions.size());
+    std::size_t first = 0;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const auto& note = line[i];
+        if (i && note.onsetSec - line[i - 1].onsetSec < 2 * tolerance)
+            return false;
+        while (first < predictions.size() && predictions[first].onsetSec < note.onsetSec - tolerance)
+            ++first;
+        auto j = first;
+        while (j < predictions.size() && predictions[j].onsetSec <= note.onsetSec + tolerance &&
+               !samePitch(note, predictions[j]))
+            ++j;
+        if (j == predictions.size() || predictions[j].onsetSec > note.onsetSec + tolerance || paired[j])
+            return false;
+        paired[j] = true;
+    }
+    for (std::size_t i = 0; i < predictions.size(); ++i) {
+        if (paired[i])
+            continue;
+        const auto& extra = predictions[i];
+        const auto attack = attackSpectrum(frames, extra.onsetSec, extra.pitchHz);
+        // A bright isolated pluck can also trigger the octave head.
+        // Require the same neighbouring-partial evidence used by the DSP.
+        if (line.size() == 1 && std::abs(line.front().onsetSec - extra.onsetSec) < tolerance &&
+            explainedByAttack(extra, attack, line.front(),
+                              attackSpectrum(frames, line.front().onsetSec, line.front().pitchHz), false))
+            continue;
+        if (attack.prior <= 0 || attack.rise[1] > 0.1 * attack.prior)
+            return false;
+        bool ringing = false;
+        for (auto j = i; j-- > 0 && extra.onsetSec - predictions[j].onsetSec < 1.0;) {
+            if (paired[j] && samePitch(extra, predictions[j]) &&
+                predictions[j].offsetSec + tolerance >= extra.onsetSec) {
+                ringing = true;
+                break;
+            }
+        }
+        if (!ringing)
+            return false;
+    }
+    return true;
+}
+
+
 } // namespace
 
 Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfile& profile,
@@ -505,6 +589,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         throw std::invalid_argument("Expected a non-empty recording with finite samples");
 
     Transcription result;
+    bool usePhysics = modelPath.empty();
     std::vector<NoteObservation> notes;
     {
         const auto frames = analyzeGuitar(mono48k);
@@ -512,7 +597,17 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             result.provider = "dsp";
             notes = detectGuitarNotes(frames, profile);
         } else {
-            notes = inferGuitarNotes(frames, profile, modelPath, result.provider);
+            bool standard = false;
+            notes = inferGuitarNotes(frames, profile, modelPath, result.provider, &standard);
+            if (standard && !singleString && (profile.isFullyCalibrated() || notes.size() <= 2)) {
+                auto line = detectGuitarNotes(frames, profile);
+                filterStringEvidence(frames, line);
+                reconcileAttacks(frames, line, profile);
+                if (corroboratesLine(frames, line, notes)) {
+                    usePhysics = true;
+                    notes = std::move(line);
+                }
+            }
         }
 
         // Frame padding must never extend playback beyond the take.
@@ -557,7 +652,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         // A detector can propose more simultaneous pitches than there are
         // strings. Resolve those conflicts before the strict solver sees them.
         SolverOptions options;
-        if (modelPath.empty()) {
+        if (usePhysics) {
             // Prefer a compact hand even with calibration. Measured string
             // evidence can still outweigh the cost of a deliberate shift.
             options.shiftWeight = 0.024;
@@ -573,7 +668,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
                 options.posteriorTemperature = 2.0;
             }
         }
-        const bool usePreset = modelPath.empty() && std::none_of(profile.strings.begin(),
+        const bool usePreset = usePhysics && std::none_of(profile.strings.begin(),
             profile.strings.end(), [](const auto& s) { return s.calibrated; });
         if (usePreset) {
             // The default profile has identical timbre values on every string.
@@ -595,6 +690,11 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             // Viterbi path while exposing plausible alternatives for review.
             // Fitted on the GuitarSet development split (tests/bench).
             options.posteriorTemperature = 4.5;
+            if (consistentRepeats(notes, profile)) {
+                options.style = PlayerStyle::Balanced;
+                options.uncalibratedLogBStd = 0.30;
+                options.inharmonicityWeight = 1.0;
+            }
         }
         const auto playable = selectPlayableNotes(notes, profile, options);
         result.rejectedCandidates += notes.size() - playable.size();

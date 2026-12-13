@@ -61,6 +61,19 @@ if(CHORALIM_BUILD_HOST)
     target_sources(Choralim PRIVATE src/MonitorHostClient.h src/MonitorHostClient.cpp)
 endif()
 choralim_stage_onnx_runtime(Choralim)
+if(CHORALIM_ENABLE_ONNX)
+    set(_standard_model "${CMAKE_CURRENT_SOURCE_DIR}/../models/standard.onnx")
+    if(APPLE)
+        target_sources(Choralim PRIVATE "${_standard_model}")
+        set_source_files_properties("${_standard_model}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    else()
+        set_property(TARGET Choralim APPEND PROPERTY LINK_DEPENDS "${_standard_model}")
+        add_custom_command(TARGET Choralim POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${_standard_model}" "$<TARGET_FILE_DIR:Choralim>/standard.onnx"
+            VERBATIM)
+    endif()
+endif()
 
 target_compile_definitions(Choralim
     PRIVATE

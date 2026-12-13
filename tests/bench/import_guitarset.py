@@ -24,6 +24,15 @@ PIECES = {
     # Drawn once from the remaining sorted IDs, one per player (seed 20261212).
     "resonance": ("00_Funk2-119-G", "01_Funk3-98-A", "02_Funk3-112-C#",
                   "03_BN2-166-Ab", "04_BN3-154-E", "05_SS2-107-Ab"),
+    # Remaining performances from the player excluded from weight training.
+    "unseen": (
+        "05_BN1-129-Eb", "05_BN2-131-B", "05_BN2-166-Ab", "05_BN3-119-G",
+        "05_Funk1-114-Ab", "05_Funk1-97-C", "05_Funk2-108-Eb", "05_Funk2-119-G",
+        "05_Funk3-112-C#", "05_Funk3-98-A", "05_Jazz1-130-D", "05_Jazz1-200-B",
+        "05_Jazz2-110-Bb", "05_Jazz2-187-F#", "05_Jazz3-137-Eb", "05_Rock1-130-A",
+        "05_Rock1-90-C#", "05_Rock2-142-D", "05_Rock2-85-F", "05_Rock3-117-Bb",
+        "05_Rock3-148-C", "05_SS1-100-C#", "05_SS2-88-F", "05_SS3-84-Bb",
+    ),
 }
 OPEN_MIDI = (40, 45, 50, 55, 59, 64)
 RECORDINGS = {

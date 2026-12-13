@@ -467,3 +467,54 @@ TEST_CASE("Uncalibrated wound-G acoustic transcription solves mid-neck positions
         }
     }
 }
+
+#ifdef CHORALIM_ENABLE_ONNX
+TEST_CASE("Standard model separates plucks on both sides of inference seams", "[transcription][onnx]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(4.4));
+    // The first committed chunk ends at 128 * 16 ms, the next at 224 * 16 ms.
+    constexpr std::array onsets{0.25, 2.048, 3.584};
+    constexpr std::array<std::uint8_t, 3> strings{5, 4, 3};
+    for (std::size_t i = 0; i < onsets.size(); ++i)
+        addStringPluck(audio, profile, strings[i], 0, onsets[i], onsets[i] + 0.52,
+                       0.15, kStandardPartials);
+    const auto result = cc::transcribeGuitar(audio, profile, CHORALIM_STANDARD_MODEL);
+    CHECK(result.provider != "dsp");
+    REQUIRE(result.notes.size() == onsets.size());
+    for (std::size_t i = 0; i < onsets.size(); ++i) {
+        const auto& note = result.notes[i].note;
+        CHECK(std::abs(note.onsetSec - onsets[i]) < 0.05);
+        CHECK(std::abs(centsDelta(note.pitchHz, profile.findString(strings[i])->targetHz)) < 50);
+        CHECK(note.fretPrior.has_value());
+        CHECK(note.offsetSec > note.onsetSec);
+    }
+}
+#endif
+
+TEST_CASE("Two isolated attacks on one pitch use repeatable stiffness to place the string", "[transcription]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    for (const std::uint8_t string : std::array<std::uint8_t, 3>{1, 2, 3}) {
+        const int fret = 68 - profile.findString(string)->midiNote;
+        std::vector<float> audio(toSamples(2.45));
+        for (const auto t : {0.25, 1.25})
+            addStringPluck(audio, profile, string, fret, t, t + 0.87, 0.16, kStandardPartials);
+        const auto result = cc::transcribeGuitar(audio, profile);
+        CAPTURE(string, fret);
+#ifdef CHORALIM_ENABLE_ONNX
+        const auto hybrid = cc::transcribeGuitar(audio, profile, CHORALIM_STANDARD_MODEL);
+        REQUIRE(hybrid.notes.size() == 2);
+        for (const auto& note : hybrid.notes) {
+            CHECK(note.position.stringNumber == string);
+            CHECK(note.position.fret == fret);
+        }
+#endif
+        REQUIRE(result.notes.size() == 2);
+        for (const auto& n : result.notes) {
+            CHECK(n.position.stringNumber == string);
+            CHECK(n.position.fret == fret);
+            CHECK_FALSE(n.alternatives.empty());
+        }
+    }
+}

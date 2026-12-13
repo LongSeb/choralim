@@ -11,6 +11,17 @@
 
 namespace cc = choralim::core;
 
+TEST_CASE("The compact model only accepts its trained fretboard", "[transcription][onnx]")
+{
+    auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    CHECK(cc::supportsStandardModel(profile));
+    profile.strings[2].targetHz += 2;
+    CHECK_FALSE(cc::supportsStandardModel(profile));
+    for (const auto& tuning : {cc::Tuning::fromPreset("drop-a-7"),
+                               cc::Tuning::fromPreset("drop-d"), cc::Tuning::fromPreset("e-standard", 432)})
+        CHECK_FALSE(cc::supportsStandardModel(cc::makeDefaultGuitarProfile(tuning)));
+}
+
 #ifdef CHORALIM_ENABLE_ONNX
 namespace {
 
@@ -35,6 +46,24 @@ std::vector<cc::FeatureFrame> makeFrames(int count)
 }
 
 } // namespace
+
+TEST_CASE("Compact inference rejects invalid inputs and stays quiet through padding", "[transcription][onnx]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::string provider;
+    bool standard = false;
+    auto frames = makeFrames(483);
+    CHECK(cc::inferGuitarNotes(frames, profile, CHORALIM_STANDARD_MODEL, provider, &standard).empty());
+    CHECK(standard);
+    CHECK_FALSE(provider.empty());
+    frames[480].raw[100] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(cc::inferGuitarNotes(frames, profile, CHORALIM_STANDARD_MODEL, provider, &standard),
+                    std::invalid_argument);
+    CHECK_FALSE(standard);
+    CHECK(provider.empty());
+    const auto seven = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("drop-a-7"));
+    CHECK_THROWS_AS(cc::inferGuitarNotes({}, seven, CHORALIM_STANDARD_MODEL, provider), std::invalid_argument);
+}
 
 TEST_CASE("ONNX static chunks decode pitch, articulation, fret priors and offsets", "[transcription][onnx]")
 {

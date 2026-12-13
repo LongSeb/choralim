@@ -70,6 +70,7 @@ target_link_libraries(choralim-core-tests
 choralim_configure_test_target(choralim-core-tests)
 if(CHORALIM_ENABLE_ONNX)
     target_compile_definitions(choralim-core-tests PRIVATE
+        CHORALIM_STANDARD_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../models/standard.onnx"
         CHORALIM_ONNX_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/onnx")
 endif()
 choralim_stage_onnx_runtime(choralim-core-tests)

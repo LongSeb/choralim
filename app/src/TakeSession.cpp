@@ -3,6 +3,7 @@
 #include "TakeTransport.h"
 
 #include <choralim/core/transcription.hpp>
+#include <choralim/core/transcription_model.hpp>
 #include <choralim/shell/VarHelpers.h>
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -90,12 +91,29 @@ TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
         throw std::invalid_argument("No usable audio was recorded.");
     const auto sourceSamples = audio.size();
     auto samples = resample(std::move(audio), rate);
-    auto transcription = core::transcribeGuitar(samples, profile, {}, singleString);
+    std::filesystem::path model;
+#ifdef CHORALIM_ENABLE_ONNX
+    if (singleString == 0 && core::supportsStandardModel(profile)) {
+        auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+#if JUCE_MAC
+        folder = folder.getSiblingFile("Resources");
+#endif
+        const auto file = folder.getChildFile("standard.onnx");
+        if (file.existsAsFile()) {
+#if JUCE_WINDOWS
+            model = file.getFullPathName().toWideCharPointer();
+#else
+            model = file.getFullPathName().toStdString();
+#endif
+        }
+    }
+#endif
+    auto transcription = core::transcribeGuitar(samples, profile, model, singleString);
     // The timeline is measured in samples of the captured take, not of the analysis rate,
     // so clip edits map one to one onto the audio the transport plays and exports.
     return {core::TabDocument(profile.instrument.stringCount, std::move(transcription.notes), rate,
                               sourceSamples, std::max(capacity, sourceSamples)),
-            {}};
+            {}, shell::toJuceString(transcription.provider)};
 }
 
 void TakeSession::transcribe()
@@ -337,6 +355,8 @@ juce::var TakeSession::state(bool full) const
     obj.setProperty("phase", names[static_cast<int>(phase_)]);
     obj.setProperty("revision", revision_);
     obj.setProperty("singleString", singleString_);
+    if (result_)
+        obj.setProperty("provider", result_->provider);
     obj.setProperty("durationSec", transport_.durationSeconds());
     obj.setProperty("positionSec", transport_.positionSeconds());
     obj.setProperty("playing", transport_.isPlaying());

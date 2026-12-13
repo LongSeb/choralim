@@ -38,6 +38,7 @@ private:
     struct Result {
         core::TabDocument tab;
         std::vector<float> waveform;
+        juce::String provider;
     };
     enum class Rollback { abandon, redo, undo };
     static constexpr std::size_t kWaveformBins = 1024;
