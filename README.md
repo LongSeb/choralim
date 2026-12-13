@@ -39,11 +39,15 @@ ctest --preset windows-x64-release --output-on-failure
 
 Find the app under `build/<preset>/app/Choralim_artefacts/Release/` and the insert under `build/<preset>/plugin/ChoralimPlugin_artefacts/Release/`.
 
+### Tune any note
+
+Select your interface or microphone input and open **Tuner & Calibrate**. Pluck one string with calibration stopped. The chromatic tuner follows the nearest note and shows its frequency and cents relative to your A4 reference. For example, tune the third string down from G3 until the display reads F#3 and the needle centers. Tuning alone leaves your saved profile unchanged.
+
 ### Calibrate a guitar
 
-1. Connect your guitar to a Hi-Z input. In the standalone app, select your interface and channel. In a DAW, route the dry guitar to the track.
-2. Open **Calibrate**. Choose six or seven strings, select a tuning or adjust individual notes, and match the pickup and scale length to your guitar.
-3. Start calibration and keep the strings quiet while the app measures the noise floor. Follow the prompts from the lowest string to the highest. Let each note ring, then mute it before the next pluck.
+1. Select the channel carrying the guitar. In a DAW, route the dry guitar to the track. For microphone input, keep the mic position steady and use headphones so playback stays out of the recording.
+2. In **Tuner & Calibrate**, choose six or seven strings and set each target to match the guitar. If you tuned string 3 to F#3, set that target here too. Match the pickup and scale length to your guitar.
+3. Start calibration and mute the strings during the noise check. Follow the prompts from the lowest string to the highest. Let each note ring, then mute it before the next pluck. If progress stalls, check the message under the tuner for input level, pitch or ringing.
 4. If you enabled the optional 12th-fret pass, press the string down at fret 12 for those prompts. A natural harmonic leaves the speaking length unchanged and won't measure the fretted string.
 5. Save the profile under a name you can recognize when you switch guitars, tunings or pickups.
 

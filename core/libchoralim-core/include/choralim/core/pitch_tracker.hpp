@@ -2,8 +2,12 @@
 //
 // Monophonic pitch tracker covering the full per-string target range accepted
 // by Tuning::setStringHz() ([20.0 Hz, 1400.0 Hz]; 6- and 7-string guitar):
-//   1. YIN (CMND + parabolic interpolation) for a robust, octave-safe period.
-//   2. Phase-reassigned Blackman-Harris refinement on the fundamental partial.
+//   1. Newest-anchored YIN (CMND + parabolic interpolation + octave-down guard)
+//      for fast onset pickup and a robust, octave-safe period on DI and
+//      acoustic microphone signals.
+//   2. Phase-reassigned Blackman-Harris refinement on the fundamental partial
+//      (automatically focusing on the newest half-frame during fresh onsets
+//      when resolved, so live tuning locks quickly without attack-edge bias).
 //
 // Stage 2 matters for stiff strings: YIN's period minimum weights partial n by
 // ~n^2 * A_n^2, so the Fletcher-stretched upper partials of a plain G3/B3

@@ -12,13 +12,48 @@ namespace {
 
 constexpr double kNoiseFloorDurationSec = 2.0;
 constexpr double kPluckCaptureDurationSec = 0.75;
-constexpr double kOnsetAboveNoiseDb = 14.0;
-constexpr double kOnsetMinLevelDb = -42.0;
+constexpr double kOnsetAboveNoiseDb = 13.0;
+constexpr double kOnsetMinLevelDb = -50.0;
 constexpr double kRearmQuietMarginDb = 4.0;
-constexpr double kFluxJumpDb = 8.0;
-constexpr int kQuietBlocksToRearm = 3;    // ~16 ms @ 48 kHz
-constexpr int kRefractoryBlocksFlux = 18; // ~96 ms @ 48 kHz
-constexpr double kFluxHoldSec = 0.045;    // >= 2 periods of A1 (55 Hz)
+constexpr double kFluxJumpDb = 6.5;
+constexpr double kQuietRearmDurationSec = 0.020;    // > 1 period of A1 (18.2 ms)
+constexpr double kRefractoryFluxDurationSec = 0.095; // ~95 ms post-capture guard
+constexpr double kFluxHoldSec = 0.045;              // >= 2.5 periods of A1 (55 Hz)
+constexpr double kFluxRampGuardSec = 0.020;         // acoustic attack ramp window
+constexpr double kPreRollDurationSec = 0.015;       // preserve full acoustic attack
+constexpr double kClipLimitDbfs = -0.5;
+constexpr double kOutOfTuneThresholdCents = 45.0;
+constexpr double kWrongStringMatchCents = 45.0;
+constexpr double kWrongNoteThresholdCents = 150.0;
+constexpr double kHighNoiseFloorDbfs = -48.0;
+constexpr double kLowLevelMinDbfs = -64.0;
+constexpr double kLowLevelAboveNoiseDb = 6.0;
+constexpr double kLowLevelTriggerSec = 0.12;
+constexpr double kLowLevelHoldSec = 0.60;
+constexpr double kWrongPitchTriggerSec = 0.08;
+constexpr double kRingingHintTriggerSec = 0.20;
+constexpr double kNoiseBlockHintTriggerSec = 0.35;
+constexpr double kClippingHoldSec = 0.80;
+
+double computeBlockPeakDb(std::span<const float> block) noexcept
+{
+    double peak = 0.0;
+    for (float s : block)
+        peak = std::max(peak, std::abs(static_cast<double>(s)));
+    if (peak <= 1.0e-6)
+        return -120.0;
+    return std::max(-120.0, 20.0 * std::log10(peak));
+}
+
+std::size_t prevPowerOfTwo(std::size_t n) noexcept
+{
+    if (n == 0)
+        return 0;
+    std::size_t p = 1;
+    while ((p << 1) <= n)
+        p <<= 1;
+    return p;
+}
 
 double computeMedian(std::vector<double> values)
 {
@@ -100,6 +135,7 @@ void CalibrationSession::configure(const CalibrationConfig& config)
 
     phase_ = CalibrationPhase::Idle;
     active_ = false;
+    noiseFloorMeasured_ = false;
     noiseFloorProgress_ = 0.0;
     captureProgress_ = 0.0;
     activeStringNumber_ = config_.tuning.stringCount();
@@ -112,6 +148,8 @@ void CalibrationSession::configure(const CalibrationConfig& config)
     openDoneThisSession_.fill(false);
     fret12Done_.fill(false);
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     updateStatusMessageLocked();
 }
 
@@ -123,6 +161,7 @@ void CalibrationSession::startSession()
 
     phase_ = CalibrationPhase::NoiseFloor;
     active_ = true;
+    noiseFloorMeasured_ = false;
     noiseFloorProgress_ = 0.0;
     captureProgress_ = 0.0;
     activeStringNumber_ = config_.tuning.stringCount();
@@ -136,6 +175,8 @@ void CalibrationSession::startSession()
     openDoneThisSession_.fill(false);
     fret12Done_.fill(false);
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     updateStatusMessageLocked();
 }
 
@@ -149,6 +190,8 @@ void CalibrationSession::cancelSession()
     acceptedOpenTakes_.clear();
     acceptedFret12Takes_.clear();
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     statusMessage_ = "Calibration cancelled.";
 }
 
@@ -166,6 +209,7 @@ void CalibrationSession::skipNoiseFloor()
         profile_.inputEnvironment.noiseFloorDbfs = nf.noiseFloorDbfs;
         profile_.inputEnvironment.mainsHumHz = nf.mainsHumHz;
         profile_.inputEnvironment.mainsHumDbfs = nf.mainsHumDbfs;
+        noiseFloorMeasured_ = true;
     }
 
     noiseBuffer_.clear();
@@ -178,6 +222,8 @@ void CalibrationSession::skipNoiseFloor()
     acceptedOpenTakes_.clear();
     acceptedFret12Takes_.clear();
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     updateStatusMessageLocked();
 }
 
@@ -208,6 +254,8 @@ void CalibrationSession::selectString(std::uint8_t stringNumber)
     captureProgress_ = 0.0;
     lastRejectionReason_.clear();
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     updateStatusMessageLocked();
 }
 
@@ -233,11 +281,14 @@ void CalibrationSession::retryActiveString()
     } else if (phase_ == CalibrationPhase::NoiseFloor) {
         noiseBuffer_.clear();
         noiseFloorProgress_ = 0.0;
+        noiseFloorMeasured_ = false;
     }
 
     captureProgress_ = 0.0;
     lastRejectionReason_.clear();
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     updateStatusMessageLocked();
 }
 
@@ -285,6 +336,7 @@ bool CalibrationSession::loadProfile(const GuitarProfile& profile, std::string* 
     activeStringNumber_ = config_.tuning.stringCount();
     phase_ = profile_.isFullyCalibrated() ? CalibrationPhase::Completed : CalibrationPhase::Idle;
     active_ = false;
+    noiseFloorMeasured_ = profile_.isFullyCalibrated();
     noiseFloorProgress_ = profile_.isFullyCalibrated() ? 1.0 : 0.0;
     captureProgress_ = 0.0;
     lastRejectionReason_.clear();
@@ -295,6 +347,8 @@ bool CalibrationSession::loadProfile(const GuitarProfile& profile, std::string* 
     openDoneThisSession_.fill(false);
     fret12Done_.fill(false);
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
+    refreshLiveTunerOffsetLocked();
     updateStatusMessageLocked();
     return true;
 }
@@ -351,6 +405,7 @@ void CalibrationSession::processSamples(std::span<const float> monoSamples, doub
                 profile_.inputEnvironment.noiseFloorDbfs = nf.noiseFloorDbfs;
                 profile_.inputEnvironment.mainsHumHz = nf.mainsHumHz;
                 profile_.inputEnvironment.mainsHumDbfs = nf.mainsHumDbfs;
+                noiseFloorMeasured_ = true;
 
                 noiseBuffer_.clear();
                 noiseFloorProgress_ = 1.0;
@@ -360,14 +415,21 @@ void CalibrationSession::processSamples(std::span<const float> monoSamples, doub
                 captureProgress_ = 0.0;
                 lastRejectionReason_.clear();
                 resetCaptureStateLocked(CaptureState::Armed);
+                resetWaitingHintsLocked(true);
+                refreshLiveTunerOffsetLocked();
                 updateStatusMessageLocked();
 
                 // Forward any remaining samples in this chunk to OpenPluck.
                 if (toTake < chunk.size())
                     handlePluckSampleBlockLocked(chunk.subspan(toTake));
+            } else {
+                updateNoiseFloorHintLocked(computeBlockRmsDb(chunk), computeBlockPeakDb(chunk));
             }
         } else if (phase_ == CalibrationPhase::OpenPluck || phase_ == CalibrationPhase::Fret12Pluck) {
             handlePluckSampleBlockLocked(chunk);
+        } else {
+            // Idle / Completed: capture hints never apply outside active calibration.
+            captureHint_.clear();
         }
     }
 }
@@ -387,6 +449,7 @@ CalibrationSnapshot CalibrationSession::getSnapshot() const
     snap.plucksRequiredForString = config_.plucksPerString;
     snap.statusMessage = statusMessage_;
     snap.lastRejectionReason = lastRejectionReason_;
+    snap.captureHint = captureHint_;
     snap.liveTuner = liveTuner_;
     snap.lastPartials = lastPartials_;
     snap.profile = profile_;
@@ -403,12 +466,29 @@ void CalibrationSession::applySampleRateLocked(double sampleRate)
         return;
 
     sampleRate_ = sampleRate;
-    fluxHoldBlocks_ = std::clamp<std::size_t>(
+    fluxRampGuardBlocks_ = std::clamp<std::size_t>(
+        static_cast<std::size_t>(std::ceil(kFluxRampGuardSec * sampleRate_ / static_cast<double>(kAnalysisHopSize))),
+        1,
+        kMaxFluxHistoryBlocks / 3);
+    fluxBaselineBlocks_ = std::clamp<std::size_t>(
         static_cast<std::size_t>(std::ceil(kFluxHoldSec * sampleRate_ / static_cast<double>(kAnalysisHopSize))),
         2,
-        kMaxFluxHistoryBlocks);
+        kMaxFluxHistoryBlocks - fluxRampGuardBlocks_);
+    fluxTotalBlocks_ = std::min<std::size_t>(kMaxFluxHistoryBlocks, fluxBaselineBlocks_ + fluxRampGuardBlocks_);
     fluxHistoryCount_ = 0;
     fluxHistoryPos_ = 0;
+
+    quietRearmRequiredBlocks_ = std::max<int>(
+        2,
+        static_cast<int>(std::ceil(kQuietRearmDurationSec * sampleRate_ / static_cast<double>(kAnalysisHopSize))));
+    refractoryFluxBlocks_ = std::max<int>(
+        4,
+        static_cast<int>(std::ceil(kRefractoryFluxDurationSec * sampleRate_ / static_cast<double>(kAnalysisHopSize))));
+
+    const auto hopMultiplier = static_cast<std::size_t>(
+        std::max(1.0, std::round(sampleRate_ / 48000.0)));
+    tunerHopSize_ = kAnalysisHopSize * hopMultiplier;
+
     pitchTracker_.prepare(sampleRate_, config_.tuning.referenceA4Hz());
     profile_.inputEnvironment.sampleRateHz = sampleRate_;
 
@@ -416,11 +496,13 @@ void CalibrationSession::applySampleRateLocked(double sampleRate)
     tunerWritePos_ = 0;
     tunerFilled_ = 0;
     tunerHopCounter_ = 0;
+    liveTuner_ = PitchEstimate{};
 
     noiseBuffer_.clear();
     if (phase_ == CalibrationPhase::NoiseFloor)
         noiseFloorProgress_ = 0.0;
     resetCaptureStateLocked(CaptureState::Armed);
+    resetWaitingHintsLocked(true);
 }
 
 void CalibrationSession::resetCaptureStateLocked(CaptureState nextState)
@@ -434,6 +516,240 @@ void CalibrationSession::resetCaptureStateLocked(CaptureState nextState)
     refractoryBlocks_ = 0;
     pluckBuffer_.clear();
     captureProgress_ = 0.0;
+}
+
+void CalibrationSession::resetWaitingHintsLocked(bool clearHintText) noexcept
+{
+    postRejectionHintActive_ = false;
+    waitingRingSec_ = 0.0;
+    waitingUnpitchedNoiseSec_ = 0.0;
+    lowLevelSec_ = 0.0;
+    lowLevelHoldSec_ = 0.0;
+    wrongPitchSec_ = 0.0;
+    clippingHoldSec_ = 0.0;
+    if (clearHintText)
+        captureHint_.clear();
+}
+
+void CalibrationSession::refreshLiveTunerOffsetLocked() noexcept
+{
+    if (!liveTuner_.valid || !std::isfinite(liveTuner_.frequencyHz) || liveTuner_.frequencyHz <= 0.0)
+        return;
+
+    liveTuner_.midiNote = Tuning::hzToMidi(liveTuner_.frequencyHz, config_.tuning.referenceA4Hz());
+    const double targetF0 = currentTargetF0Locked();
+    if (targetF0 > 0.0 && std::isfinite(targetF0)) {
+        liveTuner_.centsOffset = 1200.0 * std::log2(liveTuner_.frequencyHz / targetF0);
+    } else {
+        const double nearestMidi = std::round(liveTuner_.midiNote);
+        liveTuner_.centsOffset = (liveTuner_.midiNote - nearestMidi) * 100.0;
+    }
+}
+
+std::string CalibrationSession::activeTargetLabelLocked() const
+{
+    const StringSpec spec = config_.tuning.stringSpec(activeStringNumber_);
+    if (phase_ == CalibrationPhase::Fret12Pluck) {
+        const auto fret12Midi = static_cast<std::uint8_t>(std::min<int>(127, static_cast<int>(spec.midiNote) + 12));
+        return midiNoteToLabel(fret12Midi) + " (Fret 12)";
+    }
+    return midiNoteToLabel(spec.midiNote);
+}
+
+std::string CalibrationSession::formatWrongPitchHintLocked(double heardHz, double targetF0Hz) const
+{
+    const std::string activeStr = std::to_string(activeStringNumber_);
+    if (!std::isfinite(heardHz) || heardHz <= 0.0 || !std::isfinite(targetF0Hz) || targetF0Hz <= 0.0)
+        return "Out of tune. Tune with the live tuner, then pluck string " + activeStr + " again.";
+
+    const double cents = 1200.0 * std::log2(heardHz / targetF0Hz);
+    const std::string targetLabel = activeTargetLabelLocked();
+
+    // Special case during Fret-12 pass: player plucked the active string open.
+    if (phase_ == CalibrationPhase::Fret12Pluck) {
+        const double openHz = config_.tuning.stringSpec(activeStringNumber_).targetHz;
+        if (openHz > 0.0 && std::abs(1200.0 * std::log2(heardHz / openHz)) <= kWrongStringMatchCents) {
+            return "Heard open string " + activeStr + ". Hold fret 12 on string " + activeStr +
+                " and pluck again.";
+        }
+    }
+
+    // Check if the detected pitch closely matches another string in the tuning.
+    std::uint8_t matchedString = 0;
+    double bestOtherCents = kWrongStringMatchCents + 1.0;
+    bool matchedFret12 = false;
+    for (std::uint8_t s = 1; s <= config_.tuning.stringCount(); ++s) {
+        if (s == activeStringNumber_)
+            continue;
+        const StringSpec other = config_.tuning.stringSpec(s);
+        if (other.targetHz <= 0.0)
+            continue;
+        const double openErr = std::abs(1200.0 * std::log2(heardHz / other.targetHz));
+        if (openErr <= kWrongStringMatchCents && openErr < bestOtherCents) {
+            bestOtherCents = openErr;
+            matchedString = s;
+            matchedFret12 = false;
+        }
+        if (phase_ == CalibrationPhase::Fret12Pluck) {
+            const double f12Err = std::abs(1200.0 * std::log2(heardHz / (2.0 * other.targetHz)));
+            if (f12Err <= kWrongStringMatchCents && f12Err < bestOtherCents) {
+                bestOtherCents = f12Err;
+                matchedString = s;
+                matchedFret12 = true;
+            }
+        }
+    }
+
+    if (matchedString >= 1) {
+        const StringSpec other = config_.tuning.stringSpec(matchedString);
+        const auto otherMidi = matchedFret12
+            ? static_cast<std::uint8_t>(std::min<int>(127, static_cast<int>(other.midiNote) + 12))
+            : other.midiNote;
+        const std::string otherLabel = midiNoteToLabel(otherMidi);
+        return "Heard string " + std::to_string(matchedString) + " (" + otherLabel +
+            "). Mute, then pluck string " + activeStr + " (" + targetLabel + ").";
+    }
+
+    if (std::abs(cents) > kWrongNoteThresholdCents) {
+        const double heardMidiF = Tuning::hzToMidi(heardHz, config_.tuning.referenceA4Hz());
+        const auto heardMidi = static_cast<std::uint8_t>(
+            std::clamp<long long>(std::llround(heardMidiF), 0, 127));
+        const std::string heardLabel = midiNoteToLabel(heardMidi);
+        return "Heard " + heardLabel + " instead of " + targetLabel +
+            ". Mute, then pluck string " + activeStr + ".";
+    }
+
+    const long long absCents = std::llround(std::abs(cents));
+    if (cents > 0.0) {
+        return "String " + activeStr + " is sharp (+" + std::to_string(absCents) +
+            " cents). Tune down toward " + targetLabel + ".";
+    }
+    return "String " + activeStr + " is flat (-" + std::to_string(absCents) +
+        " cents). Tune up toward " + targetLabel + ".";
+}
+
+void CalibrationSession::updateNoiseFloorHintLocked(double blockRmsDb, double blockPeakDb)
+{
+    const double effectiveRmsDb = std::max(blockRmsDb, static_cast<double>(liveTuner_.rmsDb));
+    if (blockPeakDb >= kClipLimitDbfs) {
+        captureHint_ = "Input clipping. Lower your mic or interface gain.";
+    } else if (liveTuner_.valid && liveTuner_.rmsDb > -48.0f) {
+        captureHint_ = "String ringing. Mute all strings during the noise check.";
+    } else if (effectiveRmsDb > -42.0) {
+        captureHint_ = "Too much background noise. Move to a quieter spot or lower mic gain.";
+    } else {
+        captureHint_.clear();
+    }
+}
+
+void CalibrationSession::updateWaitingHintLocked(
+    double blockRmsDb,
+    double blockPeakDb,
+    double onsetThresholdDb)
+{
+    const double dt = static_cast<double>(kAnalysisHopSize) / sampleRate_;
+    const double rearmThresholdDb = onsetThresholdDb - kRearmQuietMarginDb;
+    const double targetF0 = currentTargetF0Locked();
+    const double noiseFloorDb = static_cast<double>(profile_.inputEnvironment.noiseFloorDbfs);
+    const std::string activeStr = std::to_string(activeStringNumber_);
+
+    if (blockPeakDb >= kClipLimitDbfs)
+        clippingHoldSec_ = kClippingHoldSec;
+    else
+        clippingHoldSec_ = std::max(0.0, clippingHoldSec_ - dt);
+
+    if (captureState_ == CaptureState::WaitingForRearm && blockRmsDb >= rearmThresholdDb) {
+        waitingRingSec_ += dt;
+        if (liveTuner_.valid)
+            waitingUnpitchedNoiseSec_ = 0.0;
+        else
+            waitingUnpitchedNoiseSec_ += dt;
+    } else {
+        waitingRingSec_ = 0.0;
+        waitingUnpitchedNoiseSec_ = 0.0;
+    }
+
+    const bool hasWrongPitch = liveTuner_.valid &&
+        targetF0 > 0.0 &&
+        std::isfinite(liveTuner_.frequencyHz) &&
+        liveTuner_.frequencyHz > 0.0 &&
+        std::abs(1200.0 * std::log2(liveTuner_.frequencyHz / targetF0)) > kOutOfTuneThresholdCents;
+    if (hasWrongPitch)
+        wrongPitchSec_ += dt;
+    else
+        wrongPitchSec_ = 0.0;
+
+    const bool lowLevelSignal = (captureState_ == CaptureState::Armed) &&
+        (blockRmsDb < onsetThresholdDb) &&
+        (liveTuner_.valid ||
+         (noiseFloorMeasured_ &&
+          blockRmsDb > std::max(noiseFloorDb + kLowLevelAboveNoiseDb, kLowLevelMinDbfs)));
+    if (lowLevelSignal) {
+        lowLevelSec_ += dt;
+        if (lowLevelSec_ >= kLowLevelTriggerSec)
+            lowLevelHoldSec_ = kLowLevelHoldSec;
+    } else {
+        lowLevelSec_ = 0.0;
+        lowLevelHoldSec_ = std::max(0.0, lowLevelHoldSec_ - dt);
+    }
+
+    // Priority 1: Input clipping.
+    if (clippingHoldSec_ > 0.0) {
+        captureHint_ = "Input clipping. Lower input gain or pluck softer.";
+        return;
+    }
+
+    // Priority 2: Wrong string / out-of-tune pitch currently audible.
+    if (wrongPitchSec_ >= kWrongPitchTriggerSec) {
+        captureHint_ = formatWrongPitchHintLocked(liveTuner_.frequencyHz, targetF0);
+        return;
+    }
+
+    // Priority 3: WaitingForRearm blocked by noise or persistent ringing.
+    if (captureState_ == CaptureState::WaitingForRearm) {
+        if (waitingUnpitchedNoiseSec_ >= kNoiseBlockHintTriggerSec) {
+            captureHint_ = "Too much background noise. Move the mic closer.";
+            return;
+        }
+        if (waitingRingSec_ >= kRingingHintTriggerSec) {
+            if (!postRejectionHintActive_ || captureHint_.empty()) {
+                captureHint_ = "Still ringing. Mute, then pluck string " + activeStr + " again.";
+            }
+            return;
+        }
+        if (!postRejectionHintActive_)
+            captureHint_.clear();
+        return;
+    }
+
+    // Priority 4: Audible signal too quiet to trigger capture while Armed.
+    if (lowLevelHoldSec_ > 0.0) {
+        captureHint_ = "Too quiet. Move the mic closer, raise gain, or pluck firmer.";
+        return;
+    }
+
+    // Priority 5: High measured background noise floor while waiting unpitched.
+    if (noiseFloorMeasured_ &&
+        profile_.inputEnvironment.noiseFloorDbfs > static_cast<float>(kHighNoiseFloorDbfs) &&
+        blockRmsDb > -52.0 &&
+        !liveTuner_.valid) {
+        captureHint_ = "Too much background noise. Move the mic closer.";
+        return;
+    }
+
+    // Priority 6: Retain actionable post-rejection hint until retried or tuned on target.
+    if (postRejectionHintActive_) {
+        if (lastRejectionReason_ == "out_of_tune" &&
+            liveTuner_.valid &&
+            targetF0 > 0.0 &&
+            std::abs(1200.0 * std::log2(liveTuner_.frequencyHz / targetF0)) <= kOutOfTuneThresholdCents) {
+            postRejectionHintActive_ = false;
+            captureHint_.clear();
+        }
+        return;
+    }
+
+    captureHint_.clear();
 }
 
 void CalibrationSession::updateStatusMessageLocked()
@@ -482,15 +798,16 @@ double CalibrationSession::currentTargetF0Locked() const noexcept
 
 std::size_t CalibrationSession::tunerFrameSizeLocked(double targetF0Hz) const noexcept
 {
-    std::size_t frame = 0;
+    // Always span down to kMinFrequencyHz so free chromatic tuning and
+    // wrong-string detection during guided calibration stay unbiased across
+    // the full [20, 1400] Hz range with a ~35 ms YIN integration window.
+    std::size_t frame = PitchTracker::minFrameSizeFor(PitchTracker::kMinFrequencyHz, sampleRate_);
     if (targetF0Hz > 0.0 && std::isfinite(targetF0Hz)) {
-        frame = PitchTracker::minFrameSizeFor(0.5 * targetF0Hz, sampleRate_);
+        frame = std::max(frame, PitchTracker::minFrameSizeFor(0.5 * targetF0Hz, sampleRate_));
         const double resolveSamples =
             PitchTracker::kMinRefineSeparationBins * sampleRate_ / targetF0Hz;
         while (static_cast<double>(frame) < resolveSamples && frame < kTunerWindowSize)
             frame <<= 1;
-    } else {
-        frame = PitchTracker::minFrameSizeFor(PitchTracker::kMinFrequencyHz, sampleRate_);
     }
     return std::min(frame, kTunerWindowSize);
 }
@@ -507,17 +824,24 @@ void CalibrationSession::pushTunerSamplesLocked(std::span<const float> chunk)
             ++tunerFilled_;
         ++tunerHopCounter_;
 
-        if (tunerHopCounter_ >= kAnalysisHopSize && tunerFilled_ >= frameLen) {
+        if (tunerHopCounter_ >= tunerHopSize_ && tunerFilled_ >= 2048) {
             tunerHopCounter_ = 0;
-            // Linearize the newest frameLen samples (oldest -> newest) into tunerWork_.
-            const std::size_t start = (tunerWritePos_ + kTunerWindowSize - frameLen) % kTunerWindowSize;
-            const std::size_t firstLen = std::min(frameLen, kTunerWindowSize - start);
+            // During initial warmup (< frameLen), analyze the largest available
+            // power-of-two window (>= 2048) so the free chromatic tuner locks
+            // immediately instead of staying blank until the full ring fills.
+            const std::size_t activeLen = (tunerFilled_ >= frameLen)
+                ? frameLen
+                : std::max<std::size_t>(2048, prevPowerOfTwo(tunerFilled_));
+
+            // Linearize the newest activeLen samples (oldest -> newest) into tunerWork_.
+            const std::size_t start = (tunerWritePos_ + kTunerWindowSize - activeLen) % kTunerWindowSize;
+            const std::size_t firstLen = std::min(activeLen, kTunerWindowSize - start);
             std::copy_n(tunerRing_.data() + start, firstLen, tunerWork_.data());
-            if (firstLen < frameLen)
-                std::copy_n(tunerRing_.data(), frameLen - firstLen, tunerWork_.data() + firstLen);
+            if (firstLen < activeLen)
+                std::copy_n(tunerRing_.data(), activeLen - firstLen, tunerWork_.data() + firstLen);
 
             liveTuner_ = pitchTracker_.analyzeFrame(
-                std::span<const float>(tunerWork_.data(), frameLen), targetF0);
+                std::span<const float>(tunerWork_.data(), activeLen), targetF0);
         }
     }
 }
@@ -538,6 +862,11 @@ void CalibrationSession::handlePluckSampleBlockLocked(std::span<const float> blo
                 ? (captureTargetSamples - pluckBuffer_.size())
                 : 0;
             const std::size_t toCopy = std::min(remaining, block.size() - pos);
+            const auto slice = block.subspan(pos, toCopy);
+            if (computeBlockPeakDb(slice) >= kClipLimitDbfs) {
+                clippingHoldSec_ = kClippingHoldSec;
+                captureHint_ = "Input clipping. Lower input gain or pluck softer.";
+            }
             pluckBuffer_.insert(
                 pluckBuffer_.end(),
                 block.begin() + static_cast<std::ptrdiff_t>(pos),
@@ -571,6 +900,7 @@ void CalibrationSession::handlePluckSampleBlockLocked(std::span<const float> blo
 
         onsetAccumCount_ = 0;
         const double blockRmsDb = computeBlockRmsDb(onsetAccum_);
+        const double blockPeakDb = computeBlockPeakDb(onsetAccum_);
         bool triggerCapture = false;
 
         const double fluxReferenceDb = fluxReferenceDbLocked();
@@ -579,13 +909,15 @@ void CalibrationSession::handlePluckSampleBlockLocked(std::span<const float> blo
             ++refractoryBlocks_;
             if (blockRmsDb < onsetThresholdDb - kRearmQuietMarginDb) {
                 ++quietRearmBlocks_;
-                if (quietRearmBlocks_ >= kQuietBlocksToRearm) {
+                if (quietRearmBlocks_ >= quietRearmRequiredBlocks_) {
                     captureState_ = CaptureState::Armed;
                     quietRearmBlocks_ = 0;
+                    waitingRingSec_ = 0.0;
+                    waitingUnpitchedNoiseSec_ = 0.0;
                 }
             } else {
                 quietRearmBlocks_ = 0;
-                if (refractoryBlocks_ >= kRefractoryBlocksFlux &&
+                if (refractoryBlocks_ >= refractoryFluxBlocks_ &&
                     blockRmsDb > onsetThresholdDb &&
                     (blockRmsDb - fluxReferenceDb) >= kFluxJumpDb) {
                     triggerCapture = true;
@@ -599,13 +931,20 @@ void CalibrationSession::handlePluckSampleBlockLocked(std::span<const float> blo
         pushFluxHistoryLocked(blockRmsDb);
 
         if (triggerCapture) {
+            resetWaitingHintsLocked(true);
+            if (blockPeakDb >= kClipLimitDbfs) {
+                clippingHoldSec_ = kClippingHoldSec;
+                captureHint_ = "Input clipping. Lower input gain or pluck softer.";
+            }
+
             pluckBuffer_.clear();
             pluckBuffer_.reserve(captureTargetSamples + kAnalysisHopSize);
 
-            // Prepend up to ~10 ms of real pre-roll so attack rise time is preserved.
+            // Prepend up to ~15 ms of real pre-roll so ramped acoustic attacks
+            // and rise time are preserved cleanly.
             const std::size_t preRollToCopy = std::min(
                 preRollFilled_,
-                std::min(kPreRollMaxSize, static_cast<std::size_t>(std::round(0.010 * sampleRate_))));
+                std::min(kPreRollMaxSize, static_cast<std::size_t>(std::round(kPreRollDurationSec * sampleRate_))));
             if (preRollToCopy > 0) {
                 const std::size_t startIdx =
                     (preRollWritePos_ + kPreRollMaxSize - preRollToCopy) % kPreRollMaxSize;
@@ -632,6 +971,7 @@ void CalibrationSession::handlePluckSampleBlockLocked(std::span<const float> blo
                 if (preRollFilled_ < kPreRollMaxSize)
                     ++preRollFilled_;
             }
+            updateWaitingHintLocked(blockRmsDb, blockPeakDb, onsetThresholdDb);
         }
     }
 }
@@ -651,11 +991,39 @@ void CalibrationSession::finalizeCapturedPluckLocked()
     if (!res.valid) {
         lastRejectionReason_ = res.rejectionReason;
         statusMessage_ = formatRejectionMessage(res.rejectionReason);
+        resetWaitingHintsLocked(false);
+        postRejectionHintActive_ = true;
+
+        const std::string activeStr = std::to_string(activeStringNumber_);
+        if (res.rejectionReason == "clipping") {
+            clippingHoldSec_ = kClippingHoldSec;
+            captureHint_ = "Input clipping. Lower input gain or pluck softer.";
+        } else if (res.rejectionReason == "too_quiet") {
+            if (noiseFloorMeasured_ &&
+                profile_.inputEnvironment.noiseFloorDbfs > static_cast<float>(kHighNoiseFloorDbfs)) {
+                captureHint_ = "Too quiet over background noise. Move the mic closer or pluck firmer.";
+            } else {
+                captureHint_ = "Too quiet. Move the mic closer, raise gain, or pluck firmer.";
+            }
+        } else if (res.rejectionReason == "out_of_tune") {
+            captureHint_ = formatWrongPitchHintLocked(res.f0Hz, targetF0);
+        } else if (res.rejectionReason == "low_clarity" || res.rejectionReason == "insufficient_partials") {
+            if (noiseFloorMeasured_ &&
+                profile_.inputEnvironment.noiseFloorDbfs > static_cast<float>(kHighNoiseFloorDbfs)) {
+                captureHint_ = "Unclear note in background noise. Move the mic closer and mute other strings.";
+            } else {
+                captureHint_ = "Unclear note. Mute other strings, then pluck string " +
+                    activeStr + " cleanly.";
+            }
+        } else {
+            captureHint_ = "Mute briefly, then pluck string " + activeStr + " again.";
+        }
         return;
     }
 
     lastRejectionReason_.clear();
     lastPartials_ = res.partials;
+    resetWaitingHintsLocked(true);
 
     if (phase_ == CalibrationPhase::OpenPluck) {
         acceptedOpenTakes_.push_back(res);
@@ -853,6 +1221,7 @@ void CalibrationSession::advanceAfterStringCompleteLocked()
         const std::uint8_t nextStr = nextPendingStringLocked(false);
         if (nextStr >= 1) {
             activeStringNumber_ = nextStr;
+            refreshLiveTunerOffsetLocked();
             updateStatusMessageLocked();
             return;
         }
@@ -864,6 +1233,7 @@ void CalibrationSession::advanceAfterStringCompleteLocked()
                 active_ = true;
                 activeStringNumber_ = firstFret12;
                 acceptedFret12Takes_.clear();
+                refreshLiveTunerOffsetLocked();
                 updateStatusMessageLocked();
                 return;
             }
@@ -871,6 +1241,8 @@ void CalibrationSession::advanceAfterStringCompleteLocked()
 
         phase_ = CalibrationPhase::Completed;
         active_ = false;
+        resetWaitingHintsLocked(true);
+        refreshLiveTunerOffsetLocked();
         updateStatusMessageLocked();
         return;
     }
@@ -882,12 +1254,15 @@ void CalibrationSession::advanceAfterStringCompleteLocked()
         const std::uint8_t nextStr = nextPendingStringLocked(true);
         if (nextStr >= 1) {
             activeStringNumber_ = nextStr;
+            refreshLiveTunerOffsetLocked();
             updateStatusMessageLocked();
             return;
         }
 
         phase_ = CalibrationPhase::Completed;
         active_ = false;
+        resetWaitingHintsLocked(true);
+        refreshLiveTunerOffsetLocked();
         updateStatusMessageLocked();
     }
 }
@@ -895,16 +1270,33 @@ void CalibrationSession::advanceAfterStringCompleteLocked()
 void CalibrationSession::pushFluxHistoryLocked(double blockRmsDb) noexcept
 {
     fluxHistoryDb_[fluxHistoryPos_] = blockRmsDb;
-    fluxHistoryPos_ = (fluxHistoryPos_ + 1) % fluxHoldBlocks_;
-    if (fluxHistoryCount_ < fluxHoldBlocks_)
+    fluxHistoryPos_ = (fluxHistoryPos_ + 1) % fluxTotalBlocks_;
+    if (fluxHistoryCount_ < fluxTotalBlocks_)
         ++fluxHistoryCount_;
 }
 
 double CalibrationSession::fluxReferenceDbLocked() const noexcept
 {
+    if (fluxHistoryCount_ == 0)
+        return -120.0;
+
+    // Exclude the newest fluxRampGuardBlocks_ (~20 ms) from the baseline peak-hold
+    // once enough history exists so ramped acoustic attacks are measured against
+    // the pre-attack ringing tail rather than polluting their own baseline.
     double peak = -120.0;
+    if (fluxHistoryCount_ > fluxRampGuardBlocks_) {
+        const std::size_t baselineCount = fluxHistoryCount_ - fluxRampGuardBlocks_;
+        const std::size_t oldestPos =
+            (fluxHistoryPos_ + fluxTotalBlocks_ - fluxHistoryCount_) % fluxTotalBlocks_;
+        for (std::size_t i = 0; i < baselineCount; ++i)
+            peak = std::max(peak, fluxHistoryDb_[(oldestPos + i) % fluxTotalBlocks_]);
+        return peak;
+    }
+
+    const std::size_t oldestPos =
+        (fluxHistoryPos_ + fluxTotalBlocks_ - fluxHistoryCount_) % fluxTotalBlocks_;
     for (std::size_t i = 0; i < fluxHistoryCount_; ++i)
-        peak = std::max(peak, fluxHistoryDb_[i]);
+        peak = std::max(peak, fluxHistoryDb_[(oldestPos + i) % fluxTotalBlocks_]);
     return peak;
 }
 
@@ -912,7 +1304,7 @@ void CalibrationSession::seedFluxHistoryFromCaptureLocked()
 {
     fluxHistoryCount_ = 0;
     fluxHistoryPos_ = 0;
-    const std::size_t blocks = std::min(fluxHoldBlocks_, pluckBuffer_.size() / kAnalysisHopSize);
+    const std::size_t blocks = std::min(fluxTotalBlocks_, pluckBuffer_.size() / kAnalysisHopSize);
     const std::size_t start = pluckBuffer_.size() - blocks * kAnalysisHopSize;
     for (std::size_t b = 0; b < blocks; ++b) {
         pushFluxHistoryLocked(computeBlockRmsDb(

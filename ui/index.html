@@ -49,9 +49,9 @@
             aria-selected="true"
             aria-controls="workspace-calibrate"
             data-workspace="calibrate"
-            title="Calibration Studio (Ctrl+1 / Cmd+1)">
+            title="Chromatic tuner and calibration (Ctrl+1 / Cmd+1)">
             <span class="ws-tab-index mono">01</span>
-            <span class="ws-tab-label">Calibrate</span>
+            <span class="ws-tab-label">Tuner &amp; Calibrate</span>
             <span class="ws-cal-dot" id="calStatusDot" aria-hidden="true"></span>
           </button>
 
@@ -403,14 +403,14 @@
         <div class="cal-studio-grid">
           <div class="cal-primary-column">
 
-            <!-- Upper Left: Guided Pluck Tuner & 60 fps Optical Strobe Stage -->
+            <!-- Chromatic between sessions, target-relative during calibration -->
             <div class="cal-tuner-pane">
               <div class="cal-tuner-readout-row">
                 <div class="cal-target-identity">
-                  <span class="cal-stage-eyebrow mono" id="calStageEyebrow">GUIDED PLUCK TUNER &middot; OPEN</span>
+                  <span class="cal-stage-eyebrow mono" id="calStageEyebrow">Chromatic tuner</span>
                   <div class="cal-target-line">
-                    <h2 class="cal-target-title" id="calTargetTitle">String 6 &middot; E2</h2>
-                    <span class="cal-target-hz mono" id="calTargetHz">82.41 Hz</span>
+                    <h2 class="cal-target-title" id="calTargetTitle" aria-live="polite" aria-atomic="true">&mdash;</h2>
+                    <span class="cal-target-hz mono" id="calTargetHz">A4 440.0 Hz</span>
                     <span class="cal-freq-divider mono" aria-hidden="true">&middot;</span>
                     <span class="cal-measured-hz mono" id="calMeasuredHz">&mdash;</span>
                   </div>
@@ -464,7 +464,7 @@
                 <div class="cal-action-row">
                   <div class="cal-prompt-stack">
                     <div class="cal-prompt-text" id="calPromptText" aria-live="polite" aria-atomic="true">
-                      Select tuning and start guided per-string calibration.
+                      Pluck any string to tune.
                     </div>
                     <div class="cal-rejection-line mono" id="calRejectionLine" role="status" hidden>
                       <span class="cal-rej-glyph" aria-hidden="true">&#9670;</span>
@@ -536,7 +536,7 @@
 
             <template id="calRailRow">
               <button type="button" class="cal-rail-row mono">
-                <span class="sr-only">Select string</span>
+                <span class="sr-only">Calibrate string</span>
                 <span class="cal-rail-glyph" aria-hidden="true"></span>
                 <span class="cal-rail-id"><span class="cal-rail-num"></span><span class="cal-rail-note"></span></span>
                 <span class="cal-rail-metrics"><span class="cal-rail-hz"></span><span class="cal-rail-b"></span></span>

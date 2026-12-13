@@ -259,6 +259,7 @@ inline juce::var serializeCalibrationSnapshot(const core::CalibrationSnapshot& s
     root->setProperty("plucksCompletedForString", snapshot.plucksCompletedForString);
     root->setProperty("plucksRequiredForString", snapshot.plucksRequiredForString);
     root->setProperty("statusMessage", toJuceString(snapshot.statusMessage));
+    root->setProperty("captureHint", toJuceString(snapshot.captureHint));
     root->setProperty("lastRejectionReason", toJuceString(snapshot.lastRejectionReason));
 
     // Host-persisted options (not part of core::CalibrationSnapshot). enableFret12Pass is canonical;

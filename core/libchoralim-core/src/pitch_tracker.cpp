@@ -14,7 +14,8 @@ namespace choralim::core {
 
 namespace {
 
-constexpr double kYinPrimaryThreshold = 0.12;
+constexpr double kYinPrimaryThreshold = 0.15;
+constexpr double kYinSecondaryThreshold = 0.24;
 constexpr float kFloorDb = -120.0f;
 
 static_assert(PitchTracker::kMinFrequencyHz == Tuning::kMinStringHz,
@@ -129,33 +130,7 @@ PitchEstimate PitchTracker::analyzeFrame(std::span<const float> monoFrame, doubl
     if (n < 64)
         return est;
 
-    // 1. Frame RMS & silence rejection.
-    double rawSumSq = 0.0;
-    double sum = 0.0;
-    for (float s : monoFrame) {
-        const double v = static_cast<double>(s);
-        sum += v;
-        rawSumSq += v * v;
-    }
-
-    const double rms = std::sqrt(rawSumSq / static_cast<double>(n));
-    est.rmsDb = linearToDb(rms);
-    if (est.rmsDb < kSilenceThresholdDb)
-        return est;
-
-    // Remove DC mean for numerically clean difference calculation.
-    const double mean = sum / static_cast<double>(n);
-    std::vector<double> x(n);
-    double varSum = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const double v = static_cast<double>(monoFrame[i]) - mean;
-        x[i] = v;
-        varSum += v * v;
-    }
-    if (varSum <= 1.0e-12)
-        return est;
-
-    // 2. Lag bounds for [kMinFrequencyHz, kMaxFrequencyHz], capped by frame length.
+    // 1. Lag bounds for [kMinFrequencyHz, kMaxFrequencyHz], capped by frame length.
     const std::size_t minTau = std::max<std::size_t>(
         2, static_cast<std::size_t>(std::floor(sampleRate_ / kMaxFrequencyHz)));
     const std::size_t desiredMaxTau =
@@ -173,16 +148,54 @@ PitchEstimate PitchTracker::analyzeFrame(std::span<const float> monoFrame, doubl
     const std::size_t searchEnd = maxTau + 1; // +1 for parabolic interpolation at maxTau
     const std::size_t windowLen = n - searchEnd;
 
-    // 3. FFT-accelerated exact YIN difference function:
-    //    d(tau) = E0 + E(tau) - 2 * sum_{j=0}^{W-1} x[j] * x[j + tau]
+    // 2. Recent-window RMS & silence rejection (fast onset pickup & mute release
+    //    on rolling tuner buffers; identical to full-frame RMS on steady tones).
+    const std::size_t rmsLen = std::max(windowLen, n / 2);
+    const std::size_t rmsStart = n - rmsLen;
+    double recentSumSq = 0.0;
+    for (std::size_t i = rmsStart; i < n; ++i) {
+        const double v = static_cast<double>(monoFrame[i]);
+        recentSumSq += v * v;
+    }
+
+    const double rms = std::sqrt(recentSumSq / static_cast<double>(rmsLen));
+    est.rmsDb = linearToDb(rms);
+    if (est.rmsDb < kSilenceThresholdDb)
+        return est;
+
+    // Remove DC mean for numerically clean difference calculation.
+    double sum = 0.0;
+    for (float s : monoFrame)
+        sum += static_cast<double>(s);
+    const double mean = sum / static_cast<double>(n);
+
+    std::vector<double> x(n);
+    double varSum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double v = static_cast<double>(monoFrame[i]) - mean;
+        x[i] = v;
+        varSum += v * v;
+    }
+    if (varSum <= 1.0e-12)
+        return est;
+
+    // 3. FFT-accelerated exact newest-anchored YIN difference function:
+    //    Reversing x into y[i] = x[n - 1 - i] anchors the integration template
+    //    at the most recent windowLen samples so fresh plucks lock in ~40 ms
+    //    rather than waiting for the onset to propagate to index 0.
+    //    d(tau) = E0 + E(tau) - 2 * sum_{j=0}^{W-1} y[j] * y[j + tau]
+    std::vector<double> y(n);
+    for (std::size_t i = 0; i < n; ++i)
+        y[i] = x[n - 1 - i];
+
     const std::size_t fftSize = nextPowerOfTwo(n);
     std::vector<std::complex<double>> bufA(fftSize, {0.0, 0.0});
     std::vector<std::complex<double>> bufB(fftSize, {0.0, 0.0});
 
     for (std::size_t i = 0; i < windowLen; ++i)
-        bufA[i] = {x[i], 0.0};
+        bufA[i] = {y[i], 0.0};
     for (std::size_t i = 0; i < n; ++i)
-        bufB[i] = {x[i], 0.0};
+        bufB[i] = {y[i], 0.0};
 
     const FramePlan* plan = cachedPlan(fftSize);
     std::unique_ptr<Radix2Fft> tempFft;
@@ -201,10 +214,12 @@ PitchEstimate PitchTracker::analyzeFrame(std::span<const float> monoFrame, doubl
 
     std::vector<double> prefixSq(n + 1, 0.0);
     for (std::size_t i = 0; i < n; ++i)
-        prefixSq[i + 1] = prefixSq[i] + x[i] * x[i];
+        prefixSq[i + 1] = prefixSq[i] + y[i] * y[i];
 
     const double invFftSize = 1.0 / static_cast<double>(fftSize);
     const double energy0 = prefixSq[windowLen];
+    if (energy0 <= 1.0e-12)
+        return est;
 
     std::vector<double> diff(searchEnd + 1, 0.0);
     for (std::size_t tau = 1; tau <= searchEnd; ++tau) {
@@ -224,16 +239,23 @@ PitchEstimate PitchTracker::analyzeFrame(std::span<const float> monoFrame, doubl
             cmnd[tau] = 1.0;
     }
 
-    // 5. Absolute threshold search for first dip, falling back to global minimum.
-    std::size_t bestTau = 0;
-    for (std::size_t tau = minTau; tau <= maxTau; ++tau) {
-        if (cmnd[tau] < kYinPrimaryThreshold) {
-            while (tau + 1 <= maxTau && cmnd[tau + 1] < cmnd[tau])
-                ++tau;
-            bestTau = tau;
-            break;
+    // 5. Progressive threshold search for first dip, falling back to global minimum,
+    //    with an octave-down guard for noisy acoustic rooms where cmnd[T] sits
+    //    slightly above the primary threshold while cmnd[2*T] dips just below it.
+    auto findFirstDip = [&](double threshold) -> std::size_t {
+        for (std::size_t tau = minTau; tau <= maxTau; ++tau) {
+            if (cmnd[tau] < threshold) {
+                while (tau + 1 <= maxTau && cmnd[tau + 1] < cmnd[tau])
+                    ++tau;
+                return tau;
+            }
         }
-    }
+        return 0;
+    };
+
+    std::size_t bestTau = findFirstDip(kYinPrimaryThreshold);
+    if (bestTau == 0)
+        bestTau = findFirstDip(kYinSecondaryThreshold);
 
     if (bestTau == 0) {
         bestTau = minTau;
@@ -243,6 +265,29 @@ PitchEstimate PitchTracker::analyzeFrame(std::span<const float> monoFrame, doubl
                 minVal = cmnd[tau];
                 bestTau = tau;
             }
+        }
+    }
+
+    // Octave-down rescue: if bestTau/2 is also a strong local dip nearly as deep
+    // as bestTau, prefer the shorter true period over its 2x multiple.
+    while (bestTau >= 2 * minTau && cmnd[bestTau] <= 1.0 - static_cast<double>(kMinClarity)) {
+        const std::size_t halfCenter = bestTau / 2;
+        const std::size_t lo = (halfCenter > minTau + 2) ? (halfCenter - 2) : minTau;
+        const std::size_t hi = std::min(maxTau, halfCenter + 2);
+        std::size_t subTau = lo;
+        for (std::size_t tau = lo + 1; tau <= hi; ++tau) {
+            if (cmnd[tau] < cmnd[subTau])
+                subTau = tau;
+        }
+        const bool isLocalMin =
+            (subTau <= minTau || cmnd[subTau] <= cmnd[subTau - 1]) &&
+            (subTau >= maxTau || cmnd[subTau] <= cmnd[subTau + 1]);
+        if (isLocalMin &&
+            cmnd[subTau] <= kYinSecondaryThreshold &&
+            cmnd[subTau] <= cmnd[bestTau] * 1.35 + 0.03) {
+            bestTau = subTau;
+        } else {
+            break;
         }
     }
 
@@ -294,6 +339,30 @@ PitchEstimate PitchTracker::analyzeFrame(std::span<const float> monoFrame, doubl
 
 double PitchTracker::refineFundamentalHz(std::span<const double> x, double coarseHz) const
 {
+    // If a fresh pluck onset sits inside a large rolling frame (first quarter
+    // > 6 dB quieter than last quarter — impossible for a steady/decaying note),
+    // avoid centering Blackman-Harris over the pre-onset silence / attack edge:
+    // refine on the newest half when resolved, otherwise keep the newest-anchored
+    // YIN estimate until the note fills the full frame.
+    if (x.size() >= 4096) {
+        const std::size_t quarter = x.size() / 4;
+        const std::size_t half = x.size() / 2;
+        double eFirstQ = 0.0;
+        double eLastQ = 0.0;
+        for (std::size_t i = 0; i < quarter; ++i)
+            eFirstQ += x[i] * x[i];
+        for (std::size_t i = x.size() - quarter; i < x.size(); ++i)
+            eLastQ += x[i] * x[i];
+
+        if (eLastQ > 1.0e-12 && eFirstQ < 0.25 * eLastQ) {
+            const std::span<const double> recent = x.subspan(x.size() - half, half);
+            const double recentBinHz = sampleRate_ / static_cast<double>(nextPowerOfTwo(recent.size()));
+            if (coarseHz / recentBinHz >= kMinRefineSeparationBins)
+                return refineFundamentalHz(recent, coarseHz);
+            return coarseHz;
+        }
+    }
+
     const std::size_t n = x.size();
     const std::size_t fftSize = nextPowerOfTwo(n);
     const double binHz = sampleRate_ / static_cast<double>(fftSize);

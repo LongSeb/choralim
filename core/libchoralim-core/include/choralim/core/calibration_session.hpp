@@ -52,6 +52,7 @@ struct CalibrationSnapshot {
     int plucksRequiredForString = 2;
     std::string statusMessage;
     std::string lastRejectionReason;
+    std::string captureHint;
     PitchEstimate liveTuner;
     std::vector<PartialMeasurement> lastPartials;
     GuitarProfile profile;
@@ -93,23 +94,26 @@ private:
         WaitingForRearm
     };
 
-    // Live tuner ring. The analysed frame is the smallest power of two (>= 2048)
-    // that (a) lets YIN reach half the active target and (b) resolves the
-    // target by >= PitchTracker::kMinRefineSeparationBins FFT bins; untargeted
-    // frames reach PitchTracker::kMinFrequencyHz. Examples @ 48 kHz: E4..A2 ->
-    // 2048 (43 ms), E2/B1/A1 -> 4096 (85 ms); @ 96 kHz A1 -> 8192; @ 192 kHz
-    // A1 -> 16384. Capped at kTunerWindowSize: above 192 kHz the lowest
-    // trackable tuner pitch rises (384 kHz -> 31.3 Hz) and E2/B1/A1 report
-    // the YIN estimate without spectral refinement.
+    // Live tuner ring. Uses at least minFrameSizeFor(kMinFrequencyHz, fs) so
+    // free chromatic tuning (Idle / Completed / Cancelled) and wrong-string
+    // detection during guided calibration cover [20, 1400] Hz with no target
+    // bias (~40 ms pickup via newest-anchored YIN), expanding up to
+    // kTunerWindowSize when high sample rates need extra bins.
     static constexpr std::size_t kTunerWindowSize = 16384;
     static constexpr std::size_t kAnalysisHopSize = 256;
-    static constexpr std::size_t kPreRollMaxSize = 512;
+    static constexpr std::size_t kPreRollMaxSize = 2048;
     static constexpr std::size_t kMaxFluxHistoryBlocks = 64;
 
     void applySampleRateLocked(double sampleRate);
     void resetCaptureStateLocked(CaptureState nextState);
+    void resetWaitingHintsLocked(bool clearHintText) noexcept;
     void updateStatusMessageLocked();
+    void refreshLiveTunerOffsetLocked() noexcept;
     double currentTargetF0Locked() const noexcept;
+    std::string activeTargetLabelLocked() const;
+    std::string formatWrongPitchHintLocked(double heardHz, double targetF0Hz) const;
+    void updateNoiseFloorHintLocked(double blockRmsDb, double blockPeakDb);
+    void updateWaitingHintLocked(double blockRmsDb, double blockPeakDb, double onsetThresholdDb);
     std::size_t tunerFrameSizeLocked(double targetF0Hz) const noexcept;
     std::uint8_t nextPendingStringLocked(bool fret12Pass) const noexcept;
     std::uint8_t firstPendingFret12StringLocked() const noexcept;
@@ -133,20 +137,23 @@ private:
     double sampleRate_ = 48000.0;
     CalibrationPhase phase_ = CalibrationPhase::Idle;
     bool active_ = false;
+    bool noiseFloorMeasured_ = false;
     double noiseFloorProgress_ = 0.0;
     double captureProgress_ = 0.0;
     std::uint8_t activeStringNumber_ = 6;
     std::string statusMessage_;
     std::string lastRejectionReason_;
+    std::string captureHint_;
     PitchEstimate liveTuner_;
     std::vector<PartialMeasurement> lastPartials_;
 
-    // Rolling tuner ring updated every 256 samples.
+    // Rolling tuner ring updated every tunerHopSize_ samples (~5.3 ms).
     std::vector<float> tunerRing_;
     std::vector<float> tunerWork_;
     std::size_t tunerWritePos_ = 0;
     std::size_t tunerFilled_ = 0;
     std::size_t tunerHopCounter_ = 0;
+    std::size_t tunerHopSize_ = kAnalysisHopSize;
 
     // Noise floor capture buffer (2.0 s).
     std::vector<float> noiseBuffer_;
@@ -159,16 +166,29 @@ private:
     std::size_t preRollWritePos_ = 0;
     std::size_t preRollFilled_ = 0;
     // Re-pluck flux detection compares each 256-sample block against the
-    // peak-hold of the preceding >= 45 ms (>= 2 periods of A1 = 55 Hz). A
-    // block shorter than one string period has strongly phase-dependent RMS,
-    // so block-to-block deltas alone false-trigger in low-string tails.
+    // peak-hold of a delayed >= 45 ms baseline (>= 2.5 periods of A1 = 55 Hz)
+    // separated by a ~20 ms ramp guard so multi-block acoustic attacks do not
+    // pollute their own reference while decaying low-string tails never false-trigger.
     std::array<double, kMaxFluxHistoryBlocks> fluxHistoryDb_{};
     std::size_t fluxHistoryPos_ = 0;
     std::size_t fluxHistoryCount_ = 0;
-    std::size_t fluxHoldBlocks_ = 9;
+    std::size_t fluxBaselineBlocks_ = 9;
+    std::size_t fluxRampGuardBlocks_ = 4;
+    std::size_t fluxTotalBlocks_ = 13;
+    int quietRearmRequiredBlocks_ = 4;
+    int refractoryFluxBlocks_ = 18;
     int quietRearmBlocks_ = 0;
     int refractoryBlocks_ = 0;
     std::vector<float> pluckBuffer_;
+
+    // Actionable waiting-guidance timers (all in seconds).
+    bool postRejectionHintActive_ = false;
+    double waitingRingSec_ = 0.0;
+    double waitingUnpitchedNoiseSec_ = 0.0;
+    double lowLevelSec_ = 0.0;
+    double lowLevelHoldSec_ = 0.0;
+    double wrongPitchSec_ = 0.0;
+    double clippingHoldSec_ = 0.0;
 
     // Multi-take accumulators for the active string.
     std::vector<PluckAnalysisResult> acceptedOpenTakes_;

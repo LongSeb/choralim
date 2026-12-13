@@ -1574,3 +1574,423 @@ TEST_CASE("CalibrationSession live tuner tracks 7-string A1/B1 at 96 kHz",
         CHECK(std::abs(snap.liveTuner.centsOffset) < 2.0);
     }
 }
+
+// =============================================================================
+// 11. Free chromatic liveTuner (Idle / Completed / Cancelled), A4 ref & no bias
+// =============================================================================
+TEST_CASE("CalibrationSession free chromatic liveTuner tracks arbitrary pitches without target bias",
+          "[calibration][session][tuner][chromatic]")
+{
+    cc::CalibrationSession session;
+    session.setSampleRate(kSampleRate);
+
+    cc::Tuning tuning = cc::Tuning::fromPreset("e-standard", 440.0);
+    REQUIRE(tuning.setStringHz(1, 333.0)); // +17.62 cents above E4
+
+    cc::CalibrationConfig cfg{};
+    cfg.tuning = tuning;
+    cfg.plucksPerString = 1;
+    session.configure(cfg);
+
+    const double noiseRms = dbToLinear(-80.0);
+    const double fs3Hz = cc::Tuning::midiToHz(54, 440.0); // F#3 = 184.997 Hz
+    const double cs4Hz = cc::Tuning::midiToHz(61, 440.0); // C#4 = 277.183 Hz
+    const double expected333Cents = 1200.0 * std::log2(333.0 / cc::Tuning::midiToHz(64, 440.0));
+
+    SECTION("Idle before calibration tracks F#3 and 333 Hz chromatically with no target bias")
+    {
+        REQUIRE(session.getSnapshot().phase == cc::CalibrationPhase::Idle);
+        CHECK(session.getSnapshot().captureHint.empty());
+
+        const auto fs3 = synthesizeStiffPluck(kSampleRate, 0.25, fs3Hz, 2.4e-4, 0.14, 0.40, noiseRms, 0xB101u);
+        feedInBlocks(session, std::span<const float>(fs3));
+        auto snap = session.getSnapshot();
+        REQUIRE(snap.phase == cc::CalibrationPhase::Idle);
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(snap.captureHint.empty());
+        CHECK(std::lround(snap.liveTuner.midiNote) == 54);
+        CHECK(std::abs(1200.0 * std::log2(snap.liveTuner.frequencyHz / fs3Hz)) < 2.0);
+        CHECK(std::abs(snap.liveTuner.centsOffset) < 2.0);
+
+        const auto s333 = synthesizeStiffPluck(kSampleRate, 0.25, 333.0, 3.8e-5, 0.14, 0.40, noiseRms, 0xB102u);
+        feedInBlocks(session, std::span<const float>(s333));
+        snap = session.getSnapshot();
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(std::lround(snap.liveTuner.midiNote) == 64);
+        CHECK(snap.liveTuner.centsOffset == Approx(expected333Cents).margin(2.0));
+    }
+
+    SECTION("Idle honors custom A4 reference pitch")
+    {
+        cc::CalibrationConfig cfg432 = cfg;
+        cfg432.tuning = cc::Tuning::fromPreset("e-standard", 432.0);
+        session.configure(cfg432);
+
+        const double fs3At432 = cc::Tuning::midiToHz(54, 432.0);
+        const auto pluck = synthesizeStiffPluck(kSampleRate, 0.25, fs3At432, 2.4e-4, 0.14, 0.40, noiseRms, 0xB103u);
+        feedInBlocks(session, std::span<const float>(pluck));
+        auto snap = session.getSnapshot();
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(std::lround(snap.liveTuner.midiNote) == 54);
+        CHECK(std::abs(snap.liveTuner.centsOffset) < 2.0);
+
+        // A 440 Hz tone reads ~+31.77 cents sharp of A4 when A4 reference is 432 Hz.
+        const auto a440 = synthesizeStiffPluck(kSampleRate, 0.25, 440.0, 3.5e-5, 0.14, 0.40, noiseRms, 0xB104u);
+        feedInBlocks(session, std::span<const float>(a440));
+        snap = session.getSnapshot();
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(std::lround(snap.liveTuner.midiNote) == 69);
+        CHECK(snap.liveTuner.centsOffset == Approx(1200.0 * std::log2(440.0 / 432.0)).margin(2.0));
+    }
+
+    SECTION("Guided calibration keeps exact target Hz, and cancel/completed return to unbiased chromatic")
+    {
+        session.selectString(1);
+        REQUIRE(session.getSnapshot().phase == cc::CalibrationPhase::OpenPluck);
+
+        const auto s333 = synthesizeStiffPluck(kSampleRate, 0.25, 333.0, 3.8e-5, 0.14, 0.40, noiseRms, 0xB105u);
+        feedInBlocks(session, std::span<const float>(s333));
+        auto snap = session.getSnapshot();
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(std::abs(snap.liveTuner.centsOffset) < 1.5);
+
+        // Cancel immediately drops target bias on the existing reading and subsequent frames.
+        session.cancelSession();
+        snap = session.getSnapshot();
+        REQUIRE(snap.phase == cc::CalibrationPhase::Idle);
+        CHECK(snap.captureHint.empty());
+        CHECK(snap.liveTuner.centsOffset == Approx(expected333Cents).margin(2.0));
+
+        const auto fs3 = synthesizeStiffPluck(kSampleRate, 0.25, fs3Hz, 2.4e-4, 0.14, 0.40, noiseRms, 0xB106u);
+        feedInBlocks(session, std::span<const float>(fs3));
+        snap = session.getSnapshot();
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(std::lround(snap.liveTuner.midiNote) == 54);
+        CHECK(std::abs(snap.liveTuner.centsOffset) < 2.0);
+
+        // Completed state also tracks arbitrary chromatic notes with no target bias.
+        cc::GuitarProfile saved = cc::makeDefaultGuitarProfile(tuning);
+        for (auto& sp : saved.strings)
+            sp.calibrated = true;
+        REQUIRE(session.loadProfile(saved));
+        REQUIRE(session.getSnapshot().phase == cc::CalibrationPhase::Completed);
+
+        const auto cs4 = synthesizeStiffPluck(kSampleRate, 0.25, cs4Hz, 1.0e-4, 0.14, 0.40, noiseRms, 0xB107u);
+        feedInBlocks(session, std::span<const float>(cs4));
+        snap = session.getSnapshot();
+        REQUIRE(snap.phase == cc::CalibrationPhase::Completed);
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(snap.captureHint.empty());
+        CHECK(std::lround(snap.liveTuner.midiNote) == 61);
+        CHECK(std::abs(snap.liveTuner.centsOffset) < 2.0);
+
+        feedInBlocks(session, std::span<const float>(s333));
+        snap = session.getSnapshot();
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(snap.liveTuner.centsOffset == Approx(expected333Cents).margin(2.0));
+    }
+}
+
+// =============================================================================
+// 12. Acoustic mic responsiveness, quiet pickup & ramped re-pluck reliability
+// =============================================================================
+TEST_CASE("Acoustic mic pickup tracks quickly, accepts quiet plucks, and retriggers ramped re-plucks",
+          "[calibration][session][acoustic]")
+{
+    SECTION("newest-anchored tuner locks onto F#3 within 55 ms after silence")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+
+        const double noiseRms = dbToLinear(-78.0);
+        const auto leadSilence = synthesizeNoiseFloor(kSampleRate, 0.12, noiseRms, 0.0, 0.0, 0xC101u);
+        feedInBlocks(session, std::span<const float>(leadSilence));
+        CHECK_FALSE(session.getSnapshot().liveTuner.valid);
+
+        const double fs3Hz = cc::Tuning::midiToHz(54, 440.0);
+        const auto pluck = synthesizeStiffPluck(kSampleRate, 0.055, fs3Hz, 2.4e-4, 0.14, 0.35, noiseRms, 0xC102u);
+        feedInBlocks(session, std::span<const float>(pluck));
+
+        const auto snap = session.getSnapshot();
+        INFO("fast lock hz=" << snap.liveTuner.frequencyHz << " clarity=" << snap.liveTuner.clarity);
+        REQUIRE(snap.liveTuner.valid);
+        CHECK(std::lround(snap.liveTuner.midiNote) == 54);
+        CHECK(std::abs(1200.0 * std::log2(snap.liveTuner.frequencyHz / fs3Hz)) < 3.0);
+    }
+
+    SECTION("PitchTracker stays octave-accurate on noisy acoustic-like plucks")
+    {
+        cc::PitchTracker tracker(kSampleRate, 440.0);
+        const double fs3Hz = cc::Tuning::midiToHz(54, 440.0);
+        // Simulate acoustic room noise (~16 dB SNR) and modest level.
+        const auto noisyPluck = synthesizeStiffPluck(
+            kSampleRate, 0.30, fs3Hz, 2.5e-4, 0.14, 0.08, dbToLinear(-44.0), 0xC103u);
+        const auto est = tracker.analyzeFrame(std::span<const float>(noisyPluck).subspan(1920, 4096));
+        INFO("noisy acoustic hz=" << est.frequencyHz << " clarity=" << est.clarity << " rmsDb=" << est.rmsDb);
+        REQUIRE(est.valid);
+        CHECK(std::lround(est.midiNote) == 54);
+        CHECK(std::abs(1200.0 * std::log2(est.frequencyHz / fs3Hz)) < 4.0);
+    }
+
+    SECTION("quiet acoustic mic pluck (-46 dBFS RMS over -68 dBFS room) triggers and calibrates")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+        cc::CalibrationConfig cfg{};
+        cfg.tuning = cc::Tuning::fromPreset("e-standard");
+        cfg.plucksPerString = 1;
+        session.configure(cfg);
+        session.startSession();
+
+        const double roomNoiseRms = dbToLinear(-68.0);
+        const auto roomNoise = synthesizeNoiseFloor(kSampleRate, 2.1, roomNoiseRms, 60.0, dbToLinear(-72.0), 0xC104u);
+        feedInBlocks(session, std::span<const float>(roomNoise));
+        REQUIRE(session.getSnapshot().phase == cc::CalibrationPhase::OpenPluck);
+        REQUIRE(session.getSnapshot().activeStringNumber == 6);
+
+        // Peak amplitude 0.025 yields ~-44..-46 dBFS RMS (below the legacy -42 dBFS onset gate
+        // but still > 20 dB SNR above the -68 dBFS room floor).
+        auto quietAcousticPluck = synthesizeStiffPluck(
+            kSampleRate, 1.0, 82.40688922821750, 7.85e-5, 0.14, 0.025, roomNoiseRms, 0xC105u);
+        applyTailFadeOut(quietAcousticPluck, kSampleRate, 0.03);
+        feedInBlocks(session, std::span<const float>(quietAcousticPluck));
+
+        const auto snap = session.getSnapshot();
+        INFO(describeSnapshot(snap) << " hint=\"" << snap.captureHint << "\"");
+        CHECK(snap.lastRejectionReason.empty());
+        CHECK(snap.activeStringNumber == 5);
+        REQUIRE(snap.profile.findString(6) != nullptr);
+        CHECK(snap.profile.findString(6)->calibrated);
+    }
+
+    SECTION("ramped acoustic re-pluck over a ringing tail retriggers take 2 while a decaying low tail does not")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+        cc::CalibrationConfig cfg{};
+        cfg.tuning = cc::Tuning::fromPreset("drop-a-7");
+        cfg.plucksPerString = 2;
+        session.configure(cfg);
+        session.startSession();
+        session.skipNoiseFloor();
+        REQUIRE(session.getSnapshot().activeStringNumber == 7);
+
+        const double noiseRms = dbToLinear(-78.0);
+        // Long ringing A1 (55 Hz) pluck: take 1 finishes at 0.75 s, remaining 0.55 s tail must not false-trigger.
+        const auto longTail = synthesizeStiffPluck(
+            kSampleRate, 1.30, 55.0, 9.5e-5, 0.14, 0.32, noiseRms, 0xC106u);
+        feedInBlocks(session, std::span<const float>(longTail));
+
+        auto snap = session.getSnapshot();
+        INFO(describeSnapshot(snap) << " hint=\"" << snap.captureHint << "\"");
+        REQUIRE(snap.phase == cc::CalibrationPhase::OpenPluck);
+        REQUIRE(snap.activeStringNumber == 7);
+        REQUIRE(snap.plucksCompletedForString == 1);
+        CHECK_FALSE(snap.captureHint.empty());
+
+        // Now overlap a ramped acoustic re-pluck (18 ms attack ramp) directly on top of the ringing tail.
+        auto tailCont = synthesizeStiffPluck(
+            kSampleRate, 0.90, 55.0, 9.5e-5, 0.14, 0.11, noiseRms, 0xC107u);
+        auto repluck = synthesizeStiffPluck(
+            kSampleRate, 0.90, 55.0, 9.5e-5, 0.14, 0.42, 0.0, 0xC108u);
+        const auto rampSamples = static_cast<std::size_t>(std::llround(0.018 * kSampleRate));
+        for (std::size_t i = 0; i < repluck.size(); ++i)
+        {
+            const double ramp = (i < rampSamples)
+                ? (static_cast<double>(i) / static_cast<double>(rampSamples))
+                : 1.0;
+            tailCont[i] = static_cast<float>(static_cast<double>(tailCont[i]) + ramp * static_cast<double>(repluck[i]));
+        }
+
+        feedInBlocks(session, std::span<const float>(tailCont));
+        snap = session.getSnapshot();
+        INFO(describeSnapshot(snap) << " hint=\"" << snap.captureHint << "\"");
+        CHECK(snap.lastRejectionReason.empty());
+        CHECK(snap.activeStringNumber == 6);
+        CHECK(snap.profile.findString(7)->calibrated);
+    }
+}
+
+// =============================================================================
+// 13. Actionable, timely captureHint guidance & clearing between captures
+// =============================================================================
+TEST_CASE("CalibrationSession provides actionable captureHint guidance and clears it between captures",
+          "[calibration][session][hints]")
+{
+    const double noiseRms = dbToLinear(-78.0);
+    const auto quietGap = synthesizeNoiseFloor(kSampleRate, 0.35, noiseRms, 0.0, 0.0, 0xD100u);
+
+    SECTION("noise floor hints warn on ringing, noise, and clipping, and clear when quiet")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+        session.startSession();
+        REQUIRE(session.getSnapshot().phase == cc::CalibrationPhase::NoiseFloor);
+        CHECK(session.getSnapshot().captureHint.empty());
+
+        const auto quietBit = synthesizeNoiseFloor(kSampleRate, 0.25, noiseRms, 0.0, 0.0, 0xD101u);
+        feedInBlocks(session, std::span<const float>(quietBit));
+        CHECK(session.getSnapshot().captureHint.empty());
+
+        const auto ringing = synthesizeStiffPluck(kSampleRate, 0.25, 196.0, 2.6e-4, 0.14, 0.25, noiseRms, 0xD102u);
+        feedInBlocks(session, std::span<const float>(ringing));
+        CHECK_FALSE(session.getSnapshot().captureHint.empty());
+
+        feedInBlocks(session, std::span<const float>(quietBit));
+        CHECK(session.getSnapshot().captureHint.empty());
+
+        const auto loudNoise = synthesizeNoiseFloor(kSampleRate, 0.25, dbToLinear(-35.0), 0.0, 0.0, 0xD103u);
+        feedInBlocks(session, std::span<const float>(loudNoise));
+        CHECK_FALSE(session.getSnapshot().captureHint.empty());
+
+        feedInBlocks(session, std::span<const float>(quietBit));
+        CHECK(session.getSnapshot().captureHint.empty());
+
+        std::vector<float> clipChunk(512, 0.99f);
+        feedInBlocks(session, std::span<const float>(clipChunk));
+        CHECK_FALSE(session.getSnapshot().captureHint.empty());
+    }
+
+    SECTION("low level below trigger emits quiet hint and clears when a valid capture begins")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+        cc::CalibrationConfig cfg{};
+        cfg.tuning = cc::Tuning::fromPreset("e-standard");
+        cfg.plucksPerString = 2;
+        session.configure(cfg);
+        session.startSession();
+        session.skipNoiseFloor();
+
+        // Quiet E2 (~-55 dBFS RMS): tracked by liveTuner (> -58 dBFS) but below -50 dBFS onset threshold.
+        const auto tooSoft = synthesizeStiffPluck(
+            kSampleRate, 0.35, 82.40688922821750, 7.85e-5, 0.14, 0.005, noiseRms, 0xD104u);
+        feedInBlocks(session, std::span<const float>(tooSoft));
+
+        auto snap = session.getSnapshot();
+        INFO("low-level hint=\"" << snap.captureHint << "\" rmsDb=" << snap.liveTuner.rmsDb);
+        CHECK(snap.plucksCompletedForString == 0);
+        CHECK(snap.captureProgress == Approx(0.0));
+        CHECK(snap.captureHint.find("quiet") != std::string::npos);
+
+        // Starting a clean capture immediately clears the hint.
+        const auto goodStart = synthesizeStiffPluck(
+            kSampleRate, 0.25, 82.40688922821750, 7.85e-5, 0.14, 0.45, noiseRms, 0xD105u);
+        feedInBlocks(session, std::span<const float>(goodStart));
+        snap = session.getSnapshot();
+        CHECK(snap.captureProgress > 0.1);
+        CHECK(snap.captureHint.empty());
+    }
+
+    SECTION("persistent ringing emits mute hint and clears immediately on mute")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+        cc::CalibrationConfig cfg{};
+        cfg.tuning = cc::Tuning::fromPreset("e-standard");
+        cfg.plucksPerString = 2;
+        session.configure(cfg);
+        session.startSession();
+        session.skipNoiseFloor();
+
+        const auto longRing = synthesizeStiffPluck(
+            kSampleRate, 1.15, 82.40688922821750, 7.85e-5, 0.14, 0.45, noiseRms, 0xD106u);
+        feedInBlocks(session, std::span<const float>(longRing));
+
+        auto snap = session.getSnapshot();
+        INFO("ringing hint=\"" << snap.captureHint << "\"");
+        REQUIRE(snap.plucksCompletedForString == 1);
+        CHECK(snap.captureHint.find("Mute") != std::string::npos);
+
+        // Brief mute re-arms and clears the ringing hint immediately.
+        feedInBlocks(session, std::span<const float>(quietGap));
+        snap = session.getSnapshot();
+        CHECK(snap.captureHint.empty());
+    }
+
+    SECTION("wrong string, sharp tuning, fret-12 open mistake, clipping, and noise preserve rejection and set clear hints")
+    {
+        cc::CalibrationSession session;
+        session.setSampleRate(kSampleRate);
+        cc::CalibrationConfig cfg{};
+        cfg.tuning = cc::Tuning::fromPreset("e-standard");
+        cfg.plucksPerString = 1;
+        cfg.includeFret12Pass = true;
+        session.configure(cfg);
+        session.startSession();
+        session.skipNoiseFloor();
+        REQUIRE(session.getSnapshot().activeStringNumber == 6);
+
+        // 1. Pluck String 5 (A2 = 110 Hz) while calibrating String 6 (E2).
+        auto wrongString = synthesizeStiffPluck(kSampleRate, 0.85, 110.0, 9.2e-5, 0.14, 0.45, noiseRms, 0xD107u);
+        applyTailFadeOut(wrongString, kSampleRate, 0.03);
+        feedInBlocks(session, std::span<const float>(wrongString));
+        feedInBlocks(session, std::span<const float>(quietGap));
+
+        auto snap = session.getSnapshot();
+        INFO("wrong-string hint=\"" << snap.captureHint << "\" status=\"" << snap.statusMessage << "\"");
+        CHECK(snap.lastRejectionReason == "out_of_tune");
+        CHECK(snap.statusMessage.find("out of tune") != std::string::npos);
+        CHECK(snap.captureHint.find("string 5") != std::string::npos);
+        CHECK(snap.captureHint.find("string 6") != std::string::npos);
+
+        // 2. Pluck String 6 sharp (+80 cents).
+        const double sharpE2 = 82.40688922821750 * std::pow(2.0, 80.0 / 1200.0);
+        auto sharpPluck = synthesizeStiffPluck(kSampleRate, 0.85, sharpE2, 7.85e-5, 0.14, 0.45, noiseRms, 0xD108u);
+        applyTailFadeOut(sharpPluck, kSampleRate, 0.03);
+        feedInBlocks(session, std::span<const float>(sharpPluck));
+        feedInBlocks(session, std::span<const float>(quietGap));
+
+        snap = session.getSnapshot();
+        INFO("sharp hint=\"" << snap.captureHint << "\"");
+        CHECK(snap.lastRejectionReason == "out_of_tune");
+        CHECK(snap.captureHint.find("sharp") != std::string::npos);
+
+        // 3. Clipped pluck preserves clipping rejection and sets clipping hint.
+        auto clipped = synthesizeStiffPluck(kSampleRate, 0.85, 82.40688922821750, 7.85e-5, 0.14, 0.99, noiseRms, 0xD109u);
+        applyTailFadeOut(clipped, kSampleRate, 0.03);
+        feedInBlocks(session, std::span<const float>(clipped));
+        feedInBlocks(session, std::span<const float>(quietGap));
+
+        snap = session.getSnapshot();
+        INFO("clipping hint=\"" << snap.captureHint << "\"");
+        CHECK(snap.lastRejectionReason == "clipping");
+        CHECK(snap.captureHint.find("clipping") != std::string::npos);
+
+        // 4. Clean String 6 pluck clears clipping hint and advances to String 5.
+        pluckIntoSession(session, 82.40688922821750, 7.85e-5, 0xD10Au);
+        snap = session.getSnapshot();
+        CHECK(snap.lastRejectionReason.empty());
+        CHECK(snap.captureHint.empty());
+        CHECK(snap.activeStringNumber == 5);
+
+        // 5. High unpitched room noise after a capture triggers background noise hint and clears on quiet.
+        const auto goodS5 = synthesizeStiffPluck(kSampleRate, 0.78, 110.0, 9.2e-5, 0.14, 0.45, noiseRms, 0xD10Bu);
+        feedInBlocks(session, std::span<const float>(goodS5));
+        const auto roomFan = synthesizeNoiseFloor(kSampleRate, 0.50, dbToLinear(-44.0), 0.0, 0.0, 0xD10Cu);
+        feedInBlocks(session, std::span<const float>(roomFan));
+        snap = session.getSnapshot();
+        INFO("noise-block hint=\"" << snap.captureHint << "\"");
+        CHECK(snap.captureHint.find("background noise") != std::string::npos);
+
+        feedInBlocks(session, std::span<const float>(quietGap));
+        CHECK(session.getSnapshot().captureHint.empty());
+
+        // 6. Complete remaining open strings (4..1) to enter Fret12Pluck, then play open String 6 by mistake.
+        pluckIntoSession(session, 146.83238395870380, 1.05e-4, 0xD10Du);
+        pluckIntoSession(session, 195.99771799087460, 2.68e-4, 0xD10Eu);
+        pluckIntoSession(session, 246.94165062806210, 1.01e-4, 0xD10Fu);
+        pluckIntoSession(session, 329.62755691286990, 3.80e-5, 0xD110u);
+        REQUIRE(session.getSnapshot().phase == cc::CalibrationPhase::Fret12Pluck);
+        REQUIRE(session.getSnapshot().activeStringNumber == 6);
+
+        pluckIntoSession(session, 82.40688922821750, 7.85e-5, 0xD111u);
+        snap = session.getSnapshot();
+        INFO("fret12 open-mistake hint=\"" << snap.captureHint << "\"");
+        CHECK(snap.lastRejectionReason == "out_of_tune");
+        CHECK(snap.captureHint.find("fret 12") != std::string::npos);
+
+        session.cancelSession();
+        CHECK(session.getSnapshot().captureHint.empty());
+    }
+}

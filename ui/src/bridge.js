@@ -194,6 +194,7 @@
       takesCaptured: 0,
       takesRequired: 2,
       captureProgress: 0, // 0..1
+      captureHint: "",
       commandError: "",
       rejectionReason: "",
       rejectionIsClip: false,
@@ -894,7 +895,7 @@
     if (dom.tabCalibrate) {
       const count = lockedCount + " of " + cal.stringCount + " strings";
       dom.tabCalibrate.title = state.nativeConnected
-        ? "Calibration Studio (Ctrl+1 / Cmd+1) · " + count + " locked"
+        ? "Chromatic tuner and calibration (Ctrl+1 / Cmd+1) · " + count + " locked"
         : "Calibration preview · " + count;
     }
   }
@@ -960,11 +961,16 @@
     return state.nativeConnected && state.deviceOpen && state.inputChannelActive && state.analysisWorkerRunning;
   }
 
+  function hasSignal(rmsDb) {
+    return Number.isFinite(rmsDb) && rmsDb > -72;
+  }
+
   function renderHostAndRuntimeMode() {
     takeStudio?.refresh();
     if (state.nativeConnected && !hasInput()) {
       state.calibration.pitchValid = false;
       state.calibration.detectedHz = null;
+      state.calibration.captureHint = "";
     }
     const isDaw = state.hostMode === "daw";
     const isNative = state.nativeConnected;
@@ -1176,7 +1182,7 @@
     if (dom.tapABallisticRms) dom.tapABallisticRms.style.width = rmsPct.toFixed(1) + "%";
 
     const isDeviceReady = hasInput();
-    const signalPresent = isDeviceReady && Number.isFinite(state.rmsDb) && state.rmsDb > -72;
+    const signalPresent = isDeviceReady && hasSignal(state.rmsDb);
     dom.tapADropsVal.hidden = !isDeviceReady || state.droppedSamples === null;
     dom.tapADropsVal.textContent = dom.tapADropsVal.hidden ? "" : "Dropped samples · " + state.droppedSamples;
     dom.tapADropsVal.classList.toggle("is-clip", state.droppedSamples > 0);
@@ -1522,7 +1528,7 @@
       const note = chip.querySelector("select");
       const hz = chip.querySelector("input");
       chip.classList.toggle("is-custom", data.midiNote !== preset.midis[n - 1] || n in cal.manualHz);
-      chip.classList.toggle("is-active-target", n === cal.activeString && cal.phase !== "noise_floor");
+      chip.classList.toggle("is-active-target", cal.isRunning && n === cal.activeString && cal.phase !== "noise_floor");
       // At the edge of the tracker range an exact target can round to a
       // note whose equal-tempered frequency is outside that range.
       const first = Math.min(low, data.midiNote);
@@ -1612,60 +1618,51 @@
     const target = getActiveTargetStringData();
     if (!target) return;
 
+    const chromatic = state.nativeConnected && !cal.isRunning;
     const isFret12 = cal.phase === "fret12";
+    const measuringNoise = cal.phase === "noise_floor";
+    const hasPitch = cal.pitchValid && Number.isFinite(cal.detectedHz) && !measuringNoise;
     const noteName = midiToNoteName(target.midiNote + (isFret12 ? 12 : 0));
     const expectedHz = isFret12 ? target.targetHz * 2.0 : target.targetHz;
+    const pitch = hasPitch ? 69 + 12 * Math.log2(cal.detectedHz / cal.referenceA4Hz) : null;
+    const nearest = hasPitch ? midiToNoteName(Math.round(pitch)) : "—";
+    // An unsent A4 edit can differ from the host's reference. Keep the note,
+    // cents, needle and strobe on the same reference even between snapshots.
+    if (chromatic && hasPitch) cal.centsOffset = (pitch - Math.round(pitch)) * 100;
 
-    if (dom.calStageEyebrow) {
-      dom.calStageEyebrow.classList.remove("is-active", "is-good");
-      if (!state.nativeConnected) {
-        dom.calStageEyebrow.textContent = "PREVIEW · " + (isFret12 ? "FRET 12" : "OPEN STRING");
-      } else if (cal.phase === "noise_floor") {
-        dom.calStageEyebrow.textContent = "MEASURING NOISE FLOOR";
-        dom.calStageEyebrow.classList.add("is-active");
-      } else if (cal.phase === "fret12") {
-        dom.calStageEyebrow.textContent = "STEP 2/2 \u00B7 FRETTED NOTES";
-        dom.calStageEyebrow.classList.add("is-active");
-      } else if (cal.phase === "open_string") {
-        dom.calStageEyebrow.textContent = cal.enableFret12Pass
-          ? "STEP 1/2 \u00B7 OPEN STRING CAPTURE"
-          : "OPEN STRING CAPTURE";
-        dom.calStageEyebrow.classList.add("is-active");
-      } else if (state.calibrated) {
-        dom.calStageEyebrow.textContent = "CALIBRATION COMPLETE";
-        dom.calStageEyebrow.classList.add("is-good");
-      } else {
-        dom.calStageEyebrow.textContent = "GUIDED PLUCK TUNER \u00B7 OPEN";
-      }
+    let stage;
+    if (!state.nativeConnected) {
+      stage = "PREVIEW · " + (isFret12 ? "FRET 12" : "OPEN STRING");
+    } else if (chromatic) {
+      stage = "CHROMATIC TUNER";
+    } else if (measuringNoise) {
+      stage = "MEASURING NOISE FLOOR";
+    } else if (isFret12) {
+      stage = "STEP 2/2 · FRETTED NOTES";
+    } else {
+      stage = cal.enableFret12Pass ? "STEP 1/2 · OPEN STRING CAPTURE" : "OPEN STRING CAPTURE";
     }
+    dom.calStageEyebrow.classList.toggle("is-active", state.nativeConnected);
+    dom.calStageEyebrow.textContent = stage;
 
-    if (dom.calTargetTitle) {
-      if (cal.phase === "noise_floor") {
-        dom.calTargetTitle.textContent = "Ambient Noise Floor";
-      } else if (isFret12) {
-        dom.calTargetTitle.textContent = "String " + target.stringNumber + " \u00B7 " + noteName + " (12th Fret)";
-      } else {
-        dom.calTargetTitle.textContent = "String " + target.stringNumber + " \u00B7 " + noteName;
-      }
-    }
-
-    if (dom.calTargetHz) {
-      dom.calTargetHz.textContent = cal.phase === "noise_floor"
-        ? "HANDS OFF"
-        : expectedHz.toFixed(2) + " Hz";
-    }
-
-    const hasReading = cal.pitchValid && Number.isFinite(cal.detectedHz) && cal.phase !== "noise_floor";
-    const showMeasured = state.nativeConnected && !isFret12 && target.calibrated;
-    dom.calMeasuredHz.hidden = !hasReading && !showMeasured;
+    const title = chromatic ? nearest :
+      measuringNoise ? "Ambient Noise Floor" :
+      "String " + target.stringNumber + " · " + noteName + (isFret12 ? " (12th Fret)" : "");
+    dom.calTargetTitle.parentElement.classList.toggle("is-chromatic", chromatic);
+    if (dom.calTargetTitle.textContent !== title) dom.calTargetTitle.textContent = title;
+    dom.calTargetHz.textContent = chromatic ? "A4 " + cal.referenceA4Hz.toFixed(1) + " Hz" :
+      measuringNoise ? "HANDS OFF" : expectedHz.toFixed(2) + " Hz";
+    dom.calMeasuredHz.hidden = !hasPitch && !chromatic;
     dom.calMeasuredHz.previousElementSibling.hidden = dom.calMeasuredHz.hidden;
-    dom.calMeasuredHz.classList.toggle("is-live", hasReading);
-    dom.calMeasuredHz.textContent = hasReading ?
-      (state.nativeConnected ? "LIVE " : "Example · ") + cal.detectedHz.toFixed(2) + " Hz" :
-      showMeasured ? "Measured " + target.f0Hz.toFixed(2) + " Hz" : "";
+    dom.calMeasuredHz.classList.toggle("is-live", hasPitch);
+    if (hasPitch) {
+      const source = !state.nativeConnected ? "Example · " : chromatic ? "LIVE " : "LIVE " + nearest + " · ";
+      dom.calMeasuredHz.textContent = source + cal.detectedHz.toFixed(2) + " Hz";
+    } else {
+      dom.calMeasuredHz.textContent = chromatic ? (hasInput() ? "Listening" : "No input") : "";
+    }
 
     // Cents Hero + Colorblind-Safe Tuning Direction Triad
-    const hasPitch = cal.pitchValid && cal.phase !== "noise_floor";
     const cents = hasPitch ? cal.centsOffset : 0;
     const absCents = Math.abs(cents);
     const zone = !hasPitch
@@ -1712,7 +1709,6 @@
       dom.calCaptureProgress.classList.toggle("is-good", zone === "good" || cal.phase === "complete");
     }
 
-    const measuringNoise = cal.phase === "noise_floor";
     const capturing = cal.isRunning && !measuringNoise;
     const offline = state.nativeConnected && !hasInput();
     const take = Math.min(cal.takesCaptured + 1, cal.takesRequired);
@@ -1722,25 +1718,37 @@
         take + " of " + cal.takesRequired + (isFret12 ? " at fret 12." : " open.") :
         state.calibrated ? "Example complete." : "Preview only. Start calibration to try a sequence without audio.";
     } else if (offline) {
-      prompt = state.hostMode === "daw" ? "Enable audio on this track to calibrate." : "Choose an input in Audio I/O to calibrate.";
+      if (state.deviceOpen && state.inputChannelActive && !state.analysisWorkerRunning) {
+        prompt = state.hostMode === "daw" ? "Pitch analysis stopped. Restart audio in your DAW." :
+          "Pitch analysis stopped. " + (cal.isRunning ? "Cancel calibration, then reopen Audio I/O." : "Reopen Audio I/O and check the device.");
+      } else if (state.hostMode === "daw") {
+        prompt = "Enable input monitoring on the guitar track and check its input channel.";
+      } else if (cal.isRunning) {
+        prompt = "Input lost. Reconnect the interface or cancel calibration to change Audio I/O.";
+      } else {
+        prompt = "Choose your guitar input and channel in Audio I/O.";
+      }
     } else if (measuringNoise) {
       prompt = "Mute the strings and keep still while the noise floor is measured.";
     } else if (capturing) {
       const instruction = isFret12 ? "Fret string " + target.stringNumber + " at the 12th fret and pluck" :
         "Pluck string " + target.stringNumber + " (" + noteName + ") open";
-      prompt = instruction + " · " + take + " of " + cal.takesRequired + ". Let it ring, then mute.";
+      prompt = instruction + " · " + take + " of " + cal.takesRequired + ".";
+      if (!cal.captureHint && !cal.rejectionReason) prompt += " Let it ring, then mute.";
     } else if (state.calibrated) {
-      prompt = cal.activeProfileId ? "Profile loaded. Select a string to measure it again." :
-        "All strings measured. Save the profile or select a string to measure again.";
+      prompt = cal.activeProfileId ? "Pluck any string to tune. Your saved profile stays unchanged." :
+        "Calibration complete. Save your profile or keep tuning freely.";
     } else if (cal.phase === "complete") {
       prompt = "Select an unmeasured string to finish calibration.";
     } else {
       prompt = cal.draft ? "Draft setup. Starting a capture replaces the current measurements. Saved profiles stay on disk." :
-        "Check the tuning, then mute the strings before starting.";
+        "Pluck any string to tune. Your setup stays unchanged.";
     }
     if (dom.calPromptText.textContent !== prompt) dom.calPromptText.textContent = prompt;
 
-    const issue = cal.commandError || cal.rejectionReason;
+    // The last rejection can outlive the condition that caused it. Prefer
+    // the worker's current guidance as the player adjusts the input.
+    const issue = cal.commandError || (offline ? "" : cal.captureHint || cal.rejectionReason);
     dom.calRejectionLine.hidden = !issue;
     dom.calRejectionLine.classList.toggle("is-clip", cal.rejectionIsClip || Boolean(cal.commandError));
     if (dom.calRejectionText.textContent !== issue) dom.calRejectionText.textContent = issue;
@@ -1791,7 +1799,7 @@
       row.querySelector(".cal-rail-b").textContent = active ?
         "Take " + Math.min(cal.takesCaptured + 1, cal.takesRequired) + " of " + cal.takesRequired :
         "B " + formatScientificB(data.fletcherB);
-      const status = active ? (state.nativeConnected ? "Pluck" : "Simulate") :
+      const status = active ? (state.nativeConnected ? "Active" : "Simulate") :
         data.calibrated ? (state.nativeConnected ? "Locked" : "Example") : "Ready";
       row.querySelector(".cal-rail-badge").textContent = status;
       if (active && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
@@ -2642,10 +2650,11 @@
       snapshot.plucksCompletedForString, snapshot.plucksRequiredForString, lastRejectionReason,
       snapshot.enableFret12Pass ?? snapshot.includeFret12Pass, snapshot.plucksPerString, snapshot.activeProfileId,
       snapshot.lastPartialsStringNumber, lastPartials, snapshot.noiseFloorProgress === 1, snapshot.statusMessage]);
-    // Only the tuner and capture fill need refreshing at the native event rate.
+    // Tuner readings, capture hints and progress can change without a profile update.
     const changed = phase && profile && (key !== previousSnapshotKey || command);
     if (Array.isArray(snapshot.savedProfiles)) updateSavedProfiles(snapshot.savedProfiles);
-    if (changed && (command || (!cal.busy && (!cal.draft || snapshot.active)))) {
+    const refreshProfile = changed && (command || (!cal.busy && (!cal.draft || snapshot.active)));
+    if (refreshProfile) {
       const previousString = cal.activeString;
       const previousPhase = cal.phase;
       const previousData = cal.strings[previousString];
@@ -2691,9 +2700,9 @@
       if (wasRunning && !previousData?.calibrated && cal.strings[previousString]?.calibrated) {
         announce("String " + previousString + " " + midiToNoteName(cal.midis[previousString - 1]) + " locked.");
       }
-      renderAllCalibration();
     }
     const previousProgress = cal.captureProgress;
+    const previousHint = cal.captureHint;
     const previousPitch = cal.detectedHz;
     const previousCents = cal.centsOffset;
     const wasValid = cal.pitchValid;
@@ -2701,21 +2710,31 @@
       cal.captureProgress = phase === "noise_floor" ? snapshot.noiseFloorProgress :
         cal.isRunning ? snapshot.captureProgress : 0;
     }
+    cal.captureHint = hasInput() && typeof snapshot.captureHint === "string"
+      ? snapshot.captureHint.trim() : "";
     if (liveTuner) {
-      const target = getActiveTargetStringData();
       const hz = liveTuner.frequencyHz;
       cal.pitchValid = Boolean(hasInput() && liveTuner.valid && Number.isFinite(hz) && hz > 0 && cal.phase !== "noise_floor");
       cal.detectedHz = cal.pitchValid ? hz : null;
+      if (hasInput() && !cal.isRunning && !cal.pitchValid && !cal.captureHint && hasSignal(liveTuner.rmsDb)) {
+        cal.captureHint = "No clear pitch. Mute the other strings and let one note ring.";
+      }
       if (cal.pitchValid) {
         cal.lastPitchAt = performance.now();
         if (state.activeWorkspace === "calibrate") ensureTunerAnimationLoop();
-        // During idle the native cents reading is chromatic, relative to the
-        // closest note. The selected string can have its own exact target.
-        cal.centsOffset = cal.isRunning && Number.isFinite(liveTuner.centsOffset) ?
-          liveTuner.centsOffset : 1200 * Math.log2(hz / target.targetHz);
+        if (cal.isRunning) {
+          const targetHz = getActiveTargetStringData().targetHz * (cal.phase === "fret12" ? 2 : 1);
+          cal.centsOffset = Number.isFinite(liveTuner.centsOffset) ?
+            liveTuner.centsOffset : 1200 * Math.log2(hz / targetHz);
+        }
       }
+    } else if (refreshProfile) {
+      cal.pitchValid = false;
+      cal.detectedHz = null;
     }
-    if (cal.captureProgress !== previousProgress || cal.detectedHz !== previousPitch ||
+    if (refreshProfile) {
+      renderAllCalibration();
+    } else if (cal.captureHint !== previousHint || cal.captureProgress !== previousProgress || cal.detectedHz !== previousPitch ||
         cal.centsOffset !== previousCents || cal.pitchValid !== wasValid) {
       renderCalibrationTunerReadouts();
     }
@@ -2726,7 +2745,7 @@
      ------------------------------------------------------------------------ */
   function stopPreviewTimers() {
     previewSim.pluckActive = false;
-    state.calibration.pitchValid = false;
+    if (!state.nativeConnected) state.calibration.pitchValid = false;
   }
 
   function generatePreviewPartials(fletcherB, pickupRatio, tiltDbPerOct) {

@@ -361,6 +361,28 @@ void checkUncalibrated(ChoralimPluginProcessor& p)
 
 } // namespace
 
+TEST_CASE("CalibrationBridge carries a free F-sharp and pluck guidance separately",
+          "[plugin][calibration][bridge]")
+{
+    cc::CalibrationSession session;
+    const double hz = cc::Tuning::midiToHz(54);
+    std::vector<float> audio(24000);
+    for (std::size_t i = 0; i < audio.size(); ++i)
+        audio[i] = static_cast<float>(0.15 * std::sin(2 * std::numbers::pi * hz * i / kSampleRate));
+    session.processSamples(audio, kSampleRate);
+    auto snapshot = session.getSnapshot();
+    REQUIRE_FALSE(snapshot.active);
+    const auto idle = choralim::shell::serializeCalibrationSnapshot(snapshot, {});
+    CHECK(static_cast<bool>(idle["liveTuner"]["valid"]));
+    CHECK(static_cast<double>(idle["liveTuner"]["frequencyHz"]) == Approx(hz).margin(0.15));
+    CHECK(idle.hasProperty("captureHint"));
+    CHECK(idle["captureHint"].toString().isEmpty());
+    snapshot.captureHint = "Mute the strings and pluck again.";
+    const auto waiting = choralim::shell::serializeCalibrationSnapshot(snapshot, {});
+    CHECK(waiting["captureHint"].toString() == snapshot.captureHint.c_str());
+    CHECK(waiting["lastRejectionReason"].toString().isEmpty());
+}
+
 TEST_CASE("CalibrationBridge keeps the WebView's numbered Hz targets and fretted pass",
           "[plugin][calibration][bridge]")
 {

@@ -75,6 +75,86 @@ async function openStudio(t, mode, manualFrames = false, take) {
     telemetry: listeners.get("telemetry"), state: listeners.get("state"), takeEvent: listeners.get("take") };
 }
 
+for (const mode of ["standalone", "plugin"]) {
+  test(mode + " tunes chromatically without selecting a string or editing the profile", async t => {
+    const { doc, id, calibration, calls, telemetry } = await openStudio(t, mode, true);
+    const ui = doc.defaultView.ChoralimUI;
+    assert.match(id("tab-calibrate").textContent, /Tuner/);
+    assert.match(id("calStageEyebrow").textContent, /CHROMATIC TUNER/);
+    assert.equal(id("calTargetTitle").textContent, "—");
+    assert.equal(id("calMeasuredHz").textContent, "Listening");
+    const third = doc.querySelector('[aria-label="String 3 target note"]');
+    assert.equal(third.selectedOptions[0].textContent, "G3");
+    const play = (midi, cents) => calibration({
+      liveTuner: { valid: true, frequencyHz: 440 * 2 ** ((midi - 69 + cents / 100) / 12), centsOffset: 999 }
+    });
+    for (const theme of ["royal-purple", "obsidian-amber"]) {
+      ui.setTheme(theme);
+      play(55, -42);
+      assert.equal(id("calTargetTitle").textContent, "G3");
+      assert.equal(id("calCentsHero").textContent, "-42.0¢");
+      play(54, 9);
+      assert.equal(id("calTargetTitle").textContent, "F#3");
+      assert.equal(id("calCentsHero").textContent, "+9.0¢");
+      assert.ok(id("calDirSharp").classList.contains("is-warn-lit"));
+      play(54, 0);
+      assert.equal(id("calMeasuredHz").textContent, "LIVE 185.00 Hz");
+      assert.equal(id("calTargetHz").textContent, "A4 440.0 Hz");
+      assert.equal(id("calCentsHero").textContent, "0.0¢");
+      assert.ok(id("calDirLock").classList.contains("is-good-lit"));
+    }
+    assert.equal(third.selectedOptions[0].textContent, "G3");
+    assert.equal(ui.getState().calibration.draft, false);
+    assert.equal(calls.some(call => /calibration/i.test(call.name) && !/^(get|list)/.test(call.name)), false);
+    calibration({ liveTuner: { valid: false, frequencyHz: 185, rmsDb: -21 } });
+    assert.equal(id("calTargetTitle").textContent, "—");
+    assert.equal(id("calCentsHero").textContent, "—");
+    assert.match(id("calRejectionText").textContent, /No clear pitch. Mute/);
+    play(69, 0);
+    assert.equal(id("calRejectionLine").hidden, true);
+    id("calA4Control").dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowUp" }));
+    assert.equal(id("calTargetHz").textContent, "A4 440.5 Hz");
+    assert.equal(id("calCentsHero").textContent, "-2.0¢");
+    play(69, 0);
+    assert.equal(id("calCentsHero").textContent, "-2.0¢");
+    telemetry({ inputChannelActive: false });
+    assert.equal(id("calMeasuredHz").textContent, "No input");
+    assert.match(id("calPromptText").textContent, mode === "plugin" ? /track/ : /Audio I\/O/);
+    assert.equal(id("calTargetTitle").textContent, "—");
+  });
+}
+
+test("guided capture keeps exact targets, updates hints between plucks and returns to free tuning", async t => {
+  const { doc, id, calibration, replies } = await openStudio(t, "plugin");
+  change(doc.querySelector('[aria-label="String 3 target in Hz"]'), "187");
+  id("calStartBtn").click();
+  await settle();
+  const liveTuner = { valid: true, frequencyHz: 185 };
+  calibration({ ...replies.startCalibration, liveTuner, captureHint: "Mute all strings during the noise check." });
+  assert.equal(id("calRejectionText").textContent, "Mute all strings during the noise check.");
+  assert.equal(id("calCentsHero").textContent, "—");
+  const open = { ...replies.startCalibration, phase: "open_pluck", activeStringNumber: 3, liveTuner };
+  calibration(open);
+  assert.equal(id("calTargetTitle").textContent, "String 3 · F#3");
+  assert.equal(id("calTargetHz").textContent, "187.00 Hz");
+  assert.equal(id("calCentsHero").textContent, "-18.6¢");
+  const captureHint = "Mute the strings, then pluck again.";
+  calibration({ ...open, captureHint });
+  assert.equal(id("calRejectionText").textContent, captureHint);
+  assert.equal(id("calRejectionLine").hidden, false);
+  calibration({ ...open, captureHint, lastRejectionReason: "too_quiet", statusMessage: "Too quiet. Pluck harder." });
+  assert.equal(id("calRejectionText").textContent, captureHint);
+  calibration({ ...open, lastRejectionReason: "too_quiet", statusMessage: "Too quiet. Pluck harder." });
+  assert.equal(id("calRejectionText").textContent, "Too quiet. Pluck harder.");
+  calibration({ ...open, phase: "fret12_pluck", liveTuner: { valid: true, frequencyHz: 374 } });
+  assert.equal(id("calRejectionLine").hidden, true);
+  assert.equal(id("calCentsHero").textContent, "0.0¢");
+  assert.equal(id("calTargetHz").textContent, "374.00 Hz");
+  calibration({ ...open, phase: "idle", active: false, liveTuner: { ...liveTuner, centsOffset: -18.6 } });
+  assert.equal(id("calTargetTitle").textContent, "F#3");
+  assert.equal(id("calCentsHero").textContent, "0.0¢");
+});
+
 test("a seven-string session uses native tuner and profile data", async t => {
   const { doc, id, calls, replies, calibration } = await openStudio(t, "standalone");
   assert.equal(doc.documentElement.dataset.theme, "royal-purple");
@@ -250,6 +330,11 @@ test("loaded profiles retain exact targets, measured partials, names and native 
   replies.getCalibrationState = snapshot;
   calibration(snapshot);
   assert.equal(id("calSavedProfileSelect").value, "native-2");
+  calibration({ ...snapshot, liveTuner: { valid: true, frequencyHz: 442 } });
+  assert.equal(id("calTargetTitle").textContent, "A4");
+  assert.equal(id("calTargetHz").textContent, "A4 442.0 Hz");
+  assert.equal(id("calCentsHero").textContent, "0.0¢");
+  assert.equal(id("calSavedProfileSelect").value, "native-2");
   assert.equal(id("calReadoutF0").textContent, "82.15 Hz");
   assert.equal(doc.defaultView.ChoralimUI.getState().calibration.strings[6].partials[0].amplitudeDb, -2);
   assert.equal(id("calMainsHumVal").textContent, "50 Hz");
@@ -343,8 +428,11 @@ test("guided capture keeps the last trace on its string and clears live readings
   telemetry({ peakDb: -3, rmsDb: -8, tapADropped: 2 });
   state({ analysisWorkerRunning: false });
   assert.equal(id("calMeasuredHz").hidden, true);
+  assert.match(id("calPromptText").textContent, /Pitch analysis stopped/);
   assert.equal(id("tapALockLabel").textContent, "No input");
-  state({ analysisWorkerRunning: true });
+  state({ analysisWorkerRunning: true, deviceOpen: false });
+  assert.match(id("calPromptText").textContent, /cancel calibration to change Audio I\/O/);
+  state({ deviceOpen: true });
   assert.equal(id("tapALockLabel").textContent, "Listening");
   assert.equal(id("tapADropsVal").hidden, true);
   replies.selectCalibrationString = { ...open, activeStringNumber: 3 };
@@ -565,6 +653,20 @@ test("partial transport events keep the score, tuning, selection and scrub posit
   doc.defaultView.ChoralimUI.setTheme("obsidian-amber");
   assert.equal(doc.documentElement.dataset.theme, "obsidian-amber");
   assert.equal(note, id("scoreNotes").querySelector("button"));
+});
+
+test("alternate voicings stay in the inspector and never add frets or onsets to the score", async t => {
+  const primary = readyTake().notes[0];
+  primary.alternatives.push({ stringNumber: 1, fret: 0 }, { stringNumber: 2, fret: 5 });
+  const { id, takeEvent } = await openStudio(t, "standalone", false, readyTake({ notes: [primary] }));
+  id("tab-tablature").click();
+  const frets = () => Array.from(id("scoreNotes").querySelectorAll("button"), button => button.textContent);
+  assert.deepEqual(frets(), ["5"]);
+  assert.match(id("tabAlternatives").textContent, /String 3, fret 9/);
+  assert.doesNotMatch(id("tabAlternatives").textContent, /String 2, fret 5/);
+  takeEvent(readyTake({ revision: 5, notes: [{ ...primary, stringNumber: 1, fret: 0, edited: true }] }));
+  assert.deepEqual(frets(), ["0"]);
+  assert.equal(id("takeOnsets").getAttribute("d").match(/M/g).length, 1);
 });
 
 test("timed notes use the recorded tuning, skip occupied strings and only flag unedited guesses below 85%", async t => {

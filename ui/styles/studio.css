@@ -2508,7 +2508,7 @@ select {
   border-right: 1px solid var(--border-hairline);
 }
 
-/* Upper Left: Guided Pluck Tuner & Optical Strobe Stage */
+/* Chromatic and guided tuner */
 .cal-tuner-pane {
   flex: 1.08;
   min-height: 296px;
@@ -2546,10 +2546,6 @@ select {
   color: var(--accent-primary);
 }
 
-.cal-stage-eyebrow.is-good {
-  color: var(--telemetry-good);
-}
-
 .cal-target-line {
   display: flex;
   align-items: baseline;
@@ -2566,6 +2562,21 @@ select {
   color: var(--ink-primary);
   line-height: 1.1;
 }
+
+.cal-target-line.is-chromatic .cal-target-title {
+  min-width: 3ch;
+  font: 600 34px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-target-line.is-chromatic .cal-measured-hz {
+  order: 1;
+  min-width: 13ch;
+  font-size: 14px;
+}
+
+.cal-target-line.is-chromatic .cal-freq-divider { order: 2; }
+.cal-target-line.is-chromatic .cal-target-hz { order: 3; }
 
 .cal-target-hz {
   font-size: 13px;
