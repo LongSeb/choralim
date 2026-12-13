@@ -72,12 +72,12 @@ TakeExport TakeSession::snapshotForExport(const juce::String& format) const
 }
 
 TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
-                                         const core::GuitarProfile& profile)
+                                         const core::GuitarProfile& profile, int singleString)
 {
     if (audio.empty() || !(rate >= 8000 && rate <= 384000))
         throw std::invalid_argument("No usable audio was recorded.");
     auto samples = resample(std::move(audio), rate);
-    auto transcription = core::transcribeGuitar(samples, profile);
+    auto transcription = core::transcribeGuitar(samples, profile, {}, singleString);
     Result result{core::TabDocument(profile.instrument.stringCount, std::move(transcription.notes)), {}};
     const auto bins = std::min<std::size_t>(1024, samples.size());
     result.waveform.resize(bins);
@@ -100,7 +100,8 @@ void TakeSession::transcribe()
         auto samples = transport_.copySamples();
         if (samples.empty())
             throw std::runtime_error("No audio captured. Check the input and record again.");
-        pending_ = std::async(std::launch::async, analyze, std::move(samples), transport_.sampleRate(), profile_);
+        pending_ = std::async(std::launch::async, analyze, std::move(samples), transport_.sampleRate(),
+                              profile_, singleString_);
         phase_ = Phase::transcribing;
     } catch (const std::exception& e) {
         error_ = juce::String::fromUTF8(e.what());
@@ -171,9 +172,13 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
             throw std::logic_error("Finish calibration before recording.");
         if (!(inputRate >= 8000 && inputRate <= 384000))
             throw std::logic_error("Select an active audio input before recording.");
+        const int selected = integer(request.getProperty("singleString", 0));
+        if (selected > calibration.profile.instrument.stringCount)
+            throw std::invalid_argument("Select a string in the current tuning.");
         profile_ = calibration.profile;
         if (!transport_.startRecording(inputRate))
             throw std::runtime_error("Could not start recording. Check your audio device.");
+        singleString_ = selected;
         phase_ = Phase::recording;
     } else if (action == "stop" && recording()) {
         transport_.stopRecording();
@@ -185,6 +190,7 @@ void TakeSession::apply(const juce::var& request, const core::CalibrationSnapsho
         transport_.clear();
         result_.reset();
         profile_ = {};
+        singleString_ = 0;
         error_.clear();
         phase_ = Phase::empty;
     } else if (action == "retry" && phase_ == Phase::error) {
@@ -268,6 +274,7 @@ juce::var TakeSession::state(bool full) const
     constexpr const char* names[] = {"empty", "recording", "transcribing", "ready", "error"};
     obj.setProperty("phase", names[static_cast<int>(phase_)]);
     obj.setProperty("revision", revision_);
+    obj.setProperty("singleString", singleString_);
     obj.setProperty("durationSec", transport_.durationSeconds());
     obj.setProperty("positionSec", transport_.positionSeconds());
     obj.setProperty("playing", transport_.isPlaying());

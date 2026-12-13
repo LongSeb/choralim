@@ -122,6 +122,40 @@ TEST_CASE("Standalone capture transcribes with frozen tuning and exports audio s
     CHECK(track->getEventPointer(1)->message.isNoteOff());
 }
 
+TEST_CASE("A single-string recording keeps the requested string through analysis and resets on discard")
+{
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    auto record = request("record");
+    record.getDynamicObject()->setProperty("singleString", 7);
+    REQUIRE(session.command(record, snapshot, 48000, true)["phase"].toString() == "empty");
+    CHECK_FALSE(transport.isRecording());
+    record.getDynamicObject()->setProperty("singleString", 3);
+    REQUIRE(static_cast<int>(session.command(record, snapshot, 48000, true)["singleString"]) == 3);
+    std::vector<float> waveform(72000);
+    for (int start : {9600, 38400}) {
+        for (int i = 0; i < 24000; ++i) {
+            const double t = i / 48000.0;
+            for (int k = 1; k <= 8; ++k)
+                waveform[static_cast<std::size_t>(start + i)] += static_cast<float>(
+                    0.2 * std::sin(2.0 * std::numbers::pi * 415.305 * k * t) * std::exp(-3.0 * t) / k);
+        }
+    }
+    transport.processCapture(waveform.data(), waveform.size(), 48000);
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("drop-a-7"));
+    session.command(request("stop"), snapshot, 48000, true);
+    const auto ready = finishAnalysis(session);
+    REQUIRE(ready["notes"].size() == 2);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(static_cast<int>(ready["notes"][i]["stringNumber"]) == 3);
+        CHECK(static_cast<int>(ready["notes"][i]["fret"]) == 13);
+    }
+    CHECK(static_cast<int>(ready["singleString"]) == 3);
+    CHECK(static_cast<int>(session.command(request("clear"), snapshot, 48000, true)["singleString"]) == 0);
+}
+
 TEST_CASE("A bounded take stops and transcribes without a stop command")
 {
     ca::TakeTransport transport(0.25);

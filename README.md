@@ -53,7 +53,7 @@ Select your interface or microphone input and open **Tuner & Calibrate**. Pluck 
 
 ### Record and correct a take in the standalone app
 
-1. Open **Record** and check the input and tuning. Press **Record**, play up to two minutes and choose **Stop & transcribe**. The app keeps the profile in use when recording began. The DSP analysis runs locally after capture stops.
+1. Open **Record** and check the input and tuning. Keep **All strings** for chords and lines that cross strings. For an exercise on a single string, select it before recording. For example, select string 3 for a line on the G string. Press **Record**, play up to two minutes and choose **Stop & transcribe**. The app keeps the profile and string choice in use when recording began. The DSP analysis runs locally after capture stops.
 2. Use **Play** or drag the playhead to hear the original audio. Open **Tablature** and select a note. Underlined notes have less than 85% fingering confidence. Review the others too, especially repeated strums and dense chords.
 3. Type a fret from 0 to 24, choose an alternate position, or use **Alt+Up/Down** to move a pitch between strings. Undo and redo apply to the tab. The recorded sound stays unchanged.
 4. Use **Save WAV** to keep the mono dry take at the input sample rate. The recording includes input trim and the optional DC filter. **Export MIDI** saves the edited notes on separate channels for each string. The file uses 120 BPM as a time base to reproduce the original timing. **Copy ASCII tab** gives a compact view of chord positions without rhythmic notation.

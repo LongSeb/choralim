@@ -85,9 +85,53 @@ class CliTests(unittest.TestCase):
                     out.writeframes(pcm.tobytes())
                 notes = self.transcribe()["notes"]
                 self.assertEqual(len(notes), 4)
+                self.assertEqual(len(self.transcribe("--string", "6")["notes"]), 4)
                 for i, note in enumerate(notes):
                     self.assertEqual((note["stringNumber"], note["fret"]), (6, 0))
                     self.assertAlmostEqual(note["onsetSec"], 0.2 + interval * i, delta=0.05)
+
+    def test_two_g_string_attacks_with_ringing_body_modes(self):
+        # Controlled reproduction of a microphone take. G#4 can be played
+        # at several positions. Give string 3 distinct measured stiffness.
+        rate = 48000
+        profile = self.wav.with_suffix(".choralim-profile.json")
+        strings = [{"string_index": i, "midi_note": midi, "f0_hz": 440 * 2 ** ((midi - 69) / 12),
+                    "fletcher_B0": b, "calibrated": True}
+                   for i, (midi, b) in enumerate(zip((64, 59, 55, 50, 45, 40),
+                                                     (3e-5, 4e-5, 1.2e-4, 4.5e-5, 5e-5, 6e-5)), 1)]
+        profile.write_text(json.dumps({"instrument": {"string_count": 6}, "strings": strings}),
+                           encoding="utf-8")
+        pitch = strings[2]["f0_hz"] * 2 ** (13 / 12)
+        stiffness = strings[2]["fletcher_B0"] * 2 ** (13 / 6)
+        pcm = array.array("h", [0]) * (rate * 2)
+        for i in range(round(rate * 0.65)):
+            t = i / rate
+            # Short, drifting low-frequency peaks without a harmonic series.
+            body = (math.exp(-9 * t) * math.sin(math.tau * (103 + 38 * t) * t)
+                    + 0.76 * math.exp(-12 * t) * math.sin(math.tau * (199 - 56 * t) * t))
+            tone = sum(math.sin(math.tau * pitch * n * math.sqrt(1 + stiffness * n * n) * t)
+                       * math.exp(-(3 + n * 0.8) * t) / n for n in range(1, 9))
+            for start in (rate // 5, rate):
+                pcm[start + i] = round(6200 * (tone + 0.5 * body) * min(1, t / 0.002))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        with wave.open(str(self.wav), "wb") as out:
+            out.setparams((1, 2, rate, 0, "NONE", ""))
+            out.writeframes(pcm.tobytes())
+        notes = self.transcribe("--profile", profile)["notes"]
+        self.assertEqual([(n["stringNumber"], n["fret"]) for n in notes], [(3, 13), (3, 13)])
+        for onset, note in zip((0.2, 1.0), notes):
+            self.assertAlmostEqual(note["onsetSec"], onset, delta=0.05)
+            self.assertAlmostEqual(note["pitchHz"], pitch, delta=2)
+        # Even without calibration, keep a single position per strike.
+        self.assertEqual(len(self.transcribe()["notes"]), 2)
+        for string, fret in ((3, 13), (2, 9), (1, 4)):
+            line = self.transcribe("--string", str(string))["notes"]
+            self.assertEqual([(n["stringNumber"], n["fret"]) for n in line], [(string, fret)] * 2)
+            self.assertTrue(all(not n["alternatives"] for n in line))
+        self.assertEqual(self.transcribe("--string", "6")["notes"], [])
+        for invalid in ("0", "1.5", "-2", "7", "3g"):
+            self.transcribe("--string", invalid, success=False)
 
     def test_synthetic_suite_through_evaluator(self):
         bench = Path(__file__).parent

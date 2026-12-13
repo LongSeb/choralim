@@ -185,6 +185,28 @@ TEST_CASE("Fretboard solver accounts for held strings and ends re-struck notes",
     CHECK(notes[0].offsetSec == 0.8);
 }
 
+TEST_CASE("Ringing tails release when the fretting hand leaves a position", "[fretboard]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    // E2 rings open. F4 and D4 have unique fretted positions with maxFret 3.
+    const std::array notes{noteAt(40, 0, 1), noteAt(65, 0, 0.8), noteAt(62, 0.2, 0.5)};
+    for (const auto mode : {cc::SolverMode::Offline, cc::SolverMode::Live}) {
+        cc::SolverOptions options;
+        options.mode = mode;
+        options.maxFret = 3;
+        CHECK(cc::solveFretboard(notes, profile, options)[1].note.offsetSec == Approx(0.8));
+        for (const bool restrictSpan : {true, false}) {
+            options.maxSpanMm = restrictSpan ? 30 : 135;
+            options.maxFrettingFingers = restrictSpan ? 4 : 1;
+            const auto tab = cc::solveFretboard(notes, profile, options);
+            REQUIRE(tab.size() == 3);
+            CHECK(tab[0].note.offsetSec == Approx(1.0));
+            CHECK(tab[1].note.offsetSec == Approx(0.2));
+            CHECK(tab[2].note.offsetSec == Approx(0.7));
+        }
+    }
+}
+
 TEST_CASE("Fretboard solver uses exact tuning and measured calibrated pitch", "[fretboard]")
 {
     auto tuning = cc::Tuning::fromPreset("drop-a-7");

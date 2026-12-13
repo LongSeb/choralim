@@ -37,7 +37,8 @@ private:
         core::TabDocument tab;
         std::vector<float> waveform;
     };
-    static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile);
+    static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile,
+                          int singleString);
     void transcribe();
     void advance();
     void apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
@@ -47,6 +48,7 @@ private:
     TakeTransport& transport_;
     Phase phase_ = Phase::empty;
     core::GuitarProfile profile_;
+    int singleString_ = 0;
     std::future<Result> pending_;
     std::optional<Result> result_;
     juce::String error_;

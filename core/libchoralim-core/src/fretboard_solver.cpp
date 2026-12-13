@@ -402,6 +402,42 @@ public:
 
     Group groupAt(std::size_t first) const { return makeGroup(notes, first, board, options); }
 
+    // A microphone can hear a decay long after the finger moved. The path
+    // scores allow that overlap, but the tab and MIDI must be playable at
+    // every attack. Keep the newest stops first, including strummed chords.
+    void releaseIncompatibleStops(std::vector<TranscribedNote>& result) const
+    {
+        std::array<TranscribedNote*, stringSlots> held{};
+        std::size_t count = 0;
+        for (auto& current : result) {
+            const auto onset = current.note.onsetSec;
+            VoicingMask mask;
+            const auto keep = [&](const Fingering& p) {
+                const int slot = (p.stringNumber - 1) * fretSlotsPerString + p.fret;
+                const auto added = tryAddSlot(mask, slot, board, options);
+                if (added)
+                    mask = *added;
+                return added.has_value();
+            };
+            keep(current.position);
+            std::size_t retained = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* prior = held[i];
+                if (prior->note.offsetSec <= onset)
+                    continue;
+                if (keep(prior->position))
+                    held[retained++] = prior;
+                else
+                    prior->note.offsetSec = onset;
+            }
+            // One slot is always available since the new note owns its string.
+            for (auto i = retained; i > 0; --i)
+                held[i] = held[i - 1];
+            held[0] = &current;
+            count = retained + 1;
+        }
+    }
+
     bool startsPhrase(double lastOffset, double onset) const
     {
         return options.phraseRestSec > 0.0 && onset - lastOffset > options.phraseRestSec;
@@ -741,17 +777,6 @@ void solveLive(const Lattice& lattice, std::vector<TranscribedNote>& result)
         commitOldest(lattice, beam, pending, result);
 }
 
-void endRestruckNotes(std::vector<TranscribedNote>& result)
-{
-    std::array<TranscribedNote*, stringSlots> previous{};
-    for (auto& current : result) {
-        auto& last = previous[current.position.stringNumber - 1];
-        if (last)
-            last->note.offsetSec = std::min(last->note.offsetSec, current.note.onsetSec);
-        last = &current;
-    }
-}
-
 struct PlayableNote {
     std::size_t origIndex = 0;
     double support = 0.0;
@@ -1075,7 +1100,7 @@ std::vector<TranscribedNote> solveFretboard(std::span<const NoteObservation> not
             solveOffline(lattice, result);
         else
             solveLive(lattice, result);
-        endRestruckNotes(result);
+        lattice.releaseIncompatibleStops(result);
     }
     return result;
 }

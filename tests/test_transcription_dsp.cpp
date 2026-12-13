@@ -10,6 +10,8 @@
 #include <numbers>
 #include <random>
 #include <span>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace cc = choralim::core;
@@ -41,6 +43,18 @@ void pluck(std::span<float> audio, double hz, double onset, double end, double s
 double cents(double actual, double expected)
 {
     return 1200 * std::log2(actual / expected);
+}
+
+std::string describeNotes(std::span<const cc::NoteObservation> notes)
+{
+    std::ostringstream oss;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        if (i > 0)
+            oss << "; ";
+        oss << "[" << i << "] on=" << notes[i].onsetSec << " off=" << notes[i].offsetSec
+            << " hz=" << notes[i].pitchHz << " vel=" << notes[i].velocity;
+    }
+    return oss.str();
 }
 
 } // namespace
@@ -186,6 +200,7 @@ TEST_CASE("Chord detection rejects summed harmonics and keeps open voices", "[tr
         }
     }
     auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+    INFO(describeNotes(notes));
     REQUIRE(notes.size() == expected.size());
     CHECK(std::is_sorted(notes.begin(), notes.end(),
                          [](const auto& a, const auto& b) { return a.onsetSec < b.onsetSec; }));
@@ -454,5 +469,215 @@ TEST_CASE("Sustained re-strike guards reject beating, vibrato, noise bursts, and
             CHECK(std::abs(notes[1].onsetSec - 0.40) < 0.030);
             CHECK(notes[0].offsetSec > 0.82);
         }
+    }
+}
+
+namespace {
+
+cc::GuitarProfile makeDetunedCalibratedAcousticProfile(std::array<double, 6> centsOffsets)
+{
+    auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{}, "Acoustic Steel", 648.0, "Microphone");
+    profile.instrument.type = "acoustic_mic";
+    profile.inputEnvironment.noiseFloorDbfs = -48.0f;
+    for (std::size_t i = 0; i < profile.strings.size(); ++i) {
+        auto& s = profile.strings[i];
+        s.f0Hz = s.targetHz * std::exp2(centsOffsets[i] / 1200.0);
+        s.calibrated = true;
+    }
+    return profile;
+}
+
+void addAcousticMicPluck(std::span<float> audio, double hz, double onset, double end, double stiffness,
+                         double amplitude, bool fret13Timbre = false, bool bodyModes = true)
+{
+    // Acoustic pluck with initial attack pitch sharpness (+16 cents relaxing over 25 ms),
+    // realistic partial balance (including optional fret-13 pluck-position odd-partial notch
+    // and strong 2nd/3rd partials), pick transient, and wooden body A0/T1 resonances.
+    constexpr std::array<double, 12> balancedWeights{
+        1.00, 0.58, 0.38, 0.27, 0.20, 0.16, 0.12, 0.10, 0.08, 0.06, 0.05, 0.04
+    };
+    constexpr std::array<double, 12> fret13Weights{
+        1.00, 1.48, 0.92, 0.62, 0.24, 0.46, 0.18, 0.32, 0.14, 0.20, 0.10, 0.12
+    };
+    const auto& weights = fret13Timbre ? fret13Weights : balancedWeights;
+    const auto start = samples(onset);
+    const auto stop = std::min(audio.size(), samples(end));
+    std::array<double, 12> phases{};
+    std::mt19937 pickRng(static_cast<std::uint32_t>(std::lround(onset * 10000 + hz)));
+    for (std::size_t i = start; i < stop; ++i) {
+        const double t = static_cast<double>(i - start) / cc::kAnalysisRate;
+        const double attack = 1.0 - std::exp(-900.0 * t);
+        const double pitchShift = std::exp2((16.0 * std::exp(-t / 0.025)) / 1200.0);
+        double value = 0.0;
+        for (int n = 1; n <= static_cast<int>(weights.size()); ++n) {
+            const double fn = hz * pitchShift * n * std::sqrt((1.0 + stiffness * n * n) / (1.0 + stiffness));
+            phases[static_cast<std::size_t>(n - 1)] += kTwoPi * fn / cc::kAnalysisRate;
+            const double decay = std::exp(-(1.9 + 0.18 * n) * t);
+            value += weights[static_cast<std::size_t>(n - 1)] * decay
+                * std::sin(phases[static_cast<std::size_t>(n - 1)]);
+        }
+        if (bodyModes) {
+            // Single-mode Helmholtz A0 (~105 Hz) and top-plate T1 (~207 Hz) wooden body thumps.
+            const double a0 = 0.44 * std::exp(-18.0 * t) * std::sin(kTwoPi * 105.0 * t);
+            const double t1 = 0.36 * std::exp(-20.0 * t) * std::sin(kTwoPi * 207.2 * t);
+            value += a0 + t1;
+        }
+        if (t < 0.014) {
+            const double white = static_cast<double>(pickRng() >> 16) / 32768.0 - 1.0;
+            value += 0.22 * std::exp(-t / 0.004) * white;
+        }
+        audio[i] += static_cast<float>(amplitude * attack * value);
+    }
+}
+
+void applyRoomReflectionsAndMicNoise(std::vector<float>& audio, float noiseRms = 0.004f,
+                                     std::uint32_t seed = 1337)
+{
+    struct Tap {
+        double delaySec;
+        double gain;
+    };
+    constexpr std::array<Tap, 8> taps{{
+        {0.0095, 0.32}, {0.0173, -0.26}, {0.0291, 0.22}, {0.0437, -0.18},
+        {0.0672, 0.14}, {0.0954, -0.11}, {0.1310, 0.08}, {0.1780, -0.06}
+    }};
+    std::vector<float> wet = audio;
+    for (const auto& tap : taps) {
+        const auto delay = samples(tap.delaySec);
+        for (std::size_t i = delay; i < audio.size(); ++i)
+            wet[i] += static_cast<float>(tap.gain * audio[i - delay]);
+    }
+    // Mild low-passed room tone + mic self-noise.
+    std::mt19937 rng(seed);
+    double lp = 0.0;
+    for (std::size_t i = 0; i < wet.size(); ++i) {
+        const double white = static_cast<double>(rng() >> 16) / 32768.0 - 1.0;
+        lp = 0.88 * lp + 0.12 * white;
+        wet[i] += noiseRms * static_cast<float>(0.65 * white + 1.4 * lp);
+    }
+    audio = std::move(wet);
+}
+
+} // namespace
+
+TEST_CASE("Acoustic mic G-string fret 13 plucks with detuned profile resist harmonics, unisons, and tail duplicates",
+          "[transcription-dsp][acoustic-mic]")
+{
+    constexpr double gSharp4 = 415.3046975799451;
+
+    SECTION("Two G-string fret 13 plucks on acoustic mic with detuned calibrated profile emit exactly two notes")
+    {
+        // Realistic calibrated profile with string-to-string detuning within +-35 cents:
+        // high E (+24c), B (+12c), G (-18c), D (-20c), A (+8c), low E (-10c).
+        const auto profile = makeDetunedCalibratedAcousticProfile({24.0, 12.0, -18.0, -20.0, 8.0, -10.0});
+        const double bG13 = profile.predictFletcherB(3, 13);
+        std::vector<float> audio(samples(2.80));
+        addAcousticMicPluck(audio, gSharp4, 0.25, 1.25, bG13, 0.18, true, true);
+        addAcousticMicPluck(audio, gSharp4, 1.45, 2.45, bG13, 0.17, true, true);
+        applyRoomReflectionsAndMicNoise(audio, 0.0045f, 101);
+
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        INFO(describeNotes(notes));
+        REQUIRE(notes.size() == 2);
+        CHECK(std::abs(cents(notes[0].pitchHz, gSharp4)) < 30);
+        CHECK(std::abs(cents(notes[1].pitchHz, gSharp4)) < 30);
+        CHECK(std::abs(notes[0].onsetSec - 0.25) < 0.035);
+        CHECK(std::abs(notes[1].onsetSec - 1.45) < 0.035);
+    }
+
+    SECTION("Wide string detuning does not duplicate a single pluck while a real minor second stays two voices")
+    {
+        // High E (+32c), B (+16c), G (-22c): >50 cents spread across unison equivalents.
+        const auto profile = makeDetunedCalibratedAcousticProfile({32.0, 16.0, -22.0, -25.0, 10.0, -14.0});
+        const double bG13 = profile.predictFletcherB(3, 13);
+
+        std::vector<float> single(samples(1.40));
+        addAcousticMicPluck(single, gSharp4, 0.20, 1.15, bG13, 0.18, true, true);
+        applyRoomReflectionsAndMicNoise(single, 0.004f, 202);
+        const auto singleNotes = cc::detectGuitarNotes(cc::analyzeGuitar(single), profile);
+        INFO(describeNotes(singleNotes));
+        REQUIRE(singleNotes.size() == 1);
+        CHECK(std::abs(cents(singleNotes.front().pitchHz, gSharp4)) < 30);
+
+        // Real simultaneous minor second (G4 = 392.00 Hz + G#4 = 415.30 Hz) must keep both notes.
+        constexpr double g4 = 391.99543598174927;
+        std::vector<float> dyad(samples(1.20));
+        pluck(dyad, g4, 0.20, 1.00, profile.predictFletcherB(2, 8), 0.20, 10);
+        pluck(dyad, gSharp4, 0.205, 1.00, bG13, 0.20, 10);
+        auto dyadNotes = cc::detectGuitarNotes(cc::analyzeGuitar(dyad), profile);
+        INFO(describeNotes(dyadNotes));
+        REQUIRE(dyadNotes.size() == 2);
+        std::sort(dyadNotes.begin(), dyadNotes.end(), [](const auto& a, const auto& b) {
+            return a.pitchHz < b.pitchHz;
+        });
+        CHECK(std::abs(cents(dyadNotes[0].pitchHz, g4)) < 30);
+        CHECK(std::abs(cents(dyadNotes[1].pitchHz, gSharp4)) < 30);
+    }
+
+    SECTION("Real octaves and chords survive acoustic mic reflections and noise")
+    {
+        const auto profile = makeDetunedCalibratedAcousticProfile({18.0, 6.0, -14.0, -12.0, 5.0, -8.0});
+
+        // Real simultaneous octave (G#3 + G#4) with room reflections & mic noise.
+        std::vector<float> octave(samples(1.30));
+        addAcousticMicPluck(octave, gSharp4 / 2.0, 0.20, 1.05, profile.predictFletcherB(4, 6), 0.16, false, true);
+        addAcousticMicPluck(octave, gSharp4, 0.212, 1.05, profile.predictFletcherB(3, 13), 0.20, false, false);
+        applyRoomReflectionsAndMicNoise(octave, 0.003f, 303);
+        auto octNotes = cc::detectGuitarNotes(cc::analyzeGuitar(octave), profile);
+        INFO(describeNotes(octNotes));
+        REQUIRE(octNotes.size() == 2);
+        std::sort(octNotes.begin(), octNotes.end(), [](const auto& a, const auto& b) {
+            return a.pitchHz < b.pitchHz;
+        });
+        CHECK(std::abs(cents(octNotes[0].pitchHz, gSharp4 / 2.0)) < 30);
+        CHECK(std::abs(cents(octNotes[1].pitchHz, gSharp4)) < 30);
+
+        // Real three-voice acoustic chord (D3, G3, B3 — open G-major triad) with room reflections & mic noise.
+        std::vector<float> chord(samples(1.30));
+        addAcousticMicPluck(chord, 146.8324, 0.20, 1.05, profile.predictFletcherB(4, 0), 0.16, false, true);
+        addAcousticMicPluck(chord, 195.9977, 0.208, 1.05, profile.predictFletcherB(3, 0), 0.16, false, false);
+        addAcousticMicPluck(chord, 246.9417, 0.216, 1.05, profile.predictFletcherB(2, 0), 0.16, false, false);
+        applyRoomReflectionsAndMicNoise(chord, 0.003f, 404);
+        auto chordNotes = cc::detectGuitarNotes(cc::analyzeGuitar(chord), profile);
+        INFO(describeNotes(chordNotes));
+        REQUIRE(chordNotes.size() == 3);
+        std::sort(chordNotes.begin(), chordNotes.end(), [](const auto& a, const auto& b) {
+            return a.pitchHz < b.pitchHz;
+        });
+        CHECK(std::abs(cents(chordNotes[0].pitchHz, 146.8324)) < 30);
+        CHECK(std::abs(cents(chordNotes[1].pitchHz, 195.9977)) < 30);
+        CHECK(std::abs(cents(chordNotes[2].pitchHz, 246.9417)) < 30);
+    }
+
+    SECTION("Noisy reverberant decay tail does not retrigger while rapid acoustic restrikes still split")
+    {
+        const auto profile = makeDetunedCalibratedAcousticProfile({20.0, 10.0, -16.0, -15.0, 6.0, -10.0});
+        const double bG13 = profile.predictFletcherB(3, 13);
+
+        // Long decaying tail with room-comb amplitude modulation and ambient noise -> 1 note.
+        std::vector<float> longDecay(samples(1.80));
+        addAcousticMicPluck(longDecay, gSharp4, 0.20, 1.60, bG13, 0.18, true, true);
+        for (std::size_t i = samples(0.20); i < samples(1.60); ++i) {
+            const double t = static_cast<double>(i - samples(0.20)) / cc::kAnalysisRate;
+            longDecay[i] *= static_cast<float>(0.72 + 0.28 * std::cos(kTwoPi * 3.2 * t));
+        }
+        applyRoomReflectionsAndMicNoise(longDecay, 0.005f, 505);
+        const auto decayNotes = cc::detectGuitarNotes(cc::analyzeGuitar(longDecay), profile);
+        INFO(describeNotes(decayNotes));
+        REQUIRE(decayNotes.size() == 1);
+        CHECK(std::abs(cents(decayNotes.front().pitchHz, gSharp4)) < 30);
+
+        // Rapid zero-gap acoustic re-strike (220 ms apart) under the same room reflections & noise -> 2 notes.
+        std::vector<float> restrike(samples(1.20));
+        addAcousticMicPluck(restrike, gSharp4, 0.20, 0.42, bG13, 0.18, true, true);
+        addAcousticMicPluck(restrike, gSharp4, 0.42, 0.95, bG13, 0.18, true, true);
+        applyRoomReflectionsAndMicNoise(restrike, 0.004f, 606);
+        const auto restrikeNotes = cc::detectGuitarNotes(cc::analyzeGuitar(restrike), profile);
+        INFO(describeNotes(restrikeNotes));
+        REQUIRE(restrikeNotes.size() == 2);
+        CHECK(std::abs(cents(restrikeNotes[0].pitchHz, gSharp4)) < 30);
+        CHECK(std::abs(cents(restrikeNotes[1].pitchHz, gSharp4)) < 30);
+        CHECK(std::abs(restrikeNotes[0].onsetSec - 0.20) < 0.035);
+        CHECK(std::abs(restrikeNotes[1].onsetSec - 0.42) < 0.035);
     }
 }

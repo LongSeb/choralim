@@ -11,13 +11,44 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 import wave
+import zipfile
 
 import eval_golden_wav as bench
 from generate_smoke import generate
-from import_guitarset import PIECES, read_notes
+from import_guitarset import PIECES, prepare, read_notes
 
 
 class GuitarSetTests(unittest.TestCase):
+    def test_microphone_import_uses_matched_performances_and_distinct_audio(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            takes = [f"{piece}_{part}" for piece in PIECES["development"] for part in ("solo", "comp")]
+            jams = {"file_metadata": {"duration": 0.5}, "annotations": [
+                {"namespace": "note_midi", "annotation_metadata": {"data_source": i},
+                 "data": [{"time": 0.1, "duration": 0.2, "value": 40}] if i == 0 else []}
+                for i in range(6)]}
+            with zipfile.ZipFile(root / "annotation.zip", "w") as archive:
+                for take in takes:
+                    archive.writestr(take + ".jams", json.dumps(jams))
+            for filename, suffix, level in (("audio_mono-mic.zip", "mic", 30),
+                                             ("audio_mono-pickup_mix.zip", "mix", 60)):
+                wav = root / "sample.wav"
+                with wave.open(str(wav), "wb") as out:
+                    out.setparams((1, 2, 48000, 0, "NONE", ""))
+                    out.writeframes(struct.pack("<hh", level, -level) * 12000)
+                with zipfile.ZipFile(root / filename, "w") as archive:
+                    for take in takes:
+                        archive.write(wav, f"{take}_{suffix}.wav")
+            prepare(root, root / "pickup", "development")
+            prepare(root, root / "mic", "development", "mic")
+            def cases(name):
+                return json.loads((root / name / "suite.json").read_text(encoding="utf-8"))["cases"]
+            for pickup, mic in zip(cases("pickup"), cases("mic"), strict=True):
+                self.assertEqual(pickup["id"], mic["id"])
+                self.assertEqual(pickup["notes"], mic["notes"])
+                self.assertNotEqual(pickup["audioSha256"], mic["audioSha256"])
+                self.assertTrue(mic["audio"].endswith("_mic.wav"))
+
     def test_distinct_pieces_and_low_to_high_pickup_order(self):
         self.assertTrue(set(PIECES["development"]).isdisjoint(PIECES["holdout"]))
         annotations = [{"namespace": "note_midi", "annotation_metadata": {"data_source": str(i)},
@@ -47,6 +78,17 @@ def event(onset, hz=82.40689, position=(6, 0)):
 
 
 class MatchingTests(unittest.TestCase):
+    def test_four_positions_per_attack_are_three_extra_notes_each(self):
+        refs = [event(t, 415.305, (3, 13)) for t in (0.2, 1.0)]
+        estimates = [event(ref.onset, ref.pitch_hz, position) for ref in refs
+                     for position in ((1, 4), (2, 9), (3, 13), (4, 18))]
+        scores = bench.evaluate_case(refs, estimates).report()
+        self.assertEqual(scores["extraNotes"], 6)
+        self.assertEqual(scores["missedNotes"], 0)
+        self.assertEqual(scores["exactNoteRecall"], 1)
+        self.assertEqual(scores["exactNotePrecision"], 0.25)
+        self.assertEqual(scores["exactNoteF1"], 0.4)
+
     def test_confidence_does_not_change_matching_or_credit(self):
         raw = [dict(note(0.1), confidence=0.85),
                dict(note(0.3), confidence=0.99, stringNumber=5, fret=2),

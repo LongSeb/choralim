@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Tuner & Calibrate** shows the nearest chromatic pitch before and after calibration. During calibration it guides each pluck and explains problems with level, noise, pitch and ringing.
+- In **Record**, choose one string for a single-string exercise or keep **All strings** for normal playing. The CLI accepts the same choice with `--string 3`, for example.
+- The guitar benchmark can compare microphone and pickup recordings of the same performances.
 - The standalone recording preview captures up to two minutes of mono dry input. Stopping starts background transcription using the recording-time tuning. Playback and WAV export retain the original sound.
 - The tab editor supports fret changes, alternate fingerings, delete, undo, redo, ASCII copy and per-string MIDI export.
 - The M1.3 command-line tool analyzes mono guitar WAVs offline and returns timed notes with string, fret, confidence and alternate positions. It accepts saved calibration profiles or tuning presets.
@@ -20,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Catch2 coverage includes synthetic guitar signals, profile round trips, dry passthrough and allocation checks on the audio thread.
 
 ### Fixed
+- Transcription checks for duplicate pitches and ringing resonances. Held notes now end when the next fingering needs their string or exceeds the hand's reach or finger limit.
 - Removed two invalid job conditions that prevented GitHub Actions from starting CI. The macOS Universal build now runs on macOS 15.
 
 ### Planned

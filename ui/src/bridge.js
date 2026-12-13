@@ -3199,6 +3199,7 @@
   function createTakeStudio(initial) {
     const byId = id => document.getElementById(id);
     const transport = byId("takeTransport");
+    const stringSelect = byId("takeSingleString");
     const seek = byId("takeSeek");
     const scroll = byId("scoreScroll");
     const track = byId("scoreTrack");
@@ -3209,6 +3210,7 @@
     const textDialog = byId("tabTextDialog");
     const maxSeconds = 120;
     let take = initial;
+    let nextString = 0;
     let notes = [];
     let strings = [];
     let selected = null;
@@ -3294,6 +3296,21 @@
       }
     }
 
+    function refreshStrings(empty, editing, pitches) {
+      // Older hosts can record but cannot constrain transcription to a string.
+      byId("takeStrings").hidden = editing || !Number.isInteger(take.singleString);
+      if (!empty || nextString > pitches.length) nextString = 0;
+      if (byId("takeStrings").hidden) return;
+      const selectedString = empty ? nextString : take.singleString;
+      const choices = pitches.map((pitch, i) => (i + 1) + " · " + pitch + " only");
+      populateSelectOptions(stringSelect, ["All strings", ...choices], selectedString, true);
+      stringSelect.disabled = !empty;
+      const hint = byId("takeStringHint");
+      hint.hidden = !empty;
+      const text = selectedString ? "Play one note at a time on this string." : "Chords and single notes.";
+      if (hint.textContent !== text) hint.textContent = text;
+    }
+
     function refresh() {
       const empty = take.phase === "empty";
       const recording = take.phase === "recording";
@@ -3301,11 +3318,11 @@
       const editing = ready() && state.activeWorkspace === "tablature";
       const setup = state.calibration;
       const busy = setup.busy || setup.isRunning || state.audioIo.applying;
-      const summary = buildTuningSummaryStrings();
-      const tuning = !empty && strings.length ? [...strings].reverse().map(s => midiToNoteName(s.midiNote)).join(" ") :
-        summary.notesText;
+      const pitches = (!empty && strings.length ? strings.map(s => s.midiNote) : setup.midis).map(midiToNoteName);
+      const tuning = [...pitches].reverse().join(" ");
       const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
       if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
+      refreshStrings(empty, editing, pitches);
       dom.tabTuningChip.textContent = tuning;
       byId("takeSource").textContent = [empty || recording ? (hasInput() ? state.channelLabel || "Input" : "No input") :
         "Take tuning", tuning].join(" · ");
@@ -3601,8 +3618,17 @@
 
     byId("takeInput").addEventListener("click", () => dom.checkInputBtn.click());
     byId("takeSetup").addEventListener("click", () => setWorkspace("calibrate"));
+    stringSelect.addEventListener("change", () => {
+      nextString = Number(stringSelect.value);
+      refresh();
+    });
     byId("takeRecord").addEventListener("click", () => {
-      if (take.phase === "empty" || take.phase === "recording") command(take.phase === "empty" ? "record" : "stop");
+      if (take.phase === "empty") {
+        // Leave focus on the transport button as it changes to Stop.
+        if (requests.some(request => request.action === "record")) return;
+        stringSelect.disabled = true;
+        command("record", nextString ? { singleString: nextString } : {});
+      } else if (take.phase === "recording") command("stop");
     });
     byId("takePlay").addEventListener("click", () => command(take.playing ? "pause" : "play"));
     byId("takeStart").addEventListener("click", () => command("seek", { seconds: 0 }));

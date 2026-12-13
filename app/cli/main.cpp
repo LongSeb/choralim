@@ -17,10 +17,10 @@ namespace cc = choralim::core;
 
 namespace {
 constexpr auto usage = "Usage: choralim-cli transcribe --input take.wav "
-                       "[--profile guitar.json | --preset e-standard] [--model file.onnx]";
+                       "[--profile guitar.json | --preset e-standard] [--model file.onnx] [--string 1..7]";
 
 struct Options {
-    juce::String input, profile, preset, model;
+    juce::String input, profile, preset, model, singleString;
 };
 
 Options parse(const juce::StringArray& args)
@@ -34,12 +34,16 @@ Options parse(const juce::StringArray& args)
         auto* dest = key == "--input" ? &options.input
                    : key == "--profile" ? &options.profile
                    : key == "--preset" ? &options.preset
+                   : key == "--string" ? &options.singleString
                    : key == "--model" ? &options.model : nullptr;
         if (!dest || dest->isNotEmpty() || value.isEmpty() || value.startsWith("--"))
             throw std::invalid_argument(usage);
         *dest = value;
     }
     if (options.input.isEmpty() || (options.profile.isNotEmpty() && options.preset.isNotEmpty()))
+        throw std::invalid_argument(usage);
+    if (options.singleString.isNotEmpty() && (options.singleString.length() != 1 ||
+        !options.singleString.containsOnly("1234567")))
         throw std::invalid_argument(usage);
     return options;
 }
@@ -202,7 +206,7 @@ int main(int argc, char** argv)
        #else
         const std::filesystem::path model(options.model.toStdString());
        #endif
-        std::cout << serialize(cc::transcribeGuitar(samples, profile, model)) << '\n';
+        std::cout << serialize(cc::transcribeGuitar(samples, profile, model, options.singleString.getIntValue())) << '\n';
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

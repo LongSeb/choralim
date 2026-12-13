@@ -15,7 +15,8 @@
 //     maxFrettingFingers distinct fretted fret numbers.
 //   * Soft constraints: a new note on a string still sounding from an earlier
 //     event (the string is re-struck and the old note ends), and a fretting span
-//     that only overflows because of held notes.
+//     that only overflows because of held notes. On output, earlier notes
+//     end when the new attack requires their string, reach or fretting finger.
 //   * Emission: neural fret prior + calibrated log-space Fletcher B likelihood
 //     + diagonal timbre Mahalanobis + exact-Hz pitch fit + player-style prior.
 //   * Transition: millimetre hand shift scaled by max(dt, 80 ms)^0.6, string

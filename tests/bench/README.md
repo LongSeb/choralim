@@ -14,7 +14,7 @@ python -B tests/bench/test_eval_golden_wav.py
 
 The generator creates four short 48 kHz mono WAVs and their references. The cases cover low open and fretted notes in E Standard and Drop D. Smoke results apply only to these synthesized plucks. Keep generated audio in the build directory.
 
-## Check real acoustic pickup recordings
+## Check real acoustic pickup and microphone recordings
 
 Use [GuitarSet 1.1.0](https://zenodo.org/records/3371780) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello (CC BY 4.0). Save `annotation.zip` and `audio_mono-pickup_mix.zip` in `build/guitarset`. Both archives stay local. The importer pairs the original mono WAVs with converted JAMS notes, reverses the low-to-high pickup channel numbers, retains fractional MIDI pitch and rounds to the nearest semitone for fret labels.
 
@@ -24,7 +24,15 @@ python -B tests/bench/import_guitarset.py --source build/guitarset --split holdo
 python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/gs-dev --json-out build/gs-dev.json
 ```
 
-Each split contains a solo and accompaniment from each of six players. Use the development set to diagnose failures. Reserve the second set of pieces for checking changes after tuning. Both use E Standard without a measured instrument profile, so they cannot establish calibrated electric DI accuracy. The same numerical gates apply and can return exit code 1. Per-case `rejectedCandidates` counts proposed pitches that could not share a legal fingering. Missed reference notes still reduce recall.
+For the microphone recordings of the same performances, save `audio_mono-mic.zip` alongside `annotation.zip`. The two sources share note labels and use separate WAV hashes.
+
+```sh
+python -B tests/bench/import_guitarset.py --source build/guitarset --recording mic --out build/mic-dev
+python -B tests/bench/import_guitarset.py --source build/guitarset --recording mic --split holdout --out build/mic-holdout
+python -B tests/bench/eval_golden_wav.py --cli build/choralim-cli --suite build/mic-dev --json-out build/mic-dev.json
+```
+
+Each split contains a solo and accompaniment from each of six players. Use the development set to diagnose failures. Reserve the second set of pieces for checking changes after tuning. Both use E Standard without a measured instrument profile, so they cannot establish calibrated electric DI accuracy. The same numerical gates apply and can return exit code 1. Per-case `rejectedCandidates` counts proposed pitches dropped before fingering. Missed reference notes still reduce recall.
 
 ### M1.3 DSP regression baselines
 
@@ -53,6 +61,21 @@ The first standalone recording preview separates repeated attacks using broadban
 | Reserved pieces | 78.25% | 71.99% | 811 / 1,748 (46.40%) | 811 / 2,412 (33.62%) |
 
 On the reserved pieces, 111 of 420 high-confidence pitch matches had an incorrect primary fingering. Review unmarked notes as well as underlined ones. All three pooled metrics improved on both splits, but all three remain below the release thresholds.
+
+### Microphone and pickup comparison after resonance filtering
+
+These runs compare the [first recording preview](https://github.com/LongSeb/choralim/commit/f7ec88435b29e6d2a37812800f8e7746af9c74b7) with the revised detector using Windows x64, E Standard, **All strings** and no measured profile or neural weights. Each row shows the earlier result followed by the revised one. The 12 development performances contain 1,495 reference notes and the 12 reserved performances contain 2,412.
+
+| Input and split | Extra notes | Missed notes | Pitch F1 | Exact tab F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Microphone, development | 1,658 → 916 | 401 → 456 | 51.52% → 60.23% | 34.24% → 41.16% |
+| Microphone, reserved | 2,167 → 1,182 | 967 → 1,045 | 47.97% → 55.11% | 23.17% → 26.97% |
+| Pickup, development | 551 → 385 | 280 → 323 | 74.52% → 76.80% | 45.38% → 49.02% |
+| Pickup, reserved | 696 → 489 | 664 → 740 | 71.99% → 73.12% | 33.40% → 33.59% |
+
+The detector writes fewer extra notes at the cost of missing more real attacks. On the reserved microphone pieces, 669 of 2,412 reference notes had the right onset, pitch, string and fret, down from 698. On the reserved pickup pieces this count fell from 811 to 768. All four runs remain below the absolute release gates.
+
+For a line played entirely on one known string, the CLI also accepts `--string 3` (1 is the highest string). This restricts the range to frets 0–24 and checks each proposed note against the waveform period. It cannot represent chords. Keep this option out of the mixed-string benchmark.
 
 ## Run a golden suite
 
@@ -116,7 +139,9 @@ Counts are pooled across clips. Each match uses one reference and one estimate f
 
 Misses and extra notes reduce F1. String and fret accuracy is undefined without pitch matches and fails its gate. These three metrics implement the M1.3 accuracy checks within the broader [QA and release plan](../../docs/qa/QA_AND_RELEASE_PLAN.md).
 
-For a player's view of the result, `exactNoteRecall` counts correct pitch, string and fret matches divided by **all reference notes**, including missed notes. Pitch precision and recall show how often added notes are correct and how much of the performance was recovered. `alternateMatches` counts pitch matches where the correct position appears among the suggested alternatives. These diagnostics leave the three gates unchanged.
+For a player's view of the result, `exactNoteRecall` counts correct pitch, string and fret matches divided by **all reference notes**, including missed notes. `exactNotePrecision` divides the same count by **all notes written into the tab**. Their harmonic mean is `exactNoteF1`. For example, writing four positions for each of two plucks with one correct position per pluck yields 100% exact recall, 25% exact precision and 40% exact F1.
+
+`extraNotes` and `missedNotes` count unmatched predictions and references after one-to-one onset and pitch matching. A wrong pitch can contribute to both counts. `alternateMatches` counts pitch matches where the correct position appears among the suggested alternatives. These diagnostics leave the three gates unchanged.
 
 `highConfidencePositionAccuracy` measures how often the primary fingering is correct among matched pitches that meet the editor's 85% confidence threshold. The report includes the numerator and denominator so a small sample is visible. Estimates without confidence stay in the main scores and are excluded from this diagnostic.
 

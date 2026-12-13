@@ -332,17 +332,37 @@ std::vector<PitchTemplate> makePitchTemplates(const GuitarProfile& profile)
         }
     }
     std::sort(pitches.begin(), pitches.end(), [](const auto& a, const auto& b) { return a.hz < b.hz; });
-    std::vector<PitchTemplate> unique;
-    constexpr double mergeRatio = 1.01748; // 30 cents, including slightly detuned unisons
+    struct Cluster {
+        PitchTemplate pitch;
+        double minHz = 0;
+        double logHzSum = 0;
+        int count = 0;
+    };
+    std::vector<Cluster> clusters;
+    // Merge unison equivalents across different strings (including calibrated
+    // profiles with per-string detuning) around the cluster geometric mean
+    // while keeping adjacent semitones (100 cents) and same-string frets separate.
+    constexpr double centerMergeRatio = 1.02811; // ~48 cents from cluster center
+    constexpr double maxSpanRatio = 1.03826;     // ~65 cents total cluster span
     for (const auto& pitch : pitches) {
-        if (!unique.empty() && pitch.hz <= unique.back().hz * mergeRatio) {
-            auto& merged = unique.back();
-            merged.strings |= pitch.strings;
-            merged.stiffness = std::max(merged.stiffness, pitch.stiffness);
+        if (!clusters.empty() &&
+            (clusters.back().pitch.strings & pitch.strings) == 0 &&
+            pitch.hz <= clusters.back().pitch.hz * centerMergeRatio &&
+            pitch.hz <= clusters.back().minHz * maxSpanRatio) {
+            auto& cluster = clusters.back();
+            cluster.pitch.strings |= pitch.strings;
+            cluster.pitch.stiffness = std::max(cluster.pitch.stiffness, pitch.stiffness);
+            cluster.logHzSum += std::log(pitch.hz);
+            ++cluster.count;
+            cluster.pitch.hz = std::exp(cluster.logHzSum / cluster.count);
         } else {
-            unique.push_back(pitch);
+            clusters.push_back({pitch, pitch.hz, std::log(pitch.hz), 1});
         }
     }
+    std::vector<PitchTemplate> unique;
+    unique.reserve(clusters.size());
+    for (const auto& cluster : clusters)
+        unique.push_back(cluster.pitch);
     return unique;
 }
 
@@ -783,15 +803,20 @@ std::optional<double> harmonicCombParity(std::span<const FeatureFrame> frames,
     const auto& lo = candidates[lowerIndex].note;
     const double hiOnset = overrideOnset.value_or(hi.onsetSec);
     const double hiOffset = overrideOffset.value_or(hi.offsetSec);
-    const double startSec = std::max(hiOnset, lo.onsetSec) + 0.012;
-    const double endSec = std::min({hiOffset - 0.008, lo.offsetSec, hiOnset + 0.160});
-    if (endSec <= startSec)
-        return std::nullopt;
+    double startSec = std::max(hiOnset, lo.onsetSec) + 0.012;
+    double endSec = std::min({hiOffset - 0.008, lo.offsetSec, hiOnset + 0.160});
+    if (endSec <= startSec) {
+        startSec = std::max(hiOnset, lo.onsetSec);
+        endSec = std::min({hiOffset, lo.offsetSec, hiOnset + 0.160});
+        if (endSec <= startSec + 0.5 * kHopSec)
+            return std::nullopt;
+    }
 
     auto it = std::lower_bound(frames.begin(), frames.end(), startSec,
                                [](const auto& frame, double t) { return sampleTime(frame) < t; });
     double multipleSum = 0;
     double nonMultipleSum = 0;
+    double hiFundamentalSum = 0;
     int comparedBands = 0;
     for (; it != frames.end() && sampleTime(*it) <= endSec; ++it) {
         const double time = sampleTime(*it);
@@ -814,6 +839,7 @@ std::optional<double> harmonicCombParity(std::span<const FeatureFrame> frames,
             return false;
         };
 
+        const double hiF0 = harmonicBandEnergy(it->peaks, lo.pitchHz, order);
         for (int k = 2; k <= 4; ++k) {
             const int h = k * order;
             if (lo.pitchHz * (h + 1) > 11500.0)
@@ -829,14 +855,147 @@ std::optional<double> harmonicCombParity(std::span<const FeatureFrame> frames,
                 ? 0.5 * (prev + next) : (!prevBlocked ? prev : next);
             multipleSum += pm;
             nonMultipleSum += neighbor;
+            hiFundamentalSum += hiF0;
             ++comparedBands;
         }
     }
-    if (comparedBands == 0 || (multipleSum <= 1e-7 && nonMultipleSum <= 1e-7))
+    if (comparedBands == 0)
         return std::nullopt;
-    if (nonMultipleSum <= 1e-7)
-        return 99.0;
-    return multipleSum / nonMultipleSum;
+    // Scale the denominator floor with the candidate's own fundamental so an
+    // overtone whose upper partials faded below the room noise floor cannot
+    // masquerade as an independent higher string.
+    const double denom = std::max(nonMultipleSum, 0.05 * hiFundamentalSum);
+    if (denom <= 1e-7)
+        return std::nullopt;
+    return multipleSum / denom;
+}
+
+bool hasBroadbandAttack(std::span<const FeatureFrame> frames, double onsetSec)
+{
+    if (frames.size() < 12)
+        return false;
+    const int center = std::clamp(static_cast<int>(std::lround(onsetSec / kHopSec)),
+                                  0, static_cast<int>(frames.size()) - 1);
+    const auto frameMetrics = [&](int f, double& percSum, double& rawSum, double& hfFluxNorm) {
+        percSum = 0;
+        rawSum = 0;
+        double hfFlux = 0;
+        double hfPrev = 0;
+        const auto& frame = frames[static_cast<std::size_t>(f)];
+        for (int b = 0; b < kVqtBins; ++b) {
+            const double raw = std::expm1(static_cast<double>(frame.raw[static_cast<std::size_t>(b)]));
+            const double perc = std::expm1(static_cast<double>(frame.percussive[static_cast<std::size_t>(b)]));
+            rawSum += raw;
+            percSum += perc;
+            if (b >= 120 && f >= 2) {
+                const double prev = std::expm1(static_cast<double>(std::max(
+                    frames[static_cast<std::size_t>(f - 1)].raw[static_cast<std::size_t>(b)],
+                    frames[static_cast<std::size_t>(f - 2)].raw[static_cast<std::size_t>(b)])));
+                hfFlux += std::max(0.0, raw - prev);
+                hfPrev += prev;
+            }
+        }
+        const double hfDen = hfPrev + 0.05 * rawSum;
+        hfFluxNorm = hfDen > 0 ? hfFlux / hfDen : 0.0;
+    };
+
+    double percPeak = 0;
+    double percFracPeak = 0;
+    double hfFluxPeak = 0;
+    for (int d = -2; d <= 2; ++d) {
+        const int f = std::clamp(center + d, 0, static_cast<int>(frames.size()) - 1);
+        double p = 0, r = 0, hf = 0;
+        frameMetrics(f, p, r, hf);
+        percPeak = std::max(percPeak, p);
+        if (r > 0)
+            percFracPeak = std::max(percFracPeak, p / r);
+        hfFluxPeak = std::max(hfFluxPeak, hf);
+    }
+    double percPre = 0;
+    int preCount = 0;
+    for (int d = -8; d <= -3; ++d) {
+        const int f = center + d;
+        if (f < 0 || f >= static_cast<int>(frames.size()))
+            continue;
+        double p = 0, r = 0, hf = 0;
+        frameMetrics(f, p, r, hf);
+        percPre += p;
+        ++preCount;
+    }
+    const double percJump = (preCount > 0 && percPre > 0) ? percPeak / (percPre / preCount) : 1.0;
+    return (percJump >= 1.25 || hfFluxPeak >= 0.16) && percFracPeak >= 0.22;
+}
+
+bool lacksSubharmonicSupport(std::span<const FeatureFrame> frames,
+                             std::span<const NoteCandidate> candidates,
+                             std::span<const std::uint8_t> alive,
+                             std::size_t lowerIndex, std::size_t higherIndex, int order)
+{
+    const auto& lo = candidates[lowerIndex].note;
+    const auto& hi = candidates[higherIndex].note;
+    const double startSec = std::max(lo.onsetSec, hi.onsetSec) + 0.008;
+    const double endSec = std::min({lo.offsetSec, hi.offsetSec, lo.onsetSec + 0.180});
+    if (endSec <= startSec + 0.5 * kHopSec)
+        return false;
+
+    auto it = std::lower_bound(frames.begin(), frames.end(), startSec,
+                               [](const auto& frame, double t) { return sampleTime(frame) < t; });
+    double loF0Sum = 0;
+    double hiF0Sum = 0;
+    double nonMultSum = 0;
+    int nonMultBands = 0;
+    int framesChecked = 0;
+    for (; it != frames.end() && sampleTime(*it) <= endSec; ++it) {
+        const double time = sampleTime(*it);
+        const auto collidesUnrelated = [&](double hz) {
+            for (std::size_t j = 0; j < candidates.size(); ++j) {
+                if (!alive[j] || j == lowerIndex || j == higherIndex)
+                    continue;
+                const auto& other = candidates[j].note;
+                if (time < other.onsetSec - 0.020 || time > other.offsetSec + 0.020)
+                    continue;
+                if (isHarmonicOf(other, lo) || isHarmonicOf(other, hi) ||
+                    isHarmonicOf(lo, other) || isHarmonicOf(hi, other))
+                    continue;
+                const double ratio = hz / other.pitchHz;
+                const double otherOrder = std::round(ratio);
+                if (otherOrder >= 1 && otherOrder <= kMaxPartial &&
+                    std::abs(ratio - otherOrder) <= std::max(0.022 * otherOrder, 2.5 / other.pitchHz))
+                    return true;
+            }
+            return false;
+        };
+
+        int frameBands = 0;
+        double frameNonMult = 0;
+        // Check odd non-multiple partials (3, 5, 7) so a second body mode near
+        // 2 * f0 (e.g. T1 ~207 Hz above A0 ~105 Hz) cannot masquerade as string
+        // harmonic support for a brief subharmonic resonance.
+        for (int n : {3, 5, 7}) {
+            if (n % order == 0)
+                continue;
+            if (lo.pitchHz * n > 11000.0)
+                break;
+            if (collidesUnrelated(lo.pitchHz * n))
+                continue;
+            frameNonMult += harmonicBandEnergy(it->peaks, lo.pitchHz, n);
+            ++frameBands;
+        }
+        if (frameBands == 0)
+            continue;
+        loF0Sum += harmonicBandEnergy(it->peaks, lo.pitchHz, 1);
+        hiF0Sum += harmonicBandEnergy(it->peaks, hi.pitchHz, 1);
+        nonMultSum += frameNonMult;
+        nonMultBands += frameBands;
+        ++framesChecked;
+    }
+    if (framesChecked == 0 || nonMultBands == 0 || hiF0Sum <= 1e-7)
+        return false;
+    const double avgNonMult = nonMultSum / nonMultBands;
+    const double avgLoF0 = loF0Sum / framesChecked;
+    const double avgHiF0 = hiF0Sum / framesChecked;
+    const double refLo = std::max(avgLoF0, 0.35 * avgHiF0);
+    return avgHiF0 > 1.10 * avgLoF0 && avgNonMult < 0.16 * refLo && avgNonMult < 0.08 * avgHiF0;
 }
 
 bool passesLocalDynamicsGate(std::span<const double> localEnvelope, double onsetSec,
@@ -998,8 +1157,11 @@ std::vector<NoteObservation> splitSustainedRestrikes(std::span<const FeatureFram
                 percPre += attackSummary[static_cast<std::size_t>(f + d)].percSum;
             percPre /= 6.0;
             const double percJump = percPre > 0 ? percPeak / percPre : 1.0;
-            const bool hasTransient = percFracPeak >= 0.30 ||
-                (percFracPeak >= 0.24 && (percJump >= 1.35 || hfFluxPeak >= 0.18));
+            // Require a genuine impulsive increase in transient energy (not
+            // merely high stationary percFrac from ambient microphone noise).
+            const bool hasPercImpulse = percJump >= 1.22 || hfFluxPeak >= 0.15;
+            const bool hasTransient = hasPercImpulse &&
+                (percFracPeak >= 0.30 || (percFracPeak >= 0.24 && (percJump >= 1.35 || hfFluxPeak >= 0.18)));
             if (!hasTransient)
                 continue;
 
@@ -1066,7 +1228,8 @@ std::vector<NoteObservation> splitSustainedRestrikes(std::span<const FeatureFram
             const double stftPreJump = stftPreMed > 0 ? stftPost / stftPreMed : (stftPost > 0 ? 9.0 : 1.0);
             if (localPeak > 0 && stftPost < (anyOtherAttack ? 0.18 : 0.14) * localPeak)
                 continue;
-            const double minStftValJump = anyOtherAttack ? 1.75 : (percFracPeak >= 0.45 ? 1.25 : 1.40);
+            const bool strongImpulse = percFracPeak >= 0.45 && (percJump >= 1.40 || hfFluxPeak >= 0.22);
+            const double minStftValJump = anyOtherAttack ? 1.75 : (strongImpulse ? 1.25 : 1.40);
             if (stftValJump < minStftValJump)
                 continue;
             if (anyOtherAttack && stftPreJump < 1.25 && stftVal > 0.45 * stftPost)
@@ -1096,7 +1259,7 @@ std::vector<NoteObservation> splitSustainedRestrikes(std::span<const FeatureFram
             }
             const double stftCombJump = stftCombPre > 0
                 ? stftCombPost / stftCombPre : (stftCombPost > 0 ? 9.0 : 1.0);
-            const double minStftCombJump = anyOtherAttack ? 1.50 : (percFracPeak >= 0.45 ? 1.16 : 1.28);
+            const double minStftCombJump = anyOtherAttack ? 1.50 : (strongImpulse ? 1.16 : 1.28);
             if (stftCombJump < minStftCombJump)
                 continue;
             if (anyOtherAttack && stftCleanParts >= 2 && stftPartRise < 2)
@@ -1324,23 +1487,39 @@ std::vector<NoteObservation> reconcileNotes(std::span<const FeatureFrame> frames
                                             std::span<const NoteCandidate> rawCandidates,
                                             double noiseFloor)
 {
-    // Pass 1: merge dropout-split fragments of a continuous pitch envelope.
+    // Pass 1: merge simultaneous near-unison duplicates, continuous-envelope
+    // dropout fragments, and weak non-impulsive decaying-tail re-triggers.
     std::vector<NoteCandidate> merged;
     merged.reserve(rawCandidates.size());
     std::vector<std::size_t> sounding;
     for (const auto& candidate : rawCandidates) {
         const auto& note = candidate.note;
         std::erase_if(sounding, [&note, &merged](std::size_t i) {
-            return merged[i].note.offsetSec + 0.030 < note.onsetSec;
+            return merged[i].note.offsetSec + 0.140 < note.onsetSec;
         });
         const auto samePitch = std::find_if(sounding.begin(), sounding.end(), [&note, &merged](std::size_t i) {
             const double ratio = note.pitchHz / merged[i].note.pitchHz;
-            return ratio >= 0.989 && ratio <= 1.011;
+            return ratio >= 0.971 && ratio <= 1.030;
         });
-        if (samePitch != sounding.end() && !hasFundamentalAttack(frames, note)) {
-            // Comb evidence can drop out during phase cancellation, even
-            // while the original pitch's raw envelope remains continuous.
+        bool mergeIntoPrior = false;
+        if (samePitch != sounding.end()) {
+            const auto& prior = merged[*samePitch];
+            const bool nearSimultaneous = note.onsetSec <= prior.note.onsetSec + 0.050 &&
+                note.onsetSec <= prior.note.offsetSec + 0.030;
+            const bool continuousDropout = note.onsetSec <= prior.note.offsetSec + 0.040 &&
+                !hasFundamentalAttack(frames, note);
+            const bool weakTailRetrigger = note.onsetSec <= prior.note.offsetSec + 0.140 &&
+                candidate.peakAmplitude < 0.45 * prior.peakAmplitude &&
+                !hasBroadbandAttack(frames, note.onsetSec);
+            mergeIntoPrior = nearSimultaneous || continuousDropout || weakTailRetrigger;
+        }
+        if (mergeIntoPrior) {
             auto& prior = merged[*samePitch];
+            const double priorWeight = prior.peakAmplitude * std::max(0.01, prior.note.offsetSec - prior.note.onsetSec);
+            const double newWeight = candidate.peakAmplitude * std::max(0.01, note.offsetSec - note.onsetSec);
+            if (newWeight > priorWeight)
+                prior.note.pitchHz = note.pitchHz;
+            prior.note.onsetSec = std::min(prior.note.onsetSec, note.onsetSec);
             prior.note.offsetSec = std::max(prior.note.offsetSec, note.offsetSec);
             prior.note.velocity = std::max(prior.note.velocity, note.velocity);
             prior.note.snrDb = std::max(prior.note.snrDb, note.snrDb);
@@ -1391,11 +1570,21 @@ std::vector<NoteObservation> reconcileNotes(std::span<const FeatureFrame> frames
             if (note.onsetSec < lower.onsetSec - 0.050 || note.onsetSec > lower.offsetSec + 0.025)
                 continue;
 
-            // Brief upper-partial artifact settling just before a bass fundamental.
-            if (brief && lower.onsetSec >= note.onsetSec && lower.onsetSec <= note.onsetSec + 0.050 &&
-                lower.offsetSec > note.offsetSec + 0.090 && note.velocity <= 0.50 * lower.velocity) {
+            // Brief upper-partial artifact settling around a fundamental's attack.
+            if (note.velocity < 0.45 * lower.velocity && note.offsetSec - note.onsetSec < 0.18 &&
+                std::abs(note.onsetSec - lower.onsetSec) < 0.03 && note.offsetSec < lower.offsetSec - 0.12) {
                 reject = true;
                 break;
+            }
+            if (brief && note.onsetSec >= lower.onsetSec - 0.050 &&
+                note.onsetSec <= lower.onsetSec + 0.025 &&
+                note.offsetSec <= lower.offsetSec + 0.025 &&
+                note.velocity <= 0.65 * lower.velocity) {
+                const auto parity = harmonicCombParity(frames, candidates, alive, idx, j, order);
+                if (!parity || *parity < 1.50) {
+                    reject = true;
+                    break;
+                }
             }
             if (lower.offsetSec <= note.onsetSec + 0.030)
                 continue;
@@ -1419,6 +1608,40 @@ std::vector<NoteObservation> reconcileNotes(std::span<const FeatureFrame> frames
         }
         if (reject)
             alive[idx] = 0;
+    }
+
+    // Pass 3b: suppress brief subharmonic body-mode ghosts (e.g. A0 ~105 Hz or
+    // T1 ~207 Hz ringing briefly beneath a stronger sustained upper note at
+    // 2x..4x) that lack independent odd harmonic partials (n = 3, 5, 7).
+    // Iterate in pitch-ascending order so lower subharmonics (e.g. f0/4) are
+    // resolved before higher ones (e.g. f0/2).
+    for (const std::size_t idx : byPitch) {
+        if (!alive[idx])
+            continue;
+        const auto& lo = candidates[idx].note;
+        if (lo.offsetSec - lo.onsetSec >= 0.120)
+            continue;
+        for (std::size_t j = 0; j < candidates.size(); ++j) {
+            if (!alive[j] || j == idx)
+                continue;
+            const auto& hi = candidates[j].note;
+            const int order = harmonicOrderOf(hi, lo);
+            if (order < 2 || order > 4)
+                continue;
+            if (lo.velocity >= 0.80 * hi.velocity || lo.offsetSec >= hi.offsetSec - 0.080)
+                continue;
+            if (std::min(lo.offsetSec, hi.offsetSec) - std::max(lo.onsetSec, hi.onsetSec) < 0.025)
+                continue;
+            // Very short, weak low modes can borrow the upper voice's
+            // partials throughout their entire decay. A separate attack
+            // or a sustained octave still needs the full spectral check.
+            const bool attackThump = lo.velocity < 0.60 * hi.velocity &&
+                lo.offsetSec - lo.onsetSec < 0.08 && std::abs(lo.onsetSec - hi.onsetSec) < 0.025;
+            if (attackThump || lacksSubharmonicSupport(frames, candidates, alive, idx, j, order)) {
+                alive[idx] = 0;
+                break;
+            }
+        }
     }
 
     return splitSustainedRestrikes(frames, candidates, alive, byPitch, localEnvelope, noiseFloor);

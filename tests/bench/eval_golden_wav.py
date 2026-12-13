@@ -494,8 +494,12 @@ class Counts:
             "pitchF1": 2 * self.pitch / total if total else 0.0,
             "pitchPrecision": self.pitch / self.estimate if self.estimate else None,
             "pitchRecall": self.pitch / self.reference if self.reference else None,
+            "extraNotes": self.estimate - self.pitch,
+            "missedNotes": self.reference - self.pitch,
             "positionAccuracy": self.position / self.pitch if self.pitch else None,
             "exactNoteRecall": self.position / self.reference if self.reference else None,
+            "exactNotePrecision": self.position / self.estimate if self.estimate else None,
+            "exactNoteF1": 2 * self.position / total if total else 0.0,
             "alternateMatches": self.alternate,
             "highConfidencePitchMatches": self.confident_pitch,
             "highConfidencePositionMatches": self.confident_position,
@@ -604,6 +608,8 @@ def evaluate(args, report):
               f"position {percent(scores['positionAccuracy'])} ({counts.position}/{counts.pitch})")
 
     scores = report["aggregate"] = total.report()
+    print(f"  Unmatched notes by pitch and onset: {scores['extraNotes']} extra, "
+          f"{scores['missedNotes']} missed. Exact tab F1 {scores['exactNoteF1']:.2%}")
     report["partitions"] = {key: counts.report() for key, counts in partitions.items()}
     print(f"Pooled over {total.reference} reference notes and {total.estimate} estimates")
     print(f"  Pitch precision {percent(scores['pitchPrecision'])}, recall {percent(scores['pitchRecall'])}")
@@ -616,7 +622,7 @@ def evaluate(args, report):
               f"({percent(scores['highConfidencePositionAccuracy'])})")
     rejected_total = sum(case["rejectedCandidates"] for case in report["cases"])
     if rejected_total:
-        print(f"  Excluded {rejected_total} unplayable candidates before solving")
+        print(f"  Excluded {rejected_total} detector candidates before solving")
     print(f"  Onset F1 within 25 ms  {percent(scores['onsetF1At25ms'])}")
     passed = True
     for key, threshold in GATES.items():

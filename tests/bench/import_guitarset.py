@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Prepare fixed, uncalibrated GuitarSet pickup-mix regression suites."""
+"""Prepare matched, uncalibrated GuitarSet pickup or microphone suites."""
 
 import argparse
 import json
@@ -19,6 +19,10 @@ PIECES = {
                 "03_BN3-119-G", "04_Funk3-112-C#", "05_Jazz3-150-C"),
 }
 OPEN_MIDI = (40, 45, 50, 55, 59, 64)
+RECORDINGS = {
+    "pickup": ("audio_mono-pickup_mix.zip", "_mix.wav", "pickup mix"),
+    "mic": ("audio_mono-mic.zip", "_mic.wav", "microphone"),
+}
 
 
 def read_notes(jams, duration):
@@ -46,14 +50,15 @@ def read_notes(jams, duration):
     return sorted(notes, key=lambda n: (n["onsetSec"], n["stringNumber"]))
 
 
-def prepare(source, output, split):
+def prepare(source, output, split, recording="pickup"):
+    archive, suffix, label = RECORDINGS[recording]
     if output.exists():
         raise ValueError(f"choose a new output directory: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     suite = {"format": SUITE_FORMAT, "version": VERSION, "kind": "regression",
-             "name": f"GuitarSet 1.1.0 pickup mix ({split})", "cases": []}
+             "name": f"GuitarSet 1.1.0 {label} ({split})", "cases": []}
     with (zipfile.ZipFile(source / "annotation.zip") as annotations,
-          zipfile.ZipFile(source / "audio_mono-pickup_mix.zip") as mixes,
+          zipfile.ZipFile(source / archive) as mixes,
           tempfile.TemporaryDirectory(dir=output.parent) as temp):
         folder = Path(temp) / "suite"
         folder.mkdir()
@@ -61,7 +66,7 @@ def prepare(source, output, split):
             for part in ("comp", "solo"):
                 take = f"{piece}_{part}"
                 jams = json.loads(annotations.read(take + ".jams"))
-                wav = folder / (take + "_mix.wav")
+                wav = folder / (take + suffix)
                 wav.write_bytes(mixes.read(wav.name))
                 duration = inspect_wav(wav, allow_silence=False)
                 if abs(duration - jams["file_metadata"]["duration"]) > 1 / 44100:
@@ -79,9 +84,10 @@ if __name__ == "__main__":
     parser.add_argument("--source", type=Path, required=True, help="folder with both GuitarSet archives")
     parser.add_argument("--out", type=Path, required=True, help="new directory for WAVs and manifest")
     parser.add_argument("--split", choices=PIECES, default="development")
+    parser.add_argument("--recording", choices=RECORDINGS, default="pickup")
     args = parser.parse_args()
     try:
-        prepare(args.source, args.out, args.split)
+        prepare(args.source, args.out, args.split, args.recording)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         parser.exit(2, f"{error}\n")
-    print(f"Prepared GuitarSet {args.split} at {args.out}")
+    print(f"Prepared GuitarSet {args.recording} {args.split} at {args.out}")

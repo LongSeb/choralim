@@ -540,7 +540,7 @@ test("preview saves keep pickups and custom targets distinct and report denied s
 
 function takeState(overrides = {}) {
   return {
-    phase: "empty", revision: 0, playing: false, durationSec: 0, positionSec: 0,
+    phase: "empty", revision: 0, playing: false, durationSec: 0, positionSec: 0, singleString: 0,
     error: "", canUndo: false, canRedo: false, strings: [], notes: [], waveform: [], ascii: "",
     ...overrides
   };
@@ -581,6 +581,83 @@ test("the browser, plug-in and older standalone hosts expose no take shortcuts",
     assert.equal(id("recordUnavailable").hidden, false);
     assert.equal(calls.some(c => c.name === "takeCommand"), false);
   }
+});
+
+test("single-string recording locks the source for the take and restores chord detection on discard", async t => {
+  const { id, doc, calls, replies, telemetry, takeEvent } = await openStudio(t, "standalone", false, takeState());
+  id("tab-record").click();
+  const source = id("takeSingleString");
+  assert.equal(id("takeStrings").hidden, false);
+  assert.equal(source.labels[0].textContent, "Transcribe");
+  assert.equal(source.getAttribute("aria-describedby"), "takeStringHint");
+  assert.equal(source.value, "0");
+  assert.deepEqual(Array.from(source.options, o => o.textContent), ["All strings", "1 · E4 only", "2 · B3 only",
+    "3 · G3 only", "4 · D3 only", "5 · A2 only", "6 · E2 only"]);
+  change(source, "3");
+  assert.match(id("takeStringHint").textContent, /one note at a time on this string/);
+  keyDown(source, "r");
+  assert.equal(calls.some(c => c.name === "takeCommand"), false);
+  telemetry({ inputChannelActive: false });
+  telemetry({ inputChannelActive: true });
+  assert.equal(source.value, "3");
+  replies.takeCommand = takeState({ phase: "recording", revision: 1, singleString: 3 });
+  keyDown(doc.body, "r");
+  assert.ok(source.disabled);
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "record", singleString: 3 });
+  takeEvent({ revision: 1, durationSec: 2 });
+  assert.equal(source.value, "3");
+  assert.ok(source.disabled);
+  replies.takeCommand = { phase: "transcribing", revision: 2 };
+  id("takeRecord").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "stop" });
+  assert.ok(source.disabled);
+  assert.equal(source.value, "3");
+  takeEvent({ phase: "ready", revision: 3 });
+  id("takeOpen").click();
+  assert.ok(id("takeStrings").hidden);
+  id("tab-record").click();
+  assert.equal(id("takeStrings").hidden, false);
+  assert.ok(source.disabled);
+  assert.equal(source.value, "3");
+  replies.takeCommand = takeState({ revision: 4 });
+  id("takeClear").click();
+  id("discardTake").click();
+  await settle();
+  assert.equal(source.disabled, false);
+  assert.equal(source.value, "0");
+  assert.match(id("takeStringHint").textContent, /Chords/);
+  id("takeRecord").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "record" });
+});
+
+test("the string selector uses recorded tuning until discard, then follows the active guitar", async t => {
+  const { id, calibration, takeEvent } = await openStudio(t, "standalone", false, readyTake({ singleString: 7 }));
+  id("tab-record").click();
+  const source = id("takeSingleString");
+  assert.equal(source.selectedOptions[0].textContent, "7 · A1 only");
+  assert.ok(source.disabled);
+  takeEvent(takeState({ revision: 5 }));
+  assert.equal(source.options.length, 7);
+  const load = midis => calibration({ phase: "completed", active: false, profile: {
+    stringCount: midis.length, strings: midis.map((midiNote, i) => ({ stringIndex: i + 1, midiNote }))
+  } });
+  load([64, 59, 54, 50, 45, 40, 35]);
+  assert.equal(source.options[3].textContent, "3 · F#3 only");
+  assert.equal(source.options[7].textContent, "7 · B1 only");
+  change(source, "7");
+  load([64, 59, 55, 50, 45, 40]);
+  assert.equal(source.options.length, 7);
+  assert.equal(source.value, "0");
+});
+
+test("hosts without single-string support keep the original recording controls", async t => {
+  const { id } = await openStudio(t, "standalone", false, takeState({ singleString: undefined }));
+  id("tab-record").click();
+  assert.ok(id("takeStrings").hidden);
+  assert.equal(id("takeRecord").disabled, false);
 });
 
 test("recording follows host input, elapsed audio, automatic transcription and explicit discard", async t => {
