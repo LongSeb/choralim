@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/transcription.hpp>
+#include "../core/libchoralim-core/src/transcription_line.hpp"
 #include <choralim/core/tuning.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -516,5 +517,58 @@ TEST_CASE("Two isolated attacks on one pitch use repeatable stiffness to place t
             CHECK(n.position.fret == fret);
             CHECK_FALSE(n.alternatives.empty());
         }
+    }
+}
+
+TEST_CASE("Calibrated lines keep isolated plucks through detector dropouts without losing chord voices",
+          "[transcription]")
+{
+    const auto note = [](double time, double pitch) {
+        cc::NoteObservation n;
+        n.onsetSec = time;
+        n.offsetSec = time + 0.45;
+        n.pitchHz = pitch;
+        return n;
+    };
+    std::vector<cc::NoteObservation> predicted{
+        note(0.2, 110), note(0.5, 165), note(0.8, 247), note(1.1, 330), note(1.4, 220)
+    };
+    // The microphone has an extra body resonance near the first pluck and
+    // loses the third pluck. The other four have precise measured pitches.
+    std::vector<cc::NoteObservation> measured{
+        note(0.19, 104), note(0.21, 110.5), note(0.49, 164.5), note(1.09, 329), note(1.41, 221)
+    };
+    SECTION("Recover the missing pluck without inventing a sixth attack") {
+        REQUIRE(cc::detail::recoverCalibratedLine({}, measured, predicted));
+        REQUIRE(measured.size() == 5);
+        CHECK(measured[0].pitchHz == 110.5);
+        CHECK(measured[2].pitchHz == 247);
+        CHECK(measured[4].pitchHz == 221);
+    }
+    SECTION("Keep an independent octave, even when the DSP missed it") {
+        predicted.insert(predicted.begin() + 2, note(0.51, 220));
+        measured.insert(measured.begin() + 3, note(0.81, 247));
+        std::vector<cc::FeatureFrame> frames(300);
+        for (std::size_t i = 0; i < frames.size(); ++i)
+            frames[i].peaks.push_back({220, i < 96 ? 0.1 : 0.9});
+        CHECK_FALSE(cc::detail::recoverCalibratedLine(frames, measured, predicted));
+        REQUIRE(measured.size() == 6);
+        CHECK(measured.front().pitchHz == 104);
+    }
+    SECTION("A fading octave under a different pluck is not a second attack") {
+        predicted.insert(predicted.begin() + 2, note(0.51, 220));
+        measured.insert(measured.begin() + 3, note(0.81, 247));
+        std::vector<cc::FeatureFrame> frames(300);
+        for (std::size_t i = 0; i < frames.size(); ++i)
+            frames[i].peaks.push_back({220, i < 96 ? 0.9 : 0.1});
+        REQUIRE(cc::detail::recoverCalibratedLine(frames, measured, predicted));
+        REQUIRE(measured.size() == 5);
+        CHECK(measured[1].pitchHz == 164.5);
+        CHECK(measured[2].pitchHz == 247);
+    }
+    SECTION("Weak agreement leaves the model output in control") {
+        predicted.push_back(note(1.7, 392));
+        CHECK_FALSE(cc::detail::recoverCalibratedLine({}, measured, predicted));
+        CHECK(measured.front().pitchHz == 104);
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/transcription.hpp>
+#include "transcription_line.hpp"
 #include <choralim/core/calibration_analyzer.hpp>
 #include <choralim/core/fretboard_solver.hpp>
 #include <choralim/core/pitch_tracker.hpp>
@@ -518,6 +519,13 @@ bool consistentRepeats(std::span<const NoteObservation> notes, const GuitarProfi
     return false;
 }
 
+constexpr double kLineToleranceSec = 0.050;
+
+bool sameLinePitch(const NoteObservation& a, const NoteObservation& b)
+{
+    return std::abs(std::log2(a.pitchHz / b.pitchHz)) < 0.5 / 12.0;
+}
+
 // The training set has no measurements of the player's instrument. On a
 // clear calibrated line, trust its measured partials when the model also
 // heard every attack. Do not let this path erase a newly picked chord voice.
@@ -526,10 +534,7 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
 {
     if (line.empty() || predictions.size() < line.size())
         return false;
-    const auto samePitch = [](const auto& a, const auto& b) {
-        return std::abs(std::log2(a.pitchHz / b.pitchHz)) < 0.5 / 12.0;
-    };
-    constexpr double tolerance = 0.050;
+    constexpr double tolerance = kLineToleranceSec;
     std::vector<bool> paired(predictions.size());
     std::size_t first = 0;
     for (std::size_t i = 0; i < line.size(); ++i) {
@@ -540,7 +545,7 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
             ++first;
         auto j = first;
         while (j < predictions.size() && predictions[j].onsetSec <= note.onsetSec + tolerance &&
-               !samePitch(note, predictions[j]))
+               !sameLinePitch(note, predictions[j]))
             ++j;
         if (j == predictions.size() || predictions[j].onsetSec > note.onsetSec + tolerance || paired[j])
             return false;
@@ -569,7 +574,7 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
             const auto ratio = extra.pitchHz / predictions[j].pitchHz;
             const bool ringingOctave = std::abs(ratio - 2.0) < 0.03 &&
                                        attack.strength < 0.25 * attack.prior;
-            if (samePitch(extra, predictions[j]) || ringingOctave) {
+            if (sameLinePitch(extra, predictions[j]) || ringingOctave) {
                 ringing = true;
                 break;
             }
@@ -582,6 +587,47 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
 
 
 } // namespace
+
+// A room mode can introduce a DSP-only event, and a quiet attack can go
+// missing in the DSP pass. Neither should discard the string evidence for
+// every other pluck. Build a candidate line from one-to-one matches. Preserve
+// isolated neural-only notes and defer all close voices to corroboratesLine.
+bool detail::recoverCalibratedLine(std::span<const FeatureFrame> frames,
+                                   std::vector<NoteObservation>& measured,
+                                   std::span<const NoteObservation> predictions)
+{
+    if (measured.size() < 4 || predictions.size() < 4)
+        return false;
+    constexpr double tolerance = kLineToleranceSec;
+    std::vector<NoteObservation> aligned;
+    std::size_t first = 0, matched = 0;
+    for (std::size_t i = 0; i < predictions.size(); ++i) {
+        const auto& note = predictions[i];
+        while (first < measured.size() && measured[first].onsetSec < note.onsetSec - tolerance)
+            ++first;
+        auto best = measured.size();
+        for (auto j = first; j < measured.size() && measured[j].onsetSec <= note.onsetSec + tolerance; ++j) {
+            if (sameLinePitch(note, measured[j]) &&
+                (best == measured.size() || std::abs(measured[j].onsetSec - note.onsetSec) <
+                                            std::abs(measured[best].onsetSec - note.onsetSec)))
+                best = j;
+        }
+        if (best != measured.size()) {
+            aligned.push_back(measured[best]);
+            first = best + 1;
+            ++matched;
+        } else if ((i == 0 || note.onsetSec - predictions[i - 1].onsetSec >= 2 * tolerance) &&
+                   (i + 1 == predictions.size() || predictions[i + 1].onsetSec - note.onsetSec >= 2 * tolerance)) {
+            aligned.push_back(note);
+        }
+    }
+    // Sparse agreement gives too little evidence to change the solver.
+    if (matched < 4 || matched * 4 < predictions.size() * 3 ||
+        !corroboratesLine(frames, aligned, predictions))
+        return false;
+    measured = std::move(aligned);
+    return true;
+}
 
 Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfile& profile,
                                const std::filesystem::path& modelPath, int singleString)
@@ -610,7 +656,8 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
                 auto line = detectGuitarNotes(frames, profile);
                 filterStringEvidence(frames, line);
                 reconcileAttacks(frames, line, profile);
-                if (corroboratesLine(frames, line, notes)) {
+                if (corroboratesLine(frames, line, notes) ||
+                    (profile.isFullyCalibrated() && detail::recoverCalibratedLine(frames, line, notes))) {
                     usePhysics = true;
                     notes = std::move(line);
                 }

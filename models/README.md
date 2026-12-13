@@ -17,6 +17,10 @@ Adjacent chunks share 32 frames of context on each side. One onset detector runs
 after stitching. Each note has a distribution over playable positions. The solver
 chooses the path and retains alternatives. On clear calibrated lines and isolated
 notes, a second DSP pass can preserve measured pitches and fingerings when attacks agree.
+On calibrated lines, if at least four attacks and three quarters of the model's
+notes agree with the measured pitches, the solver can retain those measurements
+despite an isolated dropout. A close second voice still requires a separate
+attack check before treating it as a ringing partial.
 
 ## Evaluation
 
