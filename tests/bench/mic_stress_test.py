@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 import random
-import sys
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 import wave
@@ -66,6 +66,30 @@ def write_test_suite(root: Path, rate: int = 44100) -> Path:
 
 
 class MicStressTests(unittest.TestCase):
+    def test_studio_float_export_and_integer_bit_depths(self):
+        with TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "take.wav"
+            for tag, width in [(1, 1), (1, 2), (1, 3), (1, 4), (3, 4)]:
+                with self.subTest(tag=tag, width=width):
+                    values = [-0.5, 0.0, 0.25, 0.75]
+                    if tag == 3:
+                        samples = struct.pack("<4f", *values)
+                    elif width == 1:
+                        samples = bytes(int(v * 128 + 128) for v in values)
+                    else:
+                        scale = 1 << (width * 8 - 1)
+                        samples = b"".join(int(v * scale).to_bytes(width, "little", signed=True)
+                                           for v in values)
+                    fmt = struct.pack("<HHIIHH", tag, 1, 48000, 48000 * width, width, width * 8)
+                    chunks = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+                    chunks += b"JUNK" + struct.pack("<I", 1) + b"x\0"
+                    chunks += b"data" + struct.pack("<I", len(samples)) + samples
+                    wav.write_bytes(b"RIFF" + struct.pack("<I", len(chunks)) + chunks)
+                    self.assertEqual(ms.read_mono_wav(wav), (48000, values))
+            wav.write_bytes(wav.read_bytes()[:-4] + struct.pack("<f", math.nan))
+            with self.assertRaisesRegex(bench.InvalidInput, "non-finite"):
+                ms.read_mono_wav(wav)
+
     def test_transforms_are_deterministic_and_seed_sensitive(self):
         rate = 44100
         sig = synth_tone(rate, 0.3, 220.0, amp=0.2)

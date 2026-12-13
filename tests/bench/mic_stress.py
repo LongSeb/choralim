@@ -47,18 +47,25 @@ def derived_seed(base_seed: int, scenario: str, case_id: str, salt: str = "") ->
 
 
 def read_mono_wav(path: Path) -> tuple[int, list[float]]:
-    """Read a mono 16-bit PCM WAV into normalized float samples in [-1, 1]."""
-    with wave.open(str(path), "rb") as stream:
-        channels, width, rate, frames = stream.getparams()[:4]
-        if channels != 1 or width != 2:
-            raise ValueError(f"{path}: expected mono 16-bit PCM WAV (got ch={channels}, width={width})")
-        raw = stream.readframes(frames)
-    pcm = array("h")
-    pcm.frombytes(raw)
-    if sys.byteorder != "little":
-        pcm.byteswap()
-    scale = 1.0 / 32768.0
-    return rate, [sample * scale for sample in pcm]
+    """Decode the same mono PCM and floating-point files as the evaluator."""
+    layout = bench.validate_wav(path, allow_silence=True)
+    with path.open("rb") as stream:
+        stream.seek(layout.start)
+        raw = stream.read(layout.size)
+    width = layout.sample_bytes
+    if width == 1:
+        samples = [(value - 128) / 128 for value in raw]
+    elif width == 3:
+        samples = [int.from_bytes(raw[i:i + 3], "little", signed=True) / 8388608
+                   for i in range(0, len(raw), 3)]
+    else:
+        pcm = array("f" if layout.tag == 3 else "h" if width == 2 else "i")
+        pcm.frombytes(raw)
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        scale = 1.0 / (1 << (8 * width - 1))
+        samples = pcm.tolist() if layout.tag == 3 else [v * scale for v in pcm]
+    return layout.rate, samples
 
 
 def write_mono_wav(path: Path, rate: int, samples: list[float], rng: random.Random) -> dict[str, float]:
@@ -382,10 +389,8 @@ def generate_stress_suites(
     source_manifest = source_suite / "suite.json" if source_suite.is_dir() else source_suite
     source_dir = source_manifest.parent.resolve()
     out_resolved = out_root.resolve()
-    if out_resolved == source_dir or source_dir in out_resolved.parents and out_resolved == source_dir:
+    if out_resolved == source_dir or source_dir in out_resolved.parents or out_resolved in source_dir.parents:
         raise ValueError(f"--out ({out_resolved}) must be separate from --source ({source_dir})")
-    if source_dir == out_resolved:
-        raise ValueError("--out must not equal --source")
 
     raw_suite = bench.read_json(source_manifest)
     if not bench.has_format(raw_suite, bench.SUITE_FORMAT):
@@ -406,14 +411,14 @@ def generate_stress_suites(
         new_cases = []
         audio_stats = {}
 
-        for raw_case in raw_suite["cases"]:
+        for index, raw_case in enumerate(raw_suite["cases"]):
             case_id = raw_case["id"]
             src_case = case_by_id[case_id]
             rate, samples = read_mono_wav(src_case.audio)
             rng_dsp = random.Random(derived_seed(seed, scenario, case_id, "dsp"))
             rng_dither = random.Random(derived_seed(seed, scenario, case_id, "dither"))
             transformed = transform_samples(scenario, samples, rate, rng_dsp)
-            out_wav_name = f"{src_case.audio.stem}_{scenario}.wav"
+            out_wav_name = f"{index:04d}_{src_case.audio.stem}_{scenario}.wav"
             out_wav = scen_dir / out_wav_name
             stats = write_mono_wav(out_wav, rate, transformed, rng_dither)
             src_rms = signal_rms(samples)
@@ -423,10 +428,12 @@ def generate_stress_suites(
             new_case = dict(raw_case)
             new_case["audio"] = out_wav_name
             new_case["audioSha256"] = bench.sha256_file(out_wav)
+            if "profile" in new_case:
+                new_case["profile"] = src_case.tuning_args[1]
             if "reference" in new_case:
                 # Resolve external reference path cleanly relative to original source dir.
                 ref_path = (source_dir / raw_case["reference"]).resolve()
-                ref_copy = scen_dir / f"{case_id}_ref.json"
+                ref_copy = scen_dir / f"{index:04d}_ref.json"
                 ref_copy.write_bytes(ref_path.read_bytes())
                 new_case["reference"] = ref_copy.name
             new_cases.append(new_case)
@@ -748,7 +755,7 @@ def print_summary(comparison: dict) -> None:
     print(header)
     print("-" * len(header))
     print(
-        f"{'clean (mic-dev)':<19} {pct(c_agg['onsetF1']):>8} {pct(c_agg['onsetF1At25ms']):>8} "
+        f"{'clean':<19} {pct(c_agg['onsetF1']):>8} {pct(c_agg['onsetF1At25ms']):>8} "
         f"{pct(c_agg['pitchF1']):>8} {'base':>9} {pct(c_agg['positionAccuracy']):>8} "
         f"{pct(c_agg['exactNoteF1']):>8} {'base':>9} {c_agg['extraNotes']:>6} {c_agg['missedNotes']:>6}"
     )
@@ -801,7 +808,7 @@ def main(argv=None) -> int:
         print(f"error: model file unavailable or empty: {model}", file=sys.stderr)
         return 2
 
-    print("Evaluating clean development suite...")
+    print("Evaluating original suite...")
     clean_report = evaluate_suite_full(command, args.source, model, args.timeout)
     bench.write_report(args.out / "clean-report.json", clean_report)
 

@@ -91,6 +91,20 @@ def midi_to_hz(midi, a4=440.0):
 
 
 def inspect_wav(path, allow_silence):
+    return validate_wav(path, allow_silence).duration
+
+
+@dataclass(frozen=True)
+class WavLayout:
+    tag: int
+    rate: int
+    sample_bytes: int
+    start: int
+    size: int
+    duration: float
+
+
+def validate_wav(path, allow_silence):
     """Check RIFF and data lengths before a decoder can pad a short read."""
     with path.open("rb") as stream:
         header = stream.read(12)
@@ -159,7 +173,7 @@ def inspect_wav(path, allow_silence):
                 has_signal = block.count(silence) != len(block)
         if not has_signal and not allow_silence:
             raise InvalidInput(f"{path}: WAV is digital silence but has reference notes")
-    return duration
+    return WavLayout(tag, rate, align, start, size, duration)
 
 
 @dataclass(frozen=True)

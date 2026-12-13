@@ -238,6 +238,10 @@ python -B tests/bench/mic_stress_test.py
 python -B tests/bench/mic_stress.py --cli build/studio-ml/choralim-cli.exe --model models/standard.onnx --source build/mic-dev --out build/mic-stress --seed 20261213
 ```
 
+The source can also be a local suite of Choralim floating-point WAV exports
+with per-take calibration profiles and reference notes. Keep profiles available
+at their source paths when replaying the generated suites.
+
 The stress tool generates five variations of the same takes under the ignored
 build directory. It measures quieter input, microphone EQ, room reflections,
 ambient noise and their combined effect against the original note labels.
