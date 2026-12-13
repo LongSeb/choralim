@@ -428,8 +428,8 @@ void MainComponent::projectFile(const juce::var& request, ExportCallback complet
         completion(exportResponse(exportCallback_ ? "Finish the current export first." : "Unknown project action.", false));
         return;
     }
-    if (!save && take_.hasTake()) {
-        completion(exportResponse("Close the current take before opening another project.", false));
+    if (!save && !take_.canOpenProject()) {
+        completion(exportResponse("Finish or close a take before opening another project.", false));
         return;
     }
 

@@ -1,176 +1,287 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-/* One insert in the existing Tap B lane. The chassis stays quiet when the
-   output is muted, even if a plug-in is loaded and ready to use. */
-.signal-schematic-band:has(.monitor-insert) {
-  min-height: min-content;
+/* The two taps share a compact input stage. The rack below belongs only to
+   the standalone app. Leave the DAW insert and browser preview untouched. */
+.has-monitor-rack .signal-schematic-band {
+  flex: 0 0 auto;
+  grid-template-columns: clamp(250px, 24vw, 310px) clamp(72px, 8vw, 116px) minmax(0, 1fr);
+  min-height: clamp(236px, 36vh, 340px);
+  border-bottom: 1px solid var(--border-emphasis);
+}
+.has-monitor-rack .input-stage-module {
+  padding: var(--space-4) var(--space-5);
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 0;
+  min-width: 0;
+}
+.has-monitor-rack .faceplate-head { padding-bottom: var(--space-2); }
+.has-monitor-rack .trim-control-deck {
+  padding: 0;
+  gap: var(--space-2);
+  flex-direction: row;
+}
+.has-monitor-rack .rotary-assembly { width: 120px; height: 120px; flex: none; }
+.has-monitor-rack .rotary-socket { width: 62px; height: 62px; }
+.has-monitor-rack .rotary-rim { width: 54px; height: 54px; padding: 3px; }
+.has-monitor-rack .rotary-scale-label { font-size: 14px; }
+.has-monitor-rack .trim-value-readout { font-size: 13px; padding: var(--space-1); }
+.has-monitor-rack .hpf-control-row { padding-top: var(--space-2); }
+.has-monitor-rack .schematic-fork-column { display: flex; }
+.has-monitor-rack .schematic-fork-svg { position: absolute; inset: 0; }
+.has-monitor-rack :is(.fork-trace-label, .fork-split-legend) { display: none; }
+.has-monitor-rack .tap-lane {
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+}
+.has-monitor-rack :is(.tap-header, .tap-identity) { gap: var(--space-2); }
+.has-monitor-rack .tap-route-title { font-size: 15px; }
+.has-monitor-rack .tap-metering-stage { gap: var(--space-2); }
+.has-monitor-rack .tap-readout-pair { align-items: center; gap: var(--space-4); }
+.has-monitor-rack .tap-readout-item { min-width: 96px; gap: 0; }
+.has-monitor-rack .tap-readout-val { font-size: 15px; }
+.has-monitor-rack .tap-bargraph-shell { gap: var(--space-1); }
+.has-monitor-rack .tap-bargraph-well { padding-block: 3px; }
+.has-monitor-rack .tap-bargraph-segments { height: 7px; }
+.has-monitor-rack .lane-di .tap-ledger {
+  margin-left: auto;
+  margin-right: var(--space-2);
+}
+.has-monitor-rack .lane-di .ledger-item:not(#tapADropsVal),
+.has-monitor-rack .lane-di .ledger-sep { display: none; }
+.has-monitor-rack .lane-monitor .pilot-jewel-btn { min-width: 116px; }
+.has-monitor-rack .lane-monitor .pilot-status-text { flex: 1; }
+.has-monitor-rack .lane-monitor .tap-ledger {
+  font-size: 11.5px;
+  letter-spacing: 0;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
 }
 
-/* Keep the readings and latency next to the meter and insert they describe. */
-.tap-lanes-column:has(.monitor-insert) .tap-lane {
-  gap: var(--space-3);
-}
-
-.tap-lanes-column:has(.monitor-insert) :is(.tap-header, .tap-ledger) {
-  margin-bottom: auto;
-}
-
-.lane-monitor:has(.monitor-insert) .pilot-jewel-btn {
-  min-width: 116px;
-}
-
-.lane-monitor:has(.monitor-insert) .pilot-status-text {
+.input-history {
   flex: 1;
+  height: 36px;
+  min-width: 0;
+  background: var(--timeline-wave-wash);
+  border-bottom: 1px solid var(--telemetry-di-wash);
 }
-
-@media (min-width: 860px) and (max-width: 1080px) {
-  .signal-schematic-band:has(.monitor-insert) {
-    grid-template-columns: 236px 96px minmax(0, 1fr);
-  }
-
-  .signal-schematic-band:has(.monitor-insert) .schematic-fork-column {
-    display: flex;
-  }
-
-  .signal-schematic-band:has(.monitor-insert) .input-stage-module {
-    padding: var(--space-4);
-    border-bottom: 0;
-    border-right: 1px solid var(--border-hairline);
-  }
+.input-history svg { display: block; width: 100%; height: 100%; }
+.input-history path { fill: var(--telemetry-di); fill-opacity: .28; }
+.input-history path + path { fill-opacity: .83; }
+.monitor-summary { display: grid; gap: var(--space-1); min-width: 0; }
+.monitor-summary-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-1);
+  font-size: 11px;
+  color: var(--ink-muted-elevated);
 }
+#monitorInsertName {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-primary);
+  font-weight: 500;
+  font-size: 14px;
+}
+.lane-monitor:not(.is-muted) #monitorInsertState { color: var(--accent-primary); }
 
 .monitor-insert {
-  container-type: inline-size;
-  min-width: 0;
-}
-
-.insert-face {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-4);
-  border: 1px solid var(--border-emphasis);
-  border-radius: var(--radius-sm);
-  background: var(--hw-faceplate-surface);
-  box-shadow: var(--hw-faceplate-highlight);
-}
-
-.insert-path {
-  width: 100%;
-  fill: none;
-  stroke: var(--ink-muted);
-  stroke-width: 1.5;
-  stroke-linejoin: round;
-}
-
-.insert-path path {
-  stroke: var(--border-emphasis);
-  transition: stroke var(--dur-instant) var(--ease-snap);
-}
-
-[data-route="direct"] .insert-through,
-[data-route="fx"] .insert-fx {
-  stroke: var(--ink-secondary);
-}
-
-.lane-monitor:not(.is-muted) [data-route="fx"] .insert-fx,
-.lane-monitor:not(.is-muted) [data-route="direct"] .insert-through {
-  stroke: var(--accent-primary);
-}
-
-.insert-display {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
-  padding-left: var(--space-4);
-  border-left: 1px solid var(--border-hairline);
-}
-
-.insert-state,
-.insert-note {
-  color: var(--ink-muted-elevated);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.lane-monitor:not(.is-muted) [data-route="fx"] .insert-state {
-  color: var(--accent-primary-soft);
-}
-
-.insert-name {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.insert-controls {
+  flex: 1 0 auto;
+  padding: var(--space-4) var(--space-5);
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  flex-direction: column;
+  gap: var(--space-3);
 }
-
-.insert-controls [data-action="editor"],
-.insert-controls [data-action="choose"] {
+.rack-header,
+.rack-notice,
+.rack-empty,
+.slot-top,
+.slot-body {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+.rack-header h2 {
+  margin: 0;
+  font: 600 16px var(--font-display);
+  letter-spacing: -.02em;
+}
+.rack-count {
+  color: var(--ink-muted-elevated);
+  margin-right: auto;
+  font-size: 11px;
+}
+.rack-header [data-action="choose"],
+.rack-header [aria-pressed="true"] {
   color: var(--accent-primary-soft);
-  border-color: var(--border-hairline-accent);
   background: var(--accent-primary-wash-subtle);
+  border-color: var(--border-hairline-accent);
 }
-
-.insert-controls [aria-pressed="true"] {
-  color: var(--ink-primary);
-  background: var(--surface-recessed);
-  border-color: var(--border-bright);
-  box-shadow: var(--hw-shadow-recess), inset 0 -2px var(--ink-secondary);
+.rack-header [data-action="choose"]::before {
+  content: "+";
+  font-size: 16px;
+  font-weight: 400;
 }
-
-.insert-controls .btn-hairline[aria-disabled="true"] {
+.rack-header [aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent-primary); }
+.rack-header button[aria-disabled="true"] {
   color: var(--ink-muted-elevated);
-  background: var(--surface-2);
   border-color: var(--border-hairline);
-  cursor: wait;
+  cursor: default;
+  background: var(--surface-2);
 }
-
-.insert-controls .btn-hairline:active:not([aria-disabled="true"]) {
-  box-shadow: var(--hw-shadow-recess);
-}
-
-.insert-note {
-  display: flex;
-  width: 100%;
-  justify-content: space-between;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
+.rack-notice { justify-content: space-between; }
 .insert-error {
-  margin-top: var(--space-2);
   color: var(--telemetry-warn);
   overflow-wrap: anywhere;
   user-select: text;
   max-height: 4.35em;
   overflow: auto;
 }
+.rack-empty {
+  justify-content: center;
+  gap: var(--space-4);
+  flex: 1;
+  min-height: 100px;
+  padding: var(--space-4);
+  background: var(--surface-recessed);
+  border-block: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+}
+.rack-empty svg {
+  stroke: var(--ink-muted-elevated);
+  stroke-width: 1.4;
+  fill: none;
+  flex: none;
+}
+.rack-empty strong { color: var(--ink-primary); font-size: 14px; font-weight: 500; }
+.rack-empty p { margin: var(--space-1) 0 0; }
+.rack-chain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.rack-chain:empty { display: none; }
+.rack-chain > li {
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-sm);
+  background: var(--hw-faceplate-surface);
+  box-shadow: var(--hw-faceplate-highlight);
+  min-width: 0;
+}
+.rack-chain > .is-off,
+.is-bypassed .rack-chain > li {
+  background: var(--surface-1);
+  border-color: var(--border-hairline);
+}
+.slot-top {
+  padding: 3px var(--space-2) 3px var(--space-3);
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--surface-recessed);
+  color: var(--ink-muted-elevated);
+  font-size: 11px;
+}
+.slot-number { letter-spacing: .05em; }
+.slot-delay { margin-left: auto; white-space: nowrap; font-size: 10px; }
+.slot-body { padding: var(--space-2); gap: var(--space-1); }
+.rack-chain button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: var(--radius-xs);
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.rack-chain button:hover:not([aria-disabled="true"]) {
+  background-color: var(--surface-4);
+  color: var(--ink-primary);
+}
+.rack-chain button:disabled { color: var(--ink-disabled); cursor: default; }
+.rack-chain button[aria-disabled="true"]:not(:disabled),
+.monitor-insert[aria-busy="true"] button { cursor: wait; }
+.rack-chain button[data-action="unload"]:hover { color: var(--telemetry-clip); }
+.rack-chain svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.rack-chain .slot-power {
+  min-width: 55px;
+  gap: var(--space-2);
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 600;
+}
+.slot-lamp {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-round);
+  background: var(--hw-jewel-off);
+  box-shadow: var(--hw-jewel-specular);
+}
+.rack-chain [aria-checked="true"] { color: var(--accent-primary-soft); }
+.rack-chain [aria-checked="true"] .slot-lamp {
+  background: var(--hw-jewel-accent);
+  box-shadow: var(--hw-jewel-specular), var(--hw-jewel-accent-halo);
+}
+.rack-chain .slot-open {
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--space-1) var(--space-2);
+  gap: 3px;
+}
+.slot-open bdi {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-primary);
+  font: 600 15px/1.35 var(--font-display);
+  letter-spacing: -.015em;
+}
+.slot-open span { font-size: 11px; color: var(--accent-primary-soft); }
+.is-bypassed .slot-open bdi,
+.is-off .slot-open bdi { color: var(--ink-secondary); }
+.is-bypassed .slot-power { color: var(--ink-muted-elevated); }
+.is-bypassed .slot-power .slot-lamp {
+  background: var(--hw-jewel-off);
+  box-shadow: var(--hw-jewel-specular);
+}
 
-@container (max-width: 560px) {
-  .insert-face {
-    grid-template-columns: 40px minmax(0, 1fr);
-    gap: var(--space-3);
-    padding: var(--space-3);
-  }
+@media (min-height: 850px) {
+  .has-monitor-rack .input-history { height: 54px; }
+  .has-monitor-rack .tap-readout-val { font-size: 17px; }
+  .has-monitor-rack .tap-readout-item { min-width: 112px; }
+  .slot-top { padding: var(--space-2) var(--space-4); }
+  .slot-body { padding: var(--space-4) var(--space-3); }
+  .slot-open bdi { font-size: 17px; }
+}
 
-  .insert-display {
-    padding-left: var(--space-3);
-  }
-
-  .insert-controls {
-    grid-column: 1 / -1;
-  }
+@media (max-width: 1060px) {
+  .has-monitor-rack .signal-schematic-band { grid-template-columns: 244px 56px minmax(0, 1fr); }
+  .has-monitor-rack .input-stage-module { padding: var(--space-3); }
+  .has-monitor-rack .tap-route-dest { display: none; }
+  .has-monitor-rack .tap-lane { padding-inline: var(--space-3); }
+  .has-monitor-rack .tap-readout-pair { gap: var(--space-2); }
+  .monitor-insert { padding-inline: var(--space-3); }
+  .rack-chain { gap: var(--space-2); }
+}
+@media (max-height: 710px) {
+  .has-monitor-rack .tap-lane { gap: var(--space-1); padding-block: var(--space-2); }
+  .monitor-insert { gap: var(--space-2); padding-block: var(--space-2); }
+  .rack-chain { row-gap: var(--space-2); }
+  .slot-body { padding-block: var(--space-1); }
+}
+@media (max-width: 740px) {
+  .has-monitor-rack .signal-schematic-band { grid-template-columns: minmax(0, 1fr); }
+  .has-monitor-rack .schematic-fork-column { display: none; }
+  .has-monitor-rack .input-stage-module { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .rack-chain { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+  .rack-header { flex-wrap: wrap; }
 }

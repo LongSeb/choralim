@@ -134,15 +134,29 @@ public:
 
     [[nodiscard]] juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager_; }
 
-    // ---- Tap B live monitor effect (message thread) -------------------------------------------
-    /// Loads an explicit VST3 path into the crash-isolated choralim-plugin-host helper. The wet
-    /// signal is heard only while setMonitorEnabled(true); the monitor mute always wins.
+    // ---- Tap B live monitor effect chain (message thread) -------------------------------------
+    /// Appends an explicit VST3 path to the crash-isolated choralim-plugin-host chain (up to 6
+    /// serial slots). The wet signal is heard only while setMonitorEnabled(true); the monitor mute
+    /// always wins.
     void loadMonitorPlugin(const juce::File& path);
+    /// Removes all loaded effects from the chain.
     void unloadMonitorPlugin();
+    /// Removes a single effect by zero-based slot index without resetting other slots.
+    void unloadMonitorPlugin(int slotIndex);
+    /// Sets global monitor chain bypass (Ctrl+Shift+B), preserving per-slot bypass states.
     void bypassMonitorPlugin(bool bypassed);
-    void showMonitorPluginEditor();
-    /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, latencySamples, error,
-    ///  editorVisible, lateBlocks, processedBlocks}
+    /// Sets per-slot bypass for a single zero-based slot index.
+    void bypassMonitorPluginSlot(int slotIndex, bool bypassed);
+    /// Opens the native editor window for zero-based `slotIndex` (defaults to 0).
+    void showMonitorPluginEditor(int slotIndex = 0);
+    /// Moves the effect at zero-based `fromIndex` to `toIndex` without losing plugin state.
+    void moveMonitorPlugin(int fromIndex, int toIndex);
+    /// Clears any non-fatal monitor error without unloading loaded slots.
+    void clearMonitorError();
+    [[nodiscard]] int monitorPluginSlotCount() const noexcept;
+    /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, pipelineSamples,
+    ///  latencySamples, error, editorVisible, lateBlocks, processedBlocks,
+    ///  maxSlots:6, slots:[{name, path, bypassed, latencySamples, editorVisible}]}
     [[nodiscard]] juce::var monitorPluginState() const;
     [[nodiscard]] double monitorInsertDelayMs() const noexcept;
 

@@ -65,6 +65,99 @@
   background: linear-gradient(to right, var(--border-bright) 1px, transparent 1px)
               left bottom / var(--grid-width) 5px repeat-x;
 }
+/* The bar controls live with the whole song, above the zoomable tracks. */
+#tabMap .tab-map-caption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: var(--space-2);
+}
+#tabMap .tab-map-caption > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#tabMap .tab-map-caption > span:last-child { text-align: right; }
+.bar-nav, .bar-nav label, .section-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.bar-nav button, .bar-nav input, .bar-nav select, .section-nav button, .section-nav select {
+  height: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 12px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-emphasis);
+  cursor: pointer;
+}
+.bar-nav input {
+  width: 42px;
+  appearance: textfield;
+  color: var(--accent-primary-soft);
+  text-align: center;
+  cursor: text;
+  user-select: text;
+}
+.bar-nav input::-webkit-inner-spin-button { appearance: none; }
+.bar-nav label span { min-width: 5ch; }
+.bar-nav button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+}
+.bar-nav button svg { width: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.bar-nav button:disabled { opacity: .35; cursor: default; }
+.bar-nav button:enabled:hover, .bar-nav select:hover, .bar-nav input:hover,
+.section-nav button:enabled:hover, .section-nav select:enabled:hover { background: var(--surface-4); }
+.bar-nav select, .section-nav select { padding: 0 3px; color-scheme: dark; }
+.bar-window { min-width: 12ch; text-align: center; color: var(--ink-secondary); }
+.tab-map-window { min-width: 3px; }
+[data-phase="ready"] #scoreTrack::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: var(--bar-start);
+  width: var(--active-width);
+  pointer-events: none;
+  background: var(--accent-primary-wash);
+  box-shadow: inset 0 2px var(--accent-primary);
+}
+#workspace-tablature [data-phase="ready"] #scoreTrack.compressed {
+  background-size: var(--bar-interval) 100%;
+}
+@media (max-height: 670px) {
+  #tabMap .tab-map-lane { height: 26px; }
+}
+@media (max-width: 860px) {
+  #tabMap .tab-map-caption { gap: 4px; font-size: 10px; }
+}
+#tabMap .tab-map-caption:has(.section-nav:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+}
+.section-nav {
+  margin-inline-start: 6px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border-emphasis);
+}
+.section-nav select { width: clamp(112px, 13vw, 196px); text-overflow: ellipsis; }
+.section-nav button { min-width: 74px; font-family: var(--font-sans); }
+.section-nav :disabled { color: var(--ink-muted-elevated); cursor: default; }
+.tab-map-sections { stroke: var(--accent-primary-soft); opacity: .8; }
+#sectionDialog { width: min(385px, 90vw); }
+#sectionDialog h2 { color: var(--ink-primary); font-size: 17px; margin: 0 0 16px; }
+#sectionDialog label { display: grid; gap: 6px; }
+#sectionDialog input { width: 100%; user-select: text; }
+#sectionDialog p { font-size: 13px; line-height: 1.5; min-height: 3em; margin: 10px 0; }
+#sectionDialog form > div { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+#sectionDialog button:first-child { margin-right: auto; color: var(--telemetry-warn); }
+@media (max-width: 1150px) {
+  #tabMap .tab-map-caption:has(.section-nav:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto auto; }
+  #tabMap .section-nav:not([hidden]) + span { display: none; }
+}
 #scoreNotes { cursor: crosshair; }
 #insertPreview {
   position: absolute;
@@ -154,6 +247,48 @@
 #tabTools { display: flex; align-items: center; gap: var(--space-2); }
 #tabFileTools, #workspace-record .subbar-right { gap: var(--space-2); }
 #recordProject, #tabProject { font-size: 12px; min-width: 99px; }
+.workspace-subbar .project-open, .workspace-subbar .project-close {
+  font-size: 12px;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+#takeConfirm { width: min(90vw, 460px); }
+#takeConfirm #discardText { overflow-wrap: anywhere; }
+#takeConfirm > div { flex-wrap: wrap; }
+@media (max-width: 1140px) {
+  #tabFileTools, #tabTools, #workspace-record .subbar-right { gap: 4px; }
+  #tabFileTools button, #workspace-record .subbar-right button { padding-inline: 6px; min-width: 0; }
+  #tabTools button { font-size: 12px; }
+  #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) .subbar-sep,
+  #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) #tabTitle,
+  #workspace-tablature .take-picker:not([hidden]) ~ .subbar-desc { display: none; }
+}
+.take-picker {
+  flex: 0 1 auto;
+  min-width: 92px;
+  width: clamp(120px, 17vw, 242px);
+  max-width: 100%;
+  height: 30px;
+  padding-inline: 8px 4px;
+  text-overflow: ellipsis;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-primary);
+  background: var(--surface-1);
+  border: 1px solid var(--border-bright);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.take-picker:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.take-picker:not([hidden]) ~ .subbar-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1100px) {
+  .take-picker:not([hidden]) ~ .subbar-desc,
+  #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) .subbar-sep { display: none; }
+  #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) { gap: 8px; }
+}
+@media (max-width: 910px) {
+  #workspace-tablature .subbar-left:has(.take-picker:not([hidden])) #tabTitle { display: none; }
+}
 .project-name {
   min-width: 0;
   max-width: 55%;

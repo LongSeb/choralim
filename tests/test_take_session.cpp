@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <thread>
@@ -556,7 +557,12 @@ TEST_CASE("A saved project reopens offline with the edited audio, voicings, timi
     REQUIRE(saved.wasOk());
     session.markProjectSaved("Demo.choralim");
     CHECK_FALSE(session.projectDirty());
-    REQUIRE_THROWS(session.openProject(ca::TakeProject::read(file.getFile()), "Other.choralim"));
+    session.openProject(ca::TakeProject::read(file.getFile()), "Other.choralim");
+    CHECK(session.state()["takes"].size() == 2);
+    CHECK(session.state()["projectName"].toString() == "Other.choralim");
+    auto select = request("selectTake");
+    select.getDynamicObject()->setProperty("takeId", before["takeId"]);
+    CHECK(send(select)["projectName"].toString() == "Demo.choralim");
     CHECK(transport.copySamples() == samples);
     CHECK(mark("b")["error"].toString().isEmpty());
     CHECK(session.projectDirty());
@@ -593,4 +599,139 @@ TEST_CASE("A saved project reopens offline with the edited audio, voicings, timi
     REQUIRE(removed["notes"].size() == 1);
     CHECK(reopened.projectDirty());
     CHECK(reopened.command(request("undo"), {}, 0, false)["ascii"] == before["ascii"]);
+}
+
+TEST_CASE("Alternate takes keep audio, positions, tuning, tempo and edit history independent", "[take][session]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(juce::String(json)), calibration, 48000, true);
+    };
+    auto make = [](int rate, bool seven) {
+        ca::TakeProject take;
+        take.sampleRate = rate;
+        take.profile = cc::makeDefaultGuitarProfile(seven ? cc::Tuning::fromPreset("drop-a-7") : cc::Tuning{});
+        take.samples.assign(static_cast<std::size_t>(rate * 2), seven ? -0.1f : 0.3f);
+        return take;
+    };
+    session.openProject(make(48000, true), "Verse.choralim");
+    REQUIRE(send(R"({"action":"insert","onsetSec":0.3,"offsetSec":0.5,"stringNumber":7,"fret":2})")["notes"].size() == 1);
+    send(R"({"action":"rhythm","beatsPerBar":3,"bpm":96,"enabled":false})");
+    send(R"({"action":"trim","startSec":0.2,"endSec":1.5})");
+    const auto edited = transport.copySamples();
+    REQUIRE(edited.size() == 62400);
+    auto seek = send(R"({"action":"seek","seconds":0.6})");
+    CHECK_FALSE(seek.hasProperty("notes"));
+    CHECK_FALSE(seek.hasProperty("waveform"));
+    REQUIRE(static_cast<bool>(send(R"({"action":"play"})")["playing"]));
+    auto broken = make(44100, false);
+    broken.samples[9] = std::numeric_limits<float>::quiet_NaN();
+    REQUIRE_THROWS(session.openProject(std::move(broken), "Bad.choralim"));
+    CHECK(transport.isPlaying());
+    CHECK(transport.copySamples() == edited);
+    CHECK(session.state()["takes"].size() == 1);
+    CHECK(session.projectDirty());
+    session.openProject(make(44100, false), "Second.choralim");
+    REQUIRE_FALSE(transport.isPlaying());
+    CHECK(session.hasUnsavedTakes());
+    CHECK_FALSE(session.projectDirty());
+    CHECK(session.state()["takes"].size() == 2);
+    send(R"({"action":"clear"})");
+    send(R"({"action":"selectTake","takeId":1})");
+    CHECK(session.projectDirty());
+    CHECK(transport.copySamples() == edited);
+    CHECK(transport.positionSample() == 28800);
+    REQUIRE(static_cast<bool>(send(R"({"action":"play"})")["playing"]));
+    const auto blank = send(R"({"action":"selectTake","takeId":0})");
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(transport.sampleCount() == 0);
+    CHECK(blank["takes"].size() == 1);
+    CHECK(blank["phase"].toString() == "empty");
+    CHECK(session.hasUnsavedTakes());
+    CHECK_FALSE(session.projectDirty());
+    CHECK(transport.bpm() == 96);
+
+    session.openProject(make(44100, false), "Chorus.choralim");
+    const auto chorus = transport.copySamples();
+    CHECK_FALSE(session.projectDirty());
+    CHECK(session.hasUnsavedTakes());
+    CHECK_FALSE(static_cast<bool>(session.state()["canUndo"]));
+    CHECK(send(R"({"action":"selectTake","takeId":1234})")["error"].toString().isNotEmpty());
+    CHECK(transport.copySamples() == chorus);
+    for (int i = 0; i < 3; ++i) {
+        const auto verse = send(R"({"action":"selectTake","takeId":1})");
+        CHECK(verse["notes"].size() == 1);
+        CHECK(verse["strings"].size() == 7);
+        CHECK(verse["projectName"].toString() == "Verse.choralim");
+        CHECK(static_cast<bool>(verse["canUndo"]));
+        CHECK(transport.copySamples() == edited);
+        CHECK(transport.positionSample() == 28800);
+        CHECK(transport.bpm() == 96);
+        CHECK(transport.beatsPerBar() == 3);
+        CHECK(session.projectDirty());
+        CHECK(send(R"({"action":"clear","expectedTakeId":3})")["error"].toString().isNotEmpty());
+        CHECK(session.hasTake());
+        const auto next = send(R"({"action":"selectTake","takeId":3})");
+        CHECK(next["strings"].size() == 6);
+        CHECK(next["notes"].size() == 0);
+        CHECK(transport.copySamples() == chorus);
+        CHECK(transport.sampleRate() == 44100);
+        CHECK(transport.bpm() == 120);
+        CHECK_FALSE(session.projectDirty());
+    }
+    send(R"({"action":"clear"})");
+    CHECK(session.hasUnsavedTakes());
+    send(R"({"action":"selectTake","takeId":1})");
+    send(R"({"action":"undo"})");
+    CHECK(transport.copySamples() == make(48000, true).samples);
+    session.markProjectSaved("Verse 2.choralim");
+    CHECK_FALSE(session.hasUnsavedTakes());
+    send(R"({"action":"redo"})");
+    CHECK(transport.copySamples() == edited);
+    CHECK(session.hasUnsavedTakes());
+}
+
+TEST_CASE("Three-minute scores retain the last bar and enforce the session take limit", "[take][session]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(juce::String(json)), calibration, 48000, true);
+    };
+    ca::TakeProject take;
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    take.sampleRate = 8000;
+    take.samples.assign(180 * 8000, 0.0f);
+    take.samples.back() = 0.75f;
+    session.openProject(take, "Long song");
+    CHECK(session.state()["waveform"].size() == 7200);
+    CHECK(send(R"({"action":"section","bar":91,"name":"Past end"})")["error"].toString().isNotEmpty());
+    CHECK(send(R"({"action":"section","bar":90,"name":"Outro"})")["sections"].size() == 1);
+    auto renamed = send(R"({"action":"section","bar":90,"name":"End"})");
+    CHECK(renamed["sections"][0]["name"].toString() == "End");
+    CHECK(session.projectDirty());
+    send(R"({"action":"trim","startSec":0,"endSec":42})");
+    CHECK(session.snapshotForProject().sections.at(90) == "End");
+    send(R"({"action":"undo"})");
+    const auto result = send(R"({"action":"insert","onsetSec":179.5,"offsetSec":180,"stringNumber":2,"fret":13})");
+    REQUIRE(result["notes"].size() == 1);
+    const auto saved = session.snapshotForProject();
+    CHECK(saved.samples == take.samples);
+    CHECK(saved.notes.front().offsetSec == 180.0);
+    for (int n = 1; n < 6; ++n) {
+        REQUIRE(send(R"({"action":"selectTake","takeId":0})")["phase"].toString() == "empty");
+        session.openProject(take, "Another take");
+    }
+    CHECK_FALSE(static_cast<bool>(session.state()["canAddTake"]));
+    CHECK_FALSE(session.canOpenProject());
+    REQUIRE_THROWS(session.openProject(take, "Seventh.choralim"));
+    CHECK(send(R"({"action":"selectTake","takeId":0})")["error"].toString().isNotEmpty());
+    REQUIRE(send(R"({"action":"selectTake","takeId":1})")["takes"].size() == 6);
+    CHECK(session.snapshotForProject().samples == saved.samples);
+    CHECK(session.state()["notes"].size() == 1);
+    CHECK(session.snapshotForProject().sections.at(90) == "End");
+    CHECK(send(R"({"action":"section","bar":90,"name":""})")["sections"].size() == 0);
 }

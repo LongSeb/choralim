@@ -87,8 +87,8 @@ public:
         confirmingQuit_ = true;
         juce::NativeMessageBox::showAsync(juce::MessageBoxOptions()
             .withAssociatedComponent(mainWindow_.get())
-            .withTitle("Discard this take?")
-            .withMessage("This take has unsaved changes. Choose Keep working and save the project to keep your recording and tab together.")
+            .withTitle("Discard unsaved takes?")
+            .withMessage("Each take is saved separately. Choose Keep working to save any unsaved recordings and tab edits before quitting.")
             .withButton("Keep working")
             .withButton("Discard and quit"), [this](int button) {
                 confirmingQuit_ = false;

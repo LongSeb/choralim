@@ -4,10 +4,10 @@
 //
 // Choralim Studio spawns this helper with `--session <id>`, creates the shared-memory block
 // (choralim/host/MonitorIpcProtocol.h) and sends control commands through its mailbox. The worker
-// loads exactly one VST3 effect from an explicit path, runs it on a dedicated real-time thread fed
-// by shared memory from the studio's audio callback, and can show the plugin's own editor.
-// A third-party crash here only takes down the monitor bus: Tap A Dry DI capture lives in the
-// studio process and never depends on this one.
+// hosts an ordered serial chain of up to 6 VST3 effects from explicit paths, runs them on one
+// dedicated real-time thread fed by shared memory from the studio's audio callback, and can show
+// each effect's native editor. A third-party crash here only takes down the monitor bus: Tap A Dry
+// DI capture lives in the studio process and never depends on this one.
 //
 // Threads in this process
 //  * message thread : JUCE dispatch loop. Command mailbox, plugin load/prepare/unload, editor
@@ -38,8 +38,11 @@ void initialiseMacApplication();
 #  include <juce_gui_basics/juce_gui_basics.h>
 #  include <choralim/host/MonitorSharedMemory.h>
 #  include <algorithm>
+#  include <array>
 #  include <atomic>
+#  include <cmath>
 #  include <memory>
+#  include <vector>
 #  define CHORALIM_WORKER_HOSTS_PLUGINS 1
 #else
 #  define CHORALIM_WORKER_HOSTS_PLUGINS 0
@@ -49,7 +52,7 @@ namespace {
 
 constexpr std::string_view kToolName = "choralim-plugin-host";
 constexpr std::string_view kProtocolName = "choralim.plugin-host";
-constexpr int kProtocolVersion = 2;
+constexpr int kProtocolVersion = 3;
 
 constexpr int kExitOk = 0;
 constexpr int kExitFailure = 1;
@@ -87,7 +90,7 @@ void printProtocol()
                 kProtocolVersion,
                 static_cast<unsigned>(choralim::host::kMonitorShmVersion),
                 choralim::core::kVersionString,
-                CHORALIM_WORKER_HOSTS_PLUGINS ? "\"vst3\",\"editor\",\"shared-memory-audio\"" : "");
+                CHORALIM_WORKER_HOSTS_PLUGINS ? "\"vst3\",\"editor\",\"shared-memory-audio\",\"serial-chain\"" : "");
 }
 
 #if CHORALIM_WORKER_HOSTS_PLUGINS
@@ -129,6 +132,7 @@ public:
     explicit MonitorWorker(MonitorSharedChannel& channel)
         : shm_(*channel.block())
     {
+        slots_.reserve(kMonitorMaxSlots);
         lastCommandSeq_ = 0;
         publish(MonitorStatusCode::Empty);
         audioThread_ = std::make_unique<AudioThread>(*this);
@@ -142,10 +146,7 @@ public:
         lifetime_.reset();
         stopTimer();
         parkAudio();
-        closeEditor();
-        if (plugin_ != nullptr)
-            plugin_->releaseResources();
-        plugin_.reset();
+        releaseDetachedSlots(slots_);
 
         if (audioThread_ != nullptr) {
             audioThread_->signalThreadShouldExit();
@@ -154,6 +155,26 @@ public:
     }
 
 private:
+    struct Slot {
+        std::unique_ptr<juce::AudioPluginInstance> plugin;
+        juce::String name;
+        juce::String path;
+        bool bypassed = false;
+        int mainInputChannels = 0;
+        int mainOutputChannels = 0;
+        int totalChannels = 2;
+        int latencySamples = 0;
+
+        // Pre-allocated on the message thread (off audio path or while audio is parked).
+        juce::AudioBuffer<float> buffer;
+        juce::MidiBuffer midi;
+
+        // Message thread only.
+        std::unique_ptr<juce::AudioProcessorEditor> editor;
+        std::unique_ptr<EditorWindow> window;
+        std::shared_ptr<int> alive = std::make_shared<int>(0);
+    };
+
     //==========================================================================================
     // Audio thread
     class AudioThread final : public juce::Thread {
@@ -222,32 +243,74 @@ private:
     /// Audio thread, only while the message thread has published workerReadyForAudio.
     bool processAudio(int numSamples) noexcept
     {
-        auto* plugin = plugin_.get();
-        if (plugin == nullptr || preparedBlockSize_ <= 0)
+        if (slots_.empty() || preparedBlockSize_ <= 0)
             return false;
 
-        const juce::ScopedTryLock pluginLock(plugin->getCallbackLock());
-        if (!pluginLock.isLocked() || plugin->isSuspended())
-            return false;
-
-        const int numChannels = buffer_.getNumChannels();
         for (int offset = 0; offset < numSamples; offset += preparedBlockSize_) {
             const int n = std::min(preparedBlockSize_, numSamples - offset);
-            buffer_.setSize(numChannels, n, false, false, true); // never reallocates (n <= prepared)
-            buffer_.clear();
-            for (int ch = 0; ch < mainInputChannels_; ++ch)
-                buffer_.copyFrom(ch, 0, shm_.inputMono + offset, n);
+            const auto bytes = static_cast<std::size_t>(n) * sizeof(float);
+            std::memcpy(busL_.data(), shm_.inputMono + offset, bytes);
+            std::memcpy(busR_.data(), shm_.inputMono + offset, bytes);
+            bool busIsMono = true;
 
-            midi_.clear();
-            plugin->processBlock(buffer_, midi_);
+            for (const auto& slotPtr : slots_) {
+                if (slotPtr == nullptr || slotPtr->bypassed || slotPtr->plugin == nullptr)
+                    continue;
 
-            const float* left = buffer_.getReadPointer(0);
-            const float* right = buffer_.getReadPointer(mainOutputChannels_ > 1 ? 1 : 0);
+                auto& slot = *slotPtr;
+                auto* plugin = slot.plugin.get();
+                const juce::ScopedTryLock pluginLock(plugin->getCallbackLock());
+                if (!pluginLock.isLocked() || plugin->isSuspended())
+                    return false;
+
+                // Never reallocates: slot.totalChannels and preparedBlockSize_ were allocated in prepareSlot().
+                slot.buffer.setSize(slot.totalChannels, n, false, false, true);
+                slot.buffer.clear();
+
+                if (slot.mainInputChannels == 1) {
+                    float* dst = slot.buffer.getWritePointer(0);
+                    if (busIsMono) {
+                        std::memcpy(dst, busL_.data(), bytes);
+                    } else {
+                        for (int i = 0; i < n; ++i) {
+                            const auto idx = static_cast<std::size_t>(i);
+                            dst[i] = 0.5f * (busL_[idx] + busR_[idx]);
+                        }
+                    }
+                } else if (slot.mainInputChannels >= 2) {
+                    std::memcpy(slot.buffer.getWritePointer(0), busL_.data(), bytes);
+                    std::memcpy(slot.buffer.getWritePointer(1), busR_.data(), bytes);
+                }
+
+                slot.midi.clear();
+                plugin->processBlock(slot.buffer, slot.midi);
+
+                const float* ch0 = slot.buffer.getReadPointer(0);
+                if (slot.mainOutputChannels == 1) {
+                    for (int i = 0; i < n; ++i) {
+                        const auto idx = static_cast<std::size_t>(i);
+                        const float s = sanitizeMonitorInternalSample(ch0[i]);
+                        busL_[idx] = s;
+                        busR_[idx] = s;
+                    }
+                    busIsMono = true;
+                } else {
+                    const float* ch1 = slot.buffer.getReadPointer(1);
+                    for (int i = 0; i < n; ++i) {
+                        const auto idx = static_cast<std::size_t>(i);
+                        busL_[idx] = sanitizeMonitorInternalSample(ch0[i]);
+                        busR_[idx] = sanitizeMonitorInternalSample(ch1[i]);
+                    }
+                    busIsMono = false;
+                }
+            }
+
             float* outL = shm_.outputLeft + offset;
             float* outR = shm_.outputRight + offset;
             for (int i = 0; i < n; ++i) {
-                outL[i] = sanitizeMonitorSample(left[i]);
-                outR[i] = sanitizeMonitorSample(right[i]);
+                const auto idx = static_cast<std::size_t>(i);
+                outL[i] = sanitizeMonitorSample(busL_[idx]);
+                outR[i] = sanitizeMonitorSample(busR_[idx]);
             }
         }
         return true;
@@ -264,8 +327,18 @@ private:
 
     void unparkAudio() noexcept
     {
-        if (plugin_ != nullptr && preparedBlockSize_ > 0)
+        if (!slots_.empty() && preparedBlockSize_ > 0)
             shm_.workerReadyForAudio.store(1u, std::memory_order_seq_cst);
+    }
+
+    [[nodiscard]] static double sanitizeSampleRate(double sampleRate) noexcept
+    {
+        return (std::isfinite(sampleRate) && sampleRate >= 8000.0 && sampleRate <= 768000.0) ? sampleRate : 48000.0;
+    }
+
+    [[nodiscard]] static int sanitizeMaxBlock(std::uint32_t maxBlock) noexcept
+    {
+        return static_cast<int>(std::clamp<std::uint32_t>(maxBlock, 16u, kMonitorMaxBlockSamples));
     }
 
     void timerCallback() override
@@ -278,8 +351,20 @@ private:
                 return;
             }
             // Effects may change their reported latency after a preset / parameter change.
-            if (plugin_ != nullptr && preparedBlockSize_ > 0 && plugin_->getLatencySamples() != publishedLatency_)
-                publishCurrent();
+            if (!slots_.empty() && preparedBlockSize_ > 0) {
+                bool latencyChanged = false;
+                for (const auto& slot : slots_) {
+                    if (slot != nullptr && slot->plugin != nullptr) {
+                        const int current = std::max(0, slot->plugin->getLatencySamples());
+                        if (current != slot->latencySamples) {
+                            slot->latencySamples = current;
+                            latencyChanged = true;
+                        }
+                    }
+                }
+                if (latencyChanged)
+                    publishCurrent();
+            }
         }
 
         const std::uint64_t seq = shm_.commandSeq.load(std::memory_order_acquire);
@@ -291,6 +376,9 @@ private:
         const double sampleRate = shm_.sampleRate;
         const std::uint32_t maxBlock = shm_.maxBlockSize;
         const std::uint32_t generation = shm_.streamGeneration;
+        const std::uint32_t slotIndex = shm_.commandSlotIndex;
+        const std::uint32_t targetSlotIndex = shm_.commandTargetSlotIndex;
+        const std::uint32_t flag = shm_.commandFlag;
         const std::string path = readCString(shm_.commandPluginPath, sizeof(shm_.commandPluginPath));
         const std::uint64_t previousSeq = lastCommandSeq_;
         lastCommandSeq_ = seq;
@@ -303,14 +391,19 @@ private:
                 load(juce::String::fromUTF8(path.c_str()), sampleRate, maxBlock, generation, previousSeq);
                 break;
             case MonitorCommandType::UnloadPlugin:
-                unload();
+                unload(slotIndex);
                 break;
             case MonitorCommandType::ShowEditor:
-                showEditor();
+                showEditor(slotIndex);
                 break;
             case MonitorCommandType::HideEditor:
-                closeEditor();
-                publishCurrent();
+                hideEditor(slotIndex);
+                break;
+            case MonitorCommandType::SetSlotBypass:
+                setSlotBypass(slotIndex, flag != 0u);
+                break;
+            case MonitorCommandType::MoveSlot:
+                moveSlot(slotIndex, targetSlotIndex);
                 break;
             case MonitorCommandType::Shutdown:
                 publishCurrent();
@@ -325,22 +418,29 @@ private:
 
     void applyStreamFormat(double sampleRate, std::uint32_t maxBlock, std::uint32_t generation) noexcept
     {
-        sampleRate_ = (std::isfinite(sampleRate) && sampleRate >= 8000.0 && sampleRate <= 768000.0) ? sampleRate : 48000.0;
-        maxBlock_ = static_cast<int>(std::clamp<std::uint32_t>(maxBlock, 16u, kMonitorMaxBlockSamples));
+        sampleRate_ = sanitizeSampleRate(sampleRate);
+        maxBlock_ = sanitizeMaxBlock(maxBlock);
         generation_ = generation;
     }
 
     void configure(double sampleRate, std::uint32_t maxBlock, std::uint32_t generation)
     {
         applyStreamFormat(sampleRate, maxBlock, generation);
-        if (plugin_ != nullptr) {
+        if (!slots_.empty()) {
+            juce::String error;
+            std::vector<std::unique_ptr<Slot>> failed;
             parkAudio();
-            if (!preparePlugin()) {
-                failAndUnload("The effect could not be prepared for " + juce::String(sampleRate_, 0)
-                              + " Hz / " + juce::String(maxBlock_) + " samples.");
+            reprepareExistingSlotsLocked(failed, error);
+            preparedBlockSize_ = slots_.empty() ? 0 : maxBlock_;
+            preparedGeneration_ = slots_.empty() ? 0u : generation_;
+            unparkAudio();
+            releaseDetachedSlots(failed);
+            if (slots_.empty() && error.isNotEmpty()) {
+                publish(MonitorStatusCode::Error, error);
                 return;
             }
-            unparkAudio();
+            publishCurrent(error);
+            return;
         }
         publishCurrent();
     }
@@ -348,24 +448,25 @@ private:
     void load(const juce::String& path, double sampleRate, std::uint32_t maxBlock, std::uint32_t generation,
               std::uint64_t previousSeq)
     {
-        applyStreamFormat(sampleRate, maxBlock, generation);
-        parkAudio();
-        closeEditor();
-        if (plugin_ != nullptr)
-            plugin_->releaseResources();
-        plugin_.reset();
-        preparedBlockSize_ = 0;
-        name_.clear();
-        path_ = path;
+        const juce::File file(path);
+        const juce::String fallbackName = file.getFileNameWithoutExtension();
 
         // Status "loading" acknowledges nothing yet; the studio waits for the final status.
+        // Existing slots remain parked-free and active while the new plugin is probed and prepared.
         publish(MonitorStatusCode::Loading, {}, previousSeq);
 
-        const juce::File file(path);
-        if (path.isEmpty() || !file.exists() || !file.hasFileExtension("vst3")) {
-            failAndUnload("Select an installed VST3 effect.");
+        if (slots_.size() >= kMonitorMaxSlots) {
+            failAppend("Monitor chain is full (maximum 6 effects).", fallbackName, path);
             return;
         }
+
+        if (path.isEmpty() || !file.exists() || !file.hasFileExtension("vst3")) {
+            failAppend("Select an installed VST3 effect.", fallbackName, path);
+            return;
+        }
+
+        const double targetRate = sanitizeSampleRate(sampleRate);
+        const int targetBlock = sanitizeMaxBlock(maxBlock);
 
         juce::VST3PluginFormat format;
         juce::OwnedArray<juce::PluginDescription> types;
@@ -379,31 +480,59 @@ private:
             }
         }
         if (chosen == nullptr) {
-            failAndUnload(types.isEmpty() ? "This file does not contain a VST3 effect."
-                                          : "This VST3 is an instrument, not an audio effect.");
+            failAppend(types.isEmpty() ? "This file does not contain a VST3 effect."
+                                       : "This VST3 is an instrument, not an audio effect.",
+                       fallbackName,
+                       path);
             return;
         }
 
         juce::String error;
-        plugin_ = format.createInstanceFromDescription(*chosen, sampleRate_, maxBlock_, error);
-        if (plugin_ == nullptr) {
-            failAndUnload(error.isNotEmpty() ? error : juce::String("The effect could not be opened."));
+        auto instance = format.createInstanceFromDescription(*chosen, targetRate, targetBlock, error);
+        if (instance == nullptr) {
+            failAppend(error.isNotEmpty() ? error : juce::String("The effect could not be opened."),
+                       fallbackName,
+                       path);
             return;
         }
 
-        name_ = plugin_->getName().isNotEmpty() ? plugin_->getName() : chosen->name;
-        if (!configureBuses() || !preparePlugin()) {
-            failAndUnload("The effect does not accept a mono or stereo guitar input.");
+        auto slot = std::make_unique<Slot>();
+        slot->name = instance->getName().isNotEmpty() ? instance->getName() : chosen->name;
+        slot->path = path;
+        slot->plugin = std::move(instance);
+
+        if (!configureSlotBuses(*slot->plugin) || !prepareSlot(*slot, targetRate, targetBlock)) {
+            slot->plugin->releaseResources();
+            failAppend("The effect does not accept a mono or stereo guitar input.", slot->name, path);
             return;
         }
 
+        const bool wasEmpty = slots_.empty();
+        const bool formatChanged = !wasEmpty && (std::abs(targetRate - sampleRate_) > 0.5 || targetBlock != maxBlock_);
+        juce::String warning;
+        std::vector<std::unique_ptr<Slot>> failedExisting;
+
+        parkAudio();
+        if (wasEmpty || formatChanged) {
+            sampleRate_ = targetRate;
+            maxBlock_ = targetBlock;
+        }
+        if (formatChanged)
+            reprepareExistingSlotsLocked(failedExisting, warning);
+        generation_ = generation;
+        preparedBlockSize_ = maxBlock_;
+        preparedGeneration_ = generation_;
+        slots_.push_back(std::move(slot));
         unparkAudio();
-        publishCurrent();
+
+        releaseDetachedSlots(failedExisting);
+        failedName_.clear();
+        failedPath_.clear();
+        publishCurrent(warning);
     }
 
-    bool configureBuses()
+    static bool configureSlotBuses(juce::AudioPluginInstance& plugin)
     {
-        auto& plugin = *plugin_;
         if (plugin.getBusCount(false) == 0)
             return false;
 
@@ -424,7 +553,9 @@ private:
 
         const auto mono = juce::AudioChannelSet::mono();
         const auto stereo = juce::AudioChannelSet::stereo();
-        if (!(tryLayout(mono, stereo) || tryLayout(stereo, stereo) || tryLayout(mono, mono))) {
+        // Prefer stereo-in/stereo-out so serial effects preserve stereo imaging across the chain
+        // and never need bus reconfiguration when moved to another slot position.
+        if (!(tryLayout(stereo, stereo) || tryLayout(mono, stereo) || tryLayout(mono, mono) || tryLayout(stereo, mono))) {
             // Keep whatever the plugin defaults to if it still has a usable main output.
             if (plugin.getMainBusNumOutputChannels() < 1)
                 return false;
@@ -432,77 +563,172 @@ private:
         return plugin.getMainBusNumOutputChannels() >= 1;
     }
 
-    /// Message thread, with audio parked.
-    bool preparePlugin()
+    /// Message thread, either on a not-yet-inserted slot or with audio parked.
+    static bool prepareSlot(Slot& slot, double sampleRate, int maxBlock)
     {
-        auto& plugin = *plugin_;
+        auto& plugin = *slot.plugin;
         plugin.releaseResources();
         plugin.setNonRealtime(false);
-        plugin.setRateAndBufferSizeDetails(sampleRate_, maxBlock_);
-        plugin.prepareToPlay(sampleRate_, maxBlock_);
+        plugin.setRateAndBufferSizeDetails(sampleRate, maxBlock);
+        plugin.prepareToPlay(sampleRate, maxBlock);
 
-        mainInputChannels_ = std::max(0, plugin.getMainBusNumInputChannels());
-        mainOutputChannels_ = std::max(0, plugin.getMainBusNumOutputChannels());
-        if (mainOutputChannels_ < 1)
+        slot.mainInputChannels = std::max(0, plugin.getMainBusNumInputChannels());
+        slot.mainOutputChannels = std::max(0, plugin.getMainBusNumOutputChannels());
+        if (slot.mainOutputChannels < 1)
             return false;
 
-        const int channels = std::max({ plugin.getTotalNumInputChannels(), plugin.getTotalNumOutputChannels(), 2 });
-        buffer_.setSize(channels, maxBlock_, false, true, false);
-        midi_.ensureSize(2048);
-        preparedBlockSize_ = maxBlock_;
-        preparedGeneration_ = generation_;
+        slot.totalChannels = std::max({ plugin.getTotalNumInputChannels(), plugin.getTotalNumOutputChannels(), 2 });
+        slot.buffer.setSize(slot.totalChannels, maxBlock, false, true, false);
+        slot.midi.ensureSize(2048);
+        slot.latencySamples = std::max(0, plugin.getLatencySamples());
         return true;
     }
 
-    void unload()
+    /// Message thread, with audio parked. Moves any slots that fail re-preparation into `failed`.
+    void reprepareExistingSlotsLocked(std::vector<std::unique_ptr<Slot>>& failed, juce::String& errorOut)
     {
-        parkAudio();
-        closeEditor();
-        if (plugin_ != nullptr)
-            plugin_->releaseResources();
-        plugin_.reset();
-        preparedBlockSize_ = 0;
-        name_.clear();
-        path_.clear();
-        publish(MonitorStatusCode::Empty);
+        std::vector<std::unique_ptr<Slot>> kept;
+        kept.reserve(slots_.size());
+        for (auto& slot : slots_) {
+            if (slot == nullptr || slot->plugin == nullptr)
+                continue;
+            if (prepareSlot(*slot, sampleRate_, maxBlock_)) {
+                kept.push_back(std::move(slot));
+            } else {
+                if (errorOut.isEmpty()) {
+                    errorOut = slot->name + " could not be prepared for " + juce::String(sampleRate_, 0)
+                             + " Hz / " + juce::String(maxBlock_) + " samples.";
+                }
+                failed.push_back(std::move(slot));
+            }
+        }
+        slots_ = std::move(kept);
     }
 
-    void failAndUnload(const juce::String& message)
+    static void closeSlotEditor(Slot& slot)
     {
-        parkAudio();
-        closeEditor();
-        if (plugin_ != nullptr)
-            plugin_->releaseResources();
-        plugin_.reset();
-        preparedBlockSize_ = 0;
-        publish(MonitorStatusCode::Error, message);
+        slot.window.reset(); // the window only references the editor; delete it first
+        slot.editor.reset(); // ~AudioProcessorEditor notifies the plugin
     }
 
-    void showEditor()
+    static void releaseDetachedSlots(std::vector<std::unique_ptr<Slot>>& detached)
     {
-        if (plugin_ == nullptr) {
+        for (auto& slot : detached) {
+            if (slot == nullptr)
+                continue;
+            slot->alive.reset();
+            closeSlotEditor(*slot);
+            if (slot->plugin != nullptr)
+                slot->plugin->releaseResources();
+        }
+        detached.clear();
+    }
+
+    void unload(std::uint32_t slotIndex)
+    {
+        if (slotIndex == kMonitorAllSlots) {
+            std::vector<std::unique_ptr<Slot>> removed;
+            parkAudio();
+            removed.swap(slots_);
+            preparedBlockSize_ = 0;
+            preparedGeneration_ = 0;
+            releaseDetachedSlots(removed);
+            failedName_.clear();
+            failedPath_.clear();
+            publish(MonitorStatusCode::Empty);
+            return;
+        }
+
+        if (slotIndex < slots_.size()) {
+            parkAudio();
+            auto removed = std::move(slots_[slotIndex]);
+            slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(slotIndex));
+            if (slots_.empty()) {
+                preparedBlockSize_ = 0;
+                preparedGeneration_ = 0;
+            }
+            unparkAudio();
+
+            if (removed != nullptr) {
+                removed->alive.reset();
+                closeSlotEditor(*removed);
+                if (removed->plugin != nullptr)
+                    removed->plugin->releaseResources();
+                removed.reset();
+            }
+            failedName_.clear();
+            failedPath_.clear();
+        }
+        publishCurrent();
+    }
+
+    void setSlotBypass(std::uint32_t slotIndex, bool bypassed)
+    {
+        if (slotIndex < slots_.size() && slots_[slotIndex] != nullptr) {
+            parkAudio();
+            slots_[slotIndex]->bypassed = bypassed;
+            unparkAudio();
+        }
+        publishCurrent();
+    }
+
+    void moveSlot(std::uint32_t fromIndex, std::uint32_t toIndex)
+    {
+        if (fromIndex < slots_.size() && toIndex < slots_.size() && fromIndex != toIndex) {
+            parkAudio();
+            const auto itFrom = slots_.begin() + static_cast<std::ptrdiff_t>(fromIndex);
+            const auto itTo = slots_.begin() + static_cast<std::ptrdiff_t>(toIndex);
+            if (fromIndex < toIndex)
+                std::rotate(itFrom, itFrom + 1, itTo + 1);
+            else
+                std::rotate(itTo, itFrom, itFrom + 1);
+            unparkAudio();
+        }
+        publishCurrent();
+    }
+
+    void failAppend(const juce::String& message, const juce::String& failedName, const juce::String& failedPath)
+    {
+        if (slots_.empty()) {
+            parkAudio();
+            preparedBlockSize_ = 0;
+            preparedGeneration_ = 0;
+            failedName_ = failedName;
+            failedPath_ = failedPath;
+            publish(MonitorStatusCode::Error, message);
+        } else {
+            publishCurrent(message);
+        }
+    }
+
+    void showEditor(std::uint32_t slotIndex)
+    {
+        if (slotIndex >= slots_.size() || slots_[slotIndex] == nullptr || slots_[slotIndex]->plugin == nullptr) {
             publishCurrent();
             return;
         }
-        if (window_ == nullptr) {
-            if (!plugin_->hasEditor()) {
+        auto& slot = *slots_[slotIndex];
+        if (slot.window == nullptr) {
+            if (!slot.plugin->hasEditor()) {
                 publishCurrent();
                 return;
             }
-            editor_.reset(plugin_->createEditorAndMakeActive());
-            if (editor_ == nullptr) {
+            slot.editor.reset(slot.plugin->createEditorAndMakeActive());
+            if (slot.editor == nullptr) {
                 publishCurrent();
                 return;
             }
-            std::weak_ptr<int> alive = lifetime_;
-            window_ = std::make_unique<EditorWindow>(name_, editor_.get(), [this, alive] {
+            std::weak_ptr<int> workerAlive = lifetime_;
+            std::weak_ptr<int> slotAlive = slot.alive;
+            Slot* slotPtr = &slot;
+            slot.window = std::make_unique<EditorWindow>(slot.name, slot.editor.get(), [this, workerAlive, slotAlive, slotPtr] {
                 // Never delete the window from inside its own button callback.
-                if (window_ != nullptr)
-                    window_->setVisible(false);
-                juce::MessageManager::callAsync([this, alive] {
-                    if (alive.expired())
+                if (!slotAlive.expired() && slotPtr->window != nullptr)
+                    slotPtr->window->setVisible(false);
+                juce::MessageManager::callAsync([this, workerAlive, slotAlive, slotPtr] {
+                    if (workerAlive.expired() || slotAlive.expired())
                         return;
-                    closeEditor();
+                    closeSlotEditor(*slotPtr);
                     publishCurrent();
                 });
             });
@@ -511,20 +737,27 @@ private:
         juce::Process::setDockIconVisible(true); // unbundled helper: allow its windows to activate
 #endif
         juce::Process::makeForegroundProcess();
-        window_->setVisible(true);
-        window_->toFront(true);
+        slot.window->setVisible(true);
+        slot.window->toFront(true);
         publishCurrent();
     }
 
-    void closeEditor()
+    void hideEditor(std::uint32_t slotIndex)
     {
-        window_.reset();  // the window only references the editor; delete it first
-        editor_.reset();  // ~AudioProcessorEditor notifies the plugin
+        if (slotIndex == kMonitorAllSlots) {
+            for (auto& slot : slots_) {
+                if (slot != nullptr)
+                    closeSlotEditor(*slot);
+            }
+        } else if (slotIndex < slots_.size() && slots_[slotIndex] != nullptr) {
+            closeSlotEditor(*slots_[slotIndex]);
+        }
+        publishCurrent();
     }
 
-    void publishCurrent()
+    void publishCurrent(const juce::String& error = {})
     {
-        publish(plugin_ != nullptr && preparedBlockSize_ > 0 ? MonitorStatusCode::Active : MonitorStatusCode::Empty);
+        publish(!slots_.empty() && preparedBlockSize_ > 0 ? MonitorStatusCode::Active : MonitorStatusCode::Empty, error);
     }
 
     void publish(MonitorStatusCode code, const juce::String& error = {}, std::uint64_t ack = ~0ull)
@@ -532,13 +765,41 @@ private:
         MonitorStatusSnapshot snap;
         snap.ackCommandSeq = (ack == ~0ull) ? lastCommandSeq_ : ack;
         snap.status = code;
-        snap.latencySamples = (code == MonitorStatusCode::Active && plugin_ != nullptr) ? plugin_->getLatencySamples() : 0;
-        publishedLatency_ = snap.latencySamples;
-        snap.editorVisible = window_ != nullptr && window_->isVisible();
-        snap.activeStreamGeneration = (code == MonitorStatusCode::Active) ? preparedGeneration_ : 0u;
-        snap.pluginName = name_.toStdString();
-        snap.pluginPath = path_.toStdString();
         snap.errorMessage = error.toStdString();
+
+        int aggregateActiveLatency = 0;
+        bool anyEditorVisible = false;
+        snap.slots.reserve(slots_.size());
+        for (const auto& slotPtr : slots_) {
+            if (slotPtr == nullptr)
+                continue;
+            const auto& slot = *slotPtr;
+            const int slotLatency = slot.plugin != nullptr ? std::max(0, slot.plugin->getLatencySamples()) : 0;
+            const bool visible = slot.window != nullptr && slot.window->isVisible();
+            if (!slot.bypassed)
+                aggregateActiveLatency += slotLatency;
+            anyEditorVisible |= visible;
+
+            MonitorSlotSnapshot item;
+            item.name = slot.name.toStdString();
+            item.path = slot.path.toStdString();
+            item.bypassed = slot.bypassed;
+            item.latencySamples = slotLatency;
+            item.editorVisible = visible;
+            snap.slots.push_back(std::move(item));
+        }
+
+        const bool hasActiveChain = !slots_.empty() && preparedBlockSize_ > 0;
+        snap.latencySamples = hasActiveChain ? aggregateActiveLatency : 0;
+        snap.editorVisible = hasActiveChain && anyEditorVisible;
+        snap.activeStreamGeneration = hasActiveChain ? preparedGeneration_ : 0u;
+        if (!slots_.empty()) {
+            snap.pluginName = slots_.front()->name.toStdString();
+            snap.pluginPath = slots_.front()->path.toStdString();
+        } else {
+            snap.pluginName = failedName_.toStdString();
+            snap.pluginPath = failedPath_.toStdString();
+        }
         publishWorkerStatus(shm_, snap);
     }
 
@@ -551,13 +812,11 @@ private:
     MonitorShmBlock& shm_;
 
     // Owned by the message thread; read by the audio thread only while workerReadyForAudio == 1.
-    std::unique_ptr<juce::AudioPluginInstance> plugin_;
-    juce::AudioBuffer<float> buffer_;
-    juce::MidiBuffer midi_;
+    std::vector<std::unique_ptr<Slot>> slots_;
+    std::array<float, kMonitorMaxBlockSamples> busL_ {};
+    std::array<float, kMonitorMaxBlockSamples> busR_ {};
     int preparedBlockSize_ = 0;
     std::uint32_t preparedGeneration_ = 0;
-    int mainInputChannels_ = 0;
-    int mainOutputChannels_ = 0;
 
     // Message thread only.
     double sampleRate_ = 48000.0;
@@ -565,12 +824,9 @@ private:
     std::uint32_t generation_ = 0;
     std::uint64_t lastCommandSeq_ = 0;
     std::uint64_t lastHostCheckMs_ = 0;
-    int publishedLatency_ = 0;
     std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
-    juce::String name_;
-    juce::String path_;
-    std::unique_ptr<juce::AudioProcessorEditor> editor_;
-    std::unique_ptr<EditorWindow> window_;
+    juce::String failedName_;
+    juce::String failedPath_;
 
     std::unique_ptr<AudioThread> audioThread_;
 };

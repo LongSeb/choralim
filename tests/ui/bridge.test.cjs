@@ -879,6 +879,81 @@ test("a dense score opens legibly, then respects explicit Fit across both worksp
   assert.equal(id("scoreNotes").querySelectorAll(".dense").length, 80);
 });
 
+test("A five-minute part keeps playback, bar jumps and offscreen edits linked with bounded DOM work", async t => {
+  const first = readyTake().notes[0];
+  const notes = Array.from({ length: 2400 }, (_, id) => ({
+    ...first, id, onsetSec: id * .125, offsetSec: id * .125 + .1, confidence: id === 2399 ? .5 : 1
+  }));
+  const studio = await openStudio(t, "standalone", false, readyTake({ notes, durationSec: 300, bpm: 120, beatsPerBar: 4 }));
+  const { id, calls, doc, replies } = studio;
+  const { scroll, wheel } = timelineFixture(studio);
+  const buttons = () => id("scoreNotes").querySelectorAll("button");
+  const bars = () => id("tabMap").querySelector(".bar-window").textContent;
+  assert.equal(bars(), "Bars 1–150");
+  id("tab-tablature").click();
+  assert.equal(bars(), "Bars 1–2");
+  assert.ok(buttons().length >= 32 && buttons().length < 40);
+  assert.ok(id("scoreRuler").childElementCount < 10);
+  keyDown(doc.body, "PageDown");
+  assert.equal(bars(), "Bars 3–4");
+  assert.ok(Math.abs(scroll.scrollLeft - 1000) < 0.001);
+  assert.equal(calls.filter(c => c.name === "takeCommand").length, 0);
+  keyDown(doc.body, "g");
+  const field = id("tabMap").querySelector("input");
+  assert.equal(doc.activeElement, field);
+  field.value = 115;
+  replies.takeCommand = { phase: "ready", revision: 5, positionSec: 228 };
+  keyDown(field, "Enter");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "seek", seconds: 228 });
+  assert.equal(bars(), "Bars 115–116");
+  assert.equal(id("noteIndex").textContent, "1825 / 2400");
+  id("tab-record").click();
+  assert.equal(bars(), "Bars 115–116");
+  id("tab-tablature").click();
+  replies.takeCommand = { phase: "ready", revision: 6, positionSec: notes.at(-1).onsetSec };
+  id("tabReview").click();
+  await settle();
+  assert.equal(bars(), "Bars 149–150");
+  assert.equal(id("noteIndex").textContent, "2400 / 2400");
+  assert.ok(buttons().length < 40);
+  keyDown(doc.body, "8");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 2399, stringNumber: 2, fret: 8 });
+  id("tab-record").click();
+  for (let i = 0; i < 4; ++i) wheel(999, -650);
+  assert.ok(id("scoreRuler").childElementCount < 25);
+});
+
+test("Section edits use the current take and update the shared navigator from the native response", async t => {
+  const studio = await openStudio(t, "standalone", false, readyTake({
+    durationSec: 180, positionSec: 18, takeId: 3, sections: [], bpm: 120, beatsPerBar: 4
+  }));
+  const { id, calls, doc, replies, takeEvent } = studio;
+  timelineFixture(studio);
+  const nav = id("tabMap").querySelector(".section-nav");
+  nav.querySelector("button").click();
+  const name = id("sectionDialog").querySelector("input");
+  name.value = "Verse";
+  name.dispatchEvent(new doc.defaultView.Event("input"));
+  replies.takeCommand = { phase: "ready", revision: 5, sections: [{ bar: 10, name: "Verse" }] };
+  id("sectionDialog").querySelector("button[type=submit]").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "section", bar: 10, name: "Verse", expectedTakeId: 3 });
+  id("tab-tablature").click();
+  const picker = nav.querySelector("select");
+  assert.equal(picker.options[1].text, "10 · Verse");
+  picker.value = 10;
+  picker.dispatchEvent(new doc.defaultView.Event("change"));
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "seek", seconds: 18, expectedTakeId: 3 });
+  nav.querySelector("button").click();
+  assert.equal(id("sectionDialog").open, true);
+  takeEvent(readyTake({ revision: 6, takeId: 4, sections: [] }));
+  assert.equal(id("sectionDialog").open, false);
+  assert.equal(picker.disabled, true);
+});
+
 test("keyboard selection, cancellation and host errors keep audio edits separate from fret edits", async t => {
   const studio = await openStudio(t, "standalone", false, readyTake({ splits: [], positionSec: 1 }));
   const { id, doc, calls, replies, takeEvent } = studio;
@@ -1039,7 +1114,7 @@ test("recording follows host input, elapsed audio, automatic transcription and e
   assert.ok(id("calStartBtn").disabled);
   takeEvent({ revision: 1, durationSec: 11.27 });
   assert.equal(id("takePosition").textContent, "00:11.27");
-  assert.equal(id("takeLimit").textContent, "/ 02:00.00");
+  assert.equal(id("takeLimit").textContent, "/ 05:00.00");
   replies.takeCommand = takeState({ phase: "transcribing", revision: 2, durationSec: 11.27 });
   id("takeRecord").click();
   await settle();
@@ -1366,11 +1441,71 @@ test("Open project works offline and brings the saved take into Tablature withou
   assert.equal(id("takeClear").textContent, "Close project");
   assert.equal(id("scoreNotes").querySelectorAll("button").length, 3);
   assert.equal(id("takePlay").disabled, true);
+  replies.projectFile = { cancelled: true };
   keyDown(doc.body, "o", { metaKey: true });
-  assert.equal(calls.filter(c => c.name === "projectFile").length, 1);
+  await settle();
+  assert.equal(calls.filter(c => c.name === "projectFile").length, 2);
+  assert.equal(id("tabProjectName").textContent, name);
   takeEvent(readyTake({ revision: 5, projectName: name, projectDirty: true }));
   assert.equal(id("tabProjectName").classList.contains("unsaved"), true);
   assert.match(id("discardText").textContent, /last save/);
+});
+
+test("Record and Tablature keep Open, Save and Close together after a recording", async t => {
+  const row = { id: 1, name: "", dirty: true, durationSec: 3.5 };
+  const { id, calls, replies, takeEvent } = await openStudio(t, "standalone", false, takeState());
+  id("tab-record").click();
+  takeEvent(readyTake({ takeId: 1, takes: [row], canAddTake: true, projectDirty: true }));
+  for (const key of ["recordOpenProject", "recordProject", "takeClear", "tabOpenProject", "tabProject", "tabCloseProject"]) {
+    assert.equal(id(key).hidden, false);
+    assert.equal(id(key).disabled, false);
+  }
+  replies.projectFile = { cancelled: true };
+  id("recordOpenProject").click();
+  await settle();
+  assert.equal(id("recordTakePicker").value, "1");
+  assert.equal(id("recordProject").textContent, "Save project");
+  id("tab-tablature").click();
+  replies.projectFile = { error: "Damaged project" };
+  id("tabOpenProject").click();
+  await settle();
+  assert.equal(id("takeError").textContent, "Damaged project");
+  assert.equal(id("scoreNotes").querySelectorAll("button").length, 3);
+  replies.projectFile = { ok: true, name: "Second.choralim", take: readyTake({
+    revision: 5, takeId: 2, takes: [row, { ...row, id: 2, name: "Second.choralim", dirty: false }]
+  }) };
+  id("tabOpenProject").click();
+  await settle();
+  assert.equal(id("tabTakePicker").value, "2");
+  assert.match(id("tabTakePicker").options[0].text, /\* Take 1/);
+  assert.equal(calls.filter(c => c.name === "takeCommand").length, 0);
+  id("tabCloseProject").click();
+  assert.ok(id("saveAndClose").hidden);
+  id("keepTake").click();
+  assert.equal(id("takeConfirm").open, false);
+});
+
+test("Save and close clears only after a successful save of this take", async t => {
+  const { id, calls, replies } = await openStudio(t, "standalone", false,
+    readyTake({ takeId: 4, projectDirty: true }));
+  id("tab-tablature").click();
+  for (const response of [{ cancelled: true }, { error: "Disk full" }]) {
+    replies.projectFile = response;
+    id("tabCloseProject").click();
+    assert.equal(id("saveAndClose").hidden, false);
+    id("saveAndClose").click();
+    await settle();
+    assert.equal(calls.filter(c => c.name === "takeCommand").length, 0);
+    assert.equal(id("scoreNotes").querySelectorAll("button").length, 3);
+  }
+  replies.projectFile = { ok: true, name: "Saved.choralim", take: readyTake({ takeId: 4, projectDirty: false, revision: 5 }) };
+  replies.takeCommand = takeState({ revision: 6, takeId: 0 });
+  id("tabCloseProject").click();
+  id("saveAndClose").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "clear", expectedTakeId: 4 });
+  assert.equal(id("tabProject").textContent, "Open project");
+  assert.ok(id("tabCloseProject").hidden);
 });
 
 test("project cancellation and file errors leave a zero-note take editable from either workspace", async t => {
@@ -1414,4 +1549,40 @@ test("save snapshots the pending fret and prevents another edit during file sele
     .map(c => [c.name, c.params[0].action]), [["takeCommand", "edit"], ["projectFile", "save"]]);
   assert.equal(id("tabFret").value, "1");
   assert.equal(id("tabProjectName").textContent, "Line.choralim");
+});
+
+test("Take chooser switches the same bank in Record and Tab and parks edits for a new take", async t => {
+  const takes = [
+    { id: 1, name: "Verse.choralim", dirty: true, durationSec: 182.3 },
+    { id: 2, name: "Chorus.choralim", dirty: false, durationSec: 3.5 }
+  ];
+  const bank = { takes, canAddTake: true, takeId: 1 };
+  const { id, calls, replies, takeEvent } = await openStudio(t, "standalone", false, readyTake(bank));
+  id("tab-tablature").click();
+  const record = id("recordTakePicker"), tab = id("tabTakePicker");
+  assert.equal(record.value, "1");
+  assert.equal(tab.options.length, 3);
+  assert.match(tab.options[0].textContent, /\* Take 1 .*Verse.*03:02/);
+  replies.takeCommand = readyTake({ ...bank, takeId: 2, revision: 5, notes: [], ascii: "" });
+  change(tab, "2");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "selectTake", takeId: 2, expectedTakeId: 1 });
+  assert.equal(record.value, "2");
+  assert.equal(id("scoreNotes").querySelectorAll("button").length, 0);
+  replies.takeCommand = takeState({ ...bank, takeId: 0, revision: 6 });
+  change(tab, "0");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "selectTake", takeId: 0, expectedTakeId: 2 });
+  assert.equal(id("workspace-record").hidden, false);
+  assert.equal(id("takeRecord").hidden, false);
+  assert.equal(record.value, "0");
+  assert.equal(record.options.length, 3);
+  replies.takeCommand = readyTake({ ...bank, revision: 7, canAddTake: false });
+  change(record, "1");
+  await settle();
+  assert.equal(tab.value, "1");
+  assert.equal(tab.options[2].disabled, true);
+  assert.equal(id("scoreNotes").querySelectorAll("button").length, 3);
+  takeEvent(takeState({ ...bank, revision: 8, phase: "recording" }));
+  assert.equal(record.disabled, true);
 });

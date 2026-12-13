@@ -229,7 +229,7 @@ shell::TapAWorker::Stats AudioEngine::getWorkerStats() const noexcept
 }
 
 //==============================================================================================
-// Tap B live monitor effect (message thread)
+// Tap B live monitor effect chain (message thread)
 //==============================================================================================
 void AudioEngine::loadMonitorPlugin(const juce::File& path)
 {
@@ -249,6 +249,16 @@ void AudioEngine::unloadMonitorPlugin()
 #endif
 }
 
+void AudioEngine::unloadMonitorPlugin(int slotIndex)
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->unloadSlot(slotIndex);
+#else
+    juce::ignoreUnused(slotIndex);
+#endif
+}
+
 void AudioEngine::bypassMonitorPlugin(bool bypassed)
 {
 #if CHORALIM_WITH_MONITOR
@@ -259,12 +269,51 @@ void AudioEngine::bypassMonitorPlugin(bool bypassed)
 #endif
 }
 
-void AudioEngine::showMonitorPluginEditor()
+void AudioEngine::bypassMonitorPluginSlot(int slotIndex, bool bypassed)
 {
 #if CHORALIM_WITH_MONITOR
     if (monitor_ != nullptr)
-        monitor_->showEditor();
+        monitor_->setSlotBypassed(slotIndex, bypassed);
+#else
+    juce::ignoreUnused(slotIndex, bypassed);
 #endif
+}
+
+void AudioEngine::showMonitorPluginEditor(int slotIndex)
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->showEditor(slotIndex);
+#else
+    juce::ignoreUnused(slotIndex);
+#endif
+}
+
+void AudioEngine::moveMonitorPlugin(int fromIndex, int toIndex)
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->moveSlot(fromIndex, toIndex);
+#else
+    juce::ignoreUnused(fromIndex, toIndex);
+#endif
+}
+
+void AudioEngine::clearMonitorError()
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->clearError();
+#endif
+}
+
+int AudioEngine::monitorPluginSlotCount() const noexcept
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        return monitor_->slotCount();
+#endif
+    return 0;
 }
 
 double AudioEngine::monitorInsertDelayMs() const noexcept
@@ -288,7 +337,11 @@ juce::var AudioEngine::monitorPluginState() const
     obj->setProperty("name", juce::String {});
     obj->setProperty("path", juce::String {});
     obj->setProperty("bypassed", false);
+    obj->setProperty("pipelineSamples", 0);
     obj->setProperty("latencySamples", 0);
+    obj->setProperty("editorVisible", false);
+    obj->setProperty("maxSlots", 6);
+    obj->setProperty("slots", juce::Array<juce::var> {});
     obj->setProperty("error", "This build of Choralim does not include the monitor effect host.");
     return result;
 }

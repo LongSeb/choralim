@@ -1195,6 +1195,7 @@
     }
 
     if (dom.tapABallisticRms) dom.tapABallisticRms.style.width = rmsPct.toFixed(1) + "%";
+    window.choralimMonitorLevels?.(peakPct, rmsPct, state.deviceOpen ? state.sampleRate : 0);
 
     const isDeviceReady = hasInput();
     const signalPresent = isDeviceReady && hasSignal(state.rmsDb);
@@ -3266,12 +3267,13 @@
     const pdfDialog = byId("pdfDialog");
     const shortcutDialog = byId("shortcutDialog");
     const replay = byId("takeReplay");
-    const noteButtons = [];
+    const noteButtons = new Map();
+    let gaps = [];
     const sounding = new Set();
     const gutter = byId("timelineGutter");
     const ruler = byId("scoreRuler");
     const rangeBox = byId("clipRange");
-    const maxSeconds = 120;
+    const maxSeconds = initial.maxDurationSec || 300;
     const inset = 18; // Keep the first and last fret clear of the viewport edges.
     let timelineWidth = 0;
     let viewWidth = 0;
@@ -3284,6 +3286,7 @@
     let destination = 0;
     let scrollPosition = 0;
     let rulerStep = 0;
+    let rulerWindow = "";
     const supportsClips = () => Array.isArray(take.splits);
     const secondsAt = clientX => clamp((clientX - track.getBoundingClientRect().left) /
       timelineWidth, 0, 1) * take.durationSec;
@@ -3297,6 +3300,9 @@
     let fault = "";
     const requests = [];
     const projectButtons = [byId("recordProject"), byId("tabProject")];
+    const openButtons = [byId("recordOpenProject"), byId("tabOpenProject")];
+    const closeButtons = [byId("takeClear"), byId("tabCloseProject")];
+    let closeAfterSave = false;
     let projectAction = "";
     let projectError = "";
     let projectFocus = null;
@@ -3324,6 +3330,19 @@
     const neck = window.ChoralimFretboard(byId("tabFretboard"), { preview: previewPosition, commit: edit });
     const map = window.ChoralimTabMap(byId("tabMap"), {
       seek: seekTo,
+      saveSection: (bar, name) => command("section", { bar, name }),
+      seekBar: seconds => {
+        // A bar jump sets up the next edit at the destination. Keep the
+        // playback cursor on the downbeat even if the first note is later.
+        const note = notes.find(n => n.onsetSec >= seconds && n.onsetSec < seconds + beat() * meter());
+        if (note && !selection) selectNote(note, true);
+        seekTo(seconds);
+      },
+      frame: (seconds, span) => {
+        layoutTimeline(take.durationSec / span);
+        panTo(seconds / take.durationSec * timelineWidth);
+        if (take.playing && follow && !inView(cursor())) setFollow(false);
+      },
       pan: seconds => {
         if (take.playing) setFollow(false);
         panTo(seconds / take.durationSec * timelineWidth);
@@ -3341,7 +3360,7 @@
       if (!ready()) return;
       const preset = TUNING_PRESETS.find(p => p.strings === strings.length &&
         p.midis.every((m, i) => m === strings[i].midiNote));
-      map.update({ notes, strings, durationSec: take.durationSec, bpm: tempo(),
+      map.update({ notes, strings, sections: take.sections, durationSec: take.durationSec, bpm: tempo(),
         beatsPerBar: meter(), grid: grid(), tuning: preset?.name || "Custom tuning" });
       trackMap();
     }
@@ -3351,15 +3370,64 @@
     byId("tabRecord").hidden = transport.hidden = false;
     byId("tabTitle").textContent = "Tablature";
 
+    const takePickers = [byId("recordTakePicker"), byId("tabTakePicker")];
+    let pickerKey = "";
+    function refreshPickers(empty, busy) {
+      const show = Array.isArray(take.takes) && take.takes.length > 0;
+      const key = JSON.stringify([take.takes, take.takeId, take.canAddTake]);
+      for (const picker of takePickers) {
+        picker.hidden = !show;
+        if (!show) continue;
+        picker.disabled = busy || !!projectAction || exporting || (!ready() && !empty);
+        if (key !== pickerKey) {
+          const rows = [...take.takes].sort((a, b) => a.id - b.id);
+          const options = rows.map(t => {
+            const name = t.name ? t.name.replace(/\.choralim$/i, "") : "";
+            const time = takeTime(t.durationSec).split(".")[0];
+            return new Option((t.dirty ? "* " : "") + "Take " + t.id + (name ? " · " + name : "") + " · " + time, String(t.id));
+          });
+          const add = new Option(empty ? "New take" : take.canAddTake ? "+ New take" : "Close a take to add another", "0");
+          add.disabled = !empty && !take.canAddTake;
+          picker.replaceChildren(...options, add);
+        }
+        picker.value = String(take.takeId);
+        picker.title = (picker.selectedOptions[0]?.textContent || "") + " · * Unsaved. Save each take separately.";
+      }
+      pickerKey = key;
+      return show;
+    }
+    for (const picker of takePickers) {
+      picker.addEventListener("change", () => {
+        const takeId = Number(picker.value);
+        picker.value = String(take.takeId);
+        if (picker.disabled || takeId === take.takeId || drag || requests.some(r => r.action === "selectTake")) return;
+        if (digitTimer && selected) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
+        command("selectTake", { takeId });
+      });
+    }
+
     function projectControls(empty, busy) {
+      const showingTakes = refreshPickers(empty, busy);
       const visible = ready() || empty;
       const saving = projectAction === "save";
       const name = take.projectName || "Untitled";
       const dirty = take.projectDirty ?? !take.projectName;
+      for (const button of openButtons) {
+        button.hidden = !ready();
+        button.disabled = !!projectAction || exporting || busy;
+        button.title = "Open another project and keep this take (Ctrl / Cmd + O)";
+        button.setAttribute("aria-keyshortcuts", "Control+O Meta+O");
+        button.textContent = projectAction === "open" ? "Opening…" : "Open project";
+      }
+      for (const button of closeButtons) {
+        button.hidden = !ready() && take.phase !== "error";
+        button.disabled = !!projectAction || exporting;
+        button.title = "Close only the current take";
+      }
       for (const button of projectButtons) {
         button.hidden = !visible;
         button.disabled = !!projectAction || exporting || (empty && busy);
-        const text = projectAction ? (saving ? "Saving…" : "Opening…") : empty ? "Open project" : "Save project";
+        const text = saving ? "Saving…" : !empty ? "Save project" : projectAction ? "Opening…" : "Open project";
         if (button.textContent !== text) button.textContent = text;
         const key = empty ? "O" : "S";
         const mac = /Mac|iPad|iPhone/.test(navigator.platform);
@@ -3368,29 +3436,33 @@
           (mac ? " (Cmd+" : " (Ctrl+") + key + ")";
       }
       for (const label of [byId("recordProjectName"), byId("tabProjectName")]) {
-        label.hidden = !ready();
+        label.hidden = !ready() || showingTakes;
         if (label.textContent !== name) label.textContent = name;
         label.classList.toggle("unsaved", dirty);
         label.title = name + (dirty ? " · Unsaved changes" : " · Saved");
         label.setAttribute("aria-label", label.title);
       }
-      byId("projectHint").textContent = empty ? "Open a .choralim project to continue editing a previous take." :
+      byId("projectHint").textContent = take.takes?.length > 1 || (empty && showingTakes) ?
+        "Switch takes above. Save each take separately before quitting. An asterisk marks unsaved changes." : empty ? "Open a .choralim project to continue editing a previous take." :
         ready() ? dirty ? "Save the edited audio and tab together. Undo history stays in this session." :
           "Project saved. Reopen the file to continue editing." :
         take.phase === "error" ? "Save the WAV before discarding this take." : "";
       byId("tabProjectError").hidden = !empty || !projectError;
       byId("tabProjectError").textContent = projectError;
       const clean = ready() && !dirty;
-      byId("takeClear").textContent = clean ? "Close project" : "Discard take";
-      byId("discardTitle").textContent = clean ? "Close project?" : "Discard this take?";
-      byId("discardText").textContent = clean ? "Your saved file will stay on disk. Undo history will be cleared." :
+      const canSave = ready() && dirty;
+      byId("saveAndClose").hidden = !canSave;
+      byId("discardTitle").textContent = canSave ? "Save before closing?" : "Close project?";
+      const title = take.projectName || (take.takeId ? "Take " + take.takeId : "This take");
+      byId("discardText").textContent = title + " — " + (clean ? "Your saved file will stay on disk. Undo history will be cleared." :
         take.projectName ? "Changes since your last save will be lost. Your saved file will stay on disk." :
-          "Unsaved audio and tab edits will be lost. This cannot be undone.";
-      byId("discardTake").textContent = clean ? "Close project" : "Discard take";
+          "Closing without saving will discard the recording and tab edits.");
+      byId("discardTake").textContent = clean ? "Close project" : "Discard changes";
     }
 
     function lockProject(action) {
       if (action) projectFocus = document.activeElement;
+      else closeAfterSave = false;
       projectAction = action;
       for (const view of [dom.workspaceViews.record, dom.workspaceViews.tablature]) {
         view.inert = !!action;
@@ -3406,14 +3478,17 @@
 
     async function chooseProject() {
       const opening = projectAction === "open";
+      let closeSaved = false;
       try {
-        if (opening ? take.phase !== "empty" : !ready()) return;
+        if (opening ? !ready() && take.phase !== "empty" : !ready()) return;
+        const previousId = take.takeId;
         const result = await bridge.invoke("projectFile", { action: projectAction });
         if (result?.cancelled) return;
         if (!result?.ok || (opening && result.take?.phase !== "ready")) {
           throw new Error(result?.error || (opening ? "Could not open the project." : "Could not save the project."));
         }
         update({ ...take, projectName: result.name, projectDirty: false, ...result.take }, true);
+        closeSaved = !opening && closeAfterSave && previousId === take.takeId && !take.projectDirty;
         if (opening) {
           setWorkspace("tablature");
           projectFocus = staff.querySelector('[aria-pressed="true"]') || track;
@@ -3425,27 +3500,40 @@
       } finally {
         lockProject("");
       }
+      if (closeSaved) command("clear");
     }
 
-    function requestProject(action) {
-      if (projectAction || exporting || drag || projectButtons[0].disabled) return;
-      if (action === "open" ? take.phase !== "empty" : !ready()) return;
+    function requestProject(action, andClose = false) {
+      if (projectAction || exporting || drag || projectButtons[0].disabled ||
+          requests.some(r => r.action === "selectTake" || r.action === "clear")) return;
+      if (action === "open") {
+        if (take.phase !== "empty" && (!ready() || openButtons[0].disabled)) return;
+        if (ready() && take.canAddTake === false) {
+          projectError = "Save and close a take before opening another project.";
+          refresh();
+          return;
+        }
+      } else if (!ready()) return;
       // Commit a pending fret or tempo before taking the snapshot.
       if (document.activeElement === fretField || document.activeElement === byId("takeBpm")) document.activeElement.blur();
       if (digitTimer && selected) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
       projectError = "";
+      closeAfterSave = andClose;
       lockProject(action);
       if (!requests.length) chooseProject();
     }
     for (const button of projectButtons) {
       button.addEventListener("click", () => requestProject(ready() ? "save" : "open"));
     }
+    for (const button of openButtons) button.addEventListener("click", () => requestProject("open"));
 
     // Serialize fast key sequences. A seek issued by selecting a note must
     // not swallow the first fret edit while the host is answering.
     async function command(action, fields = {}, playAfterSeek = false) {
       if (projectAction) return;
       if (!["get", "seek", "play", "pause"].includes(action)) projectError = "";
+      if (requests.some(r => r.action === "selectTake")) return;
+      if (Number.isInteger(take.takeId) && action !== "get") fields = { ...fields, expectedTakeId: take.takeId };
       const request = { action, fields, playAfterSeek };
       if (action === "seek" && requests.length > 1 && requests[requests.length - 1].action === "seek") {
         requests[requests.length - 1] = request;
@@ -3470,10 +3558,11 @@
             scoreKey = "";
           }
           update(result, true);
+          if (completed === "selectTake" && !result.error && !result.takeId) setWorkspace("record");
           if (completed === "edit" && result.error) inspectNote();
           if (completed === "insert" && !result.error && selected) {
             reveal(selected.onsetSec);
-            noteButtons[notes.indexOf(selected)]?.focus({ preventScroll: true });
+            noteButtons.get(notes.indexOf(selected))?.focus({ preventScroll: true });
             announce(label(selected) + ". Type a fret number to change it.");
           }
           requests.shift();
@@ -3498,12 +3587,20 @@
       if (!delta || delta.revision < take.revision) return;
       const previous = take;
       take = { ...take, ...delta };
-      const changed = previous.revision !== take.revision || previous.phase !== take.phase;
+      const switched = previous.takeId !== take.takeId;
+      if (switched) {
+        scoreKey = "";
+        selected = null;
+        cancelDigits();
+        neck.cancel();
+      }
+      const changed = switched || previous.revision !== take.revision || previous.phase !== take.phase;
       if (previous.phase !== take.phase) projectError = "";
-      if (previous.phase !== take.phase || (ready() && previous.durationSec !== take.durationSec)) {
+      if (switched || previous.phase !== take.phase || (ready() && previous.durationSec !== take.durationSec)) {
         selection = drag = null;
         moving = scrubbing = false;
-        if (!ready()) {
+        if (!ready() || switched) {
+          map.resetInteraction();
           zoom = 1;
           firstScoreView = true;
           scrollPosition = 0;
@@ -3521,7 +3618,9 @@
           byId("pdfBeats").value = meter();
         }
         exportMessage = "";
-        buildScore();
+        if (switched || previous.phase !== take.phase || delta.notes || delta.splits || delta.waveform || delta.sections ||
+            delta.strings || previous.bpm !== take.bpm || previous.beatsPerBar !== take.beatsPerBar ||
+            previous.durationSec !== take.durationSec) buildScore();
       }
       if (changed || fromCommand || previous.playing !== take.playing || previous.error !== take.error ||
           previous.canUndo !== take.canUndo || previous.canRedo !== take.canRedo ||
@@ -3542,6 +3641,10 @@
       byId("takeHead").style.left = recording ? seconds / maxSeconds * 100 + "%" : percent(seconds);
       if (!ready()) return;
       byId("scoreHead").style.left = percent(seconds);
+      const barLength = beat() * meter();
+      const barStart = Math.max(0, Math.floor(Math.min(seconds, take.durationSec - 1e-6) / barLength + 1e-9)) * barLength;
+      track.style.setProperty("--bar-start", percent(barStart));
+      track.style.setProperty("--active-width", percent(Math.min(barLength, take.durationSec - barStart)));
       trackMap();
       lightAttacks(seconds);
       if (!drag && (scrubbing || (take.playing && follow))) reveal(seconds);
@@ -3553,7 +3656,7 @@
       const playing = take.playing && !scrubbing && state.activeWorkspace === "tablature";
       for (const i of sounding) {
         if (!playing || seconds < notes[i].onsetSec || seconds >= Math.min(notes[i].offsetSec, notes[i].onsetSec + 0.24)) {
-          noteButtons[i].classList.remove("sounding");
+          noteButtons.get(i)?.classList.remove("sounding");
           sounding.delete(i);
         }
       }
@@ -3566,7 +3669,7 @@
       }
       for (let i = low - 1; i >= 0 && notes[i].onsetSec > seconds - 0.24; i--) {
         if (sounding.has(i) || notes[i].offsetSec <= seconds) continue;
-        noteButtons[i].classList.add("sounding");
+        noteButtons.get(i)?.classList.add("sounding");
         sounding.add(i);
       }
     }
@@ -3576,19 +3679,26 @@
     function panTo(x) {
       scrollPosition = clamp(x, 0, Math.max(0, timelineWidth - viewWidth));
       scroll.scrollLeft = scrollPosition;
+      drawTicks();
+      renderNotes();
       trackMap();
     }
 
     function inView(seconds) {
       if (!viewWidth || !take.durationSec || !scroll.clientWidth) return true;
       const x = seconds / take.durationSec * timelineWidth;
-      return x >= scroll.scrollLeft && x <= scroll.scrollLeft + viewWidth;
+      return x >= scroll.scrollLeft - 1 && x <= scroll.scrollLeft + viewWidth + 1;
     }
 
     function reveal(seconds) {
       if (!viewWidth || !take.durationSec || !scroll.clientWidth) return;
       const x = seconds / take.durationSec * timelineWidth;
-      if (x < scroll.scrollLeft || x > scroll.scrollLeft + viewWidth) panTo(x - viewWidth * 0.18);
+      // Browser rounding can place a barline half a pixel left of scrollLeft.
+      if (!inView(seconds)) {
+        const bars = take.durationSec * viewWidth / timelineWidth / (beat() * meter());
+        const paged = [1, 2, 4, 8, 16].some(n => Math.abs(bars - n) < 0.001);
+        panTo(paged ? Math.floor(x / viewWidth) * viewWidth : x - viewWidth * 0.18);
+      }
     }
 
     function setFollow(enabled) {
@@ -3605,37 +3715,43 @@
       const pixelsPerSecond = width / duration;
       const barWidth = beat() * meter() * pixelsPerSecond;
       const unit = grid() ? stepSeconds() * pixelsPerSecond : 0;
+      const stride = 2 ** Math.max(0, Math.ceil(Math.log2(48 / barWidth)));
       track.style.setProperty("--bar-width", barWidth + "px");
       track.style.setProperty("--beat-width", beat() * pixelsPerSecond + "px");
       track.style.setProperty("--grid-width", (unit >= 10 ? unit : barWidth) + "px");
+      track.style.setProperty("--bar-interval", (barWidth * stride) + "px");
+      track.classList.toggle("compressed", barWidth < 12);
       track.classList.toggle("show-beats", beat() * pixelsPerSecond >= 12);
-      if (ready() && state.activeWorkspace === "tablature") {
-        const stride = Math.max(1, Math.ceil(48 / barWidth));
-        rulerStep = -stride;
-        ruler.replaceChildren();
-        for (let i = 0; i * barWidth < width; i += stride) {
-          const mark = document.createElement("span");
-          mark.style.left = (i * barWidth / width) * 100 + "%";
-          mark.textContent = i + 1;
-          mark.title = "Bar " + (i + 1) + " · " + takeTime(i * beat() * meter());
-          ruler.append(mark);
-        }
-        track.style.setProperty("--tick", barWidth + "px");
-        return;
-      }
-      const step = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120]
+      const bars = ready() && state.activeWorkspace === "tablature";
+      rulerStep = bars ? -stride : [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120]
         .find(s => s * pixelsPerSecond >= 80) || 120;
-      if (rulerStep !== step) {
-        rulerStep = step;
-        ruler.replaceChildren();
-        for (let n = 0; n * step < duration; n++) {
-          const mark = document.createElement("span");
-          mark.style.left = n * step / duration * 100 + "%";
-          mark.textContent = takeTime(n * step).slice(0, step >= 1 ? 5 : 8);
-          ruler.append(mark);
-        }
+      track.style.setProperty("--tick", (bars ? barWidth : rulerStep * pixelsPerSecond) + "px");
+      drawTicks();
+    }
+
+    function drawTicks() {
+      if (!rulerStep) return;
+      const duration = ready() ? take.durationSec : maxSeconds;
+      const bars = rulerStep < 0;
+      const step = bars ? -rulerStep * beat() * meter() : rulerStep;
+      const count = Math.ceil(duration / step - 1e-9);
+      // A five-minute take at maximum zoom has 6,000 time markings.
+      // Draw only the visible labels with two extra ticks on each side.
+      const virtual = count > 80 && timelineWidth > viewWidth;
+      const scale = timelineWidth * step / duration;
+      const first = virtual ? Math.max(0, Math.floor(scrollPosition / scale) - 2) : 0;
+      const end = virtual ? Math.min(count, Math.ceil((scrollPosition + viewWidth) / scale) + 2) : count;
+      const key = [duration, rulerStep, step, first, end].join(" ");
+      if (key === rulerWindow && ruler.childElementCount) return;
+      rulerWindow = key;
+      ruler.replaceChildren();
+      for (let i = first; i < end; i++) {
+        const mark = document.createElement("span");
+        mark.style.left = i * step / duration * 100 + "%";
+        mark.textContent = bars ? 1 - i * rulerStep : takeTime(i * step).slice(0, step >= 1 ? 5 : 8);
+        if (bars) mark.title = "Bar " + mark.textContent + " · " + takeTime(i * step);
+        ruler.append(mark);
       }
-      track.style.setProperty("--tick", (step * pixelsPerSecond) + "px");
     }
 
     function layoutTimeline(factor, anchor) {
@@ -3656,7 +3772,13 @@
         const gaps = notes.slice(1).map((n, i) => n.onsetSec - notes[i].onsetSec)
           .filter(gap => gap > 0.05).sort((a, b) => a - b);
         const gap = gaps[Math.floor(gaps.length / 4)];
-        if (gap > 0) factor = Math.max(1, Math.min(380, 32 / gap) * take.durationSec / width);
+        const bars = take.durationSec / (beat() * meter());
+        const spacing = bars > 8 ? 28 : 32;
+        if (gap > 0) factor = Math.max(1, Math.min(380, spacing / gap) * take.durationSec / width);
+        if (bars > 8) {
+          const perView = [8, 4, 2, 1].find(n => n <= bars / (factor || 1)) || 1;
+          factor = bars / perView;
+        }
       }
       const focusX = cursor() / take.durationSec * timelineWidth - scrollPosition;
       const pivot = anchor ?? (focusX >= 0 && focusX <= viewWidth ? focusX : viewWidth / 2);
@@ -3669,17 +3791,12 @@
       if (timelineWidth !== next || !rulerStep || (rulerStep < 0) !== (state.activeWorkspace === "tablature")) {
         timelineWidth = next;
         track.style.width = next + "px";
-        const pixelsPerSecond = next / take.durationSec;
         drawRuler(take.durationSec, next);
-        // At overview scale clustered frets become onset marks. The selected
-        // fret stays legible and all notes remain reachable with the arrows.
-        for (const button of staff.querySelectorAll("button")) {
-          button.classList.toggle("dense", Number(button.dataset.gap) * pixelsPerSecond < 28);
-        }
         byId("zoomLevel").textContent = Number(zoom.toFixed(1)) + "×";
         byId("zoomOut").disabled = zoom === 1;
         byId("zoomIn").disabled = zoom === maxZoom;
-        panTo(point * timelineWidth - nextPivot);
+        const group = openingScore && take.durationSec > beat() * meter() * 8;
+        panTo(group ? Math.floor(cursor() * zoom / take.durationSec) * viewWidth : point * timelineWidth - nextPivot);
       } else if (scroll.scrollLeft !== scrollPosition) panTo(scrollPosition);
     }
 
@@ -3809,7 +3926,8 @@
       const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
       if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
       refreshStrings(empty, editing, pitches);
-      byId("tabMap").hidden = byId("gridTools").hidden = !editing;
+      byId("tabMap").hidden = !ready();
+      byId("gridTools").hidden = !editing;
       byId("rulerUnit").textContent = editing ? "BAR" : "TIME";
       byId("takeClick").setAttribute("aria-pressed", String(!!take.metronome));
       if (document.activeElement !== byId("takeBpm")) byId("takeBpm").value = tempo();
@@ -3836,16 +3954,14 @@
         (!hasInput() ? "Check your input in Signal or open Audio I/O." :
           busy ? "Finish calibration and audio setup before recording." :
           setup.draft ? "Start calibration or discard the draft setup in Calibrate first." :
-          "Play up to two minutes. Transcription starts when you stop.") :
-        recording ? "Stops automatically at two minutes." :
+          "Play up to five minutes. Transcription starts when you stop.") :
+        recording ? "Stops automatically at five minutes." :
         failed ? "" : "You can keep this view open or switch to Tablature.";
       byId("takeSetup").hidden = !empty || !(setup.draft || setup.isRunning);
       byId("takeRecord").hidden = !empty && !recording;
       byId("takeRecord").disabled = empty && (busy || setup.draft || !hasInput());
       byId("takeRecordText").textContent = recording ? "Stop & transcribe" : "Record";
       byId("takeRetry").hidden = !failed || !take.durationSec;
-      byId("takeClear").hidden = !ready() && !failed;
-      byId("takeClear").disabled = take.playing;
       byId("takeStart").hidden = byId("takePlay").hidden = !ready();
       byId("takePlay").disabled = !take.playing && (busy || !state.deviceOpen || !take.durationSec);
       byId("takePlayText").textContent = take.playing ? "Pause" : !state.deviceOpen && ready() ? "Offline" : "Play";
@@ -3878,7 +3994,7 @@
     function buildScore() {
       // Play, pause and seek also advance the native revision.
       const key = JSON.stringify([take.phase, tempo(), meter(), take.strings, take.notes, take.waveform,
-        take.splits, ready() && take.durationSec]);
+        take.splits, take.sections, ready() && take.durationSec]);
       if (key === scoreKey) return;
       scoreKey = key;
       neck.cancel();
@@ -3896,7 +4012,7 @@
       byId("takeOnsets").setAttribute("d", notes.map(n => "M" + (1000 * n.onsetSec / take.durationSec) + ",94v6").join(""));
       staff.replaceChildren();
       sounding.clear();
-      noteButtons.length = 0;
+      noteButtons.clear();
       byId("scoreLabels").replaceChildren();
       byId("clipMarkers").replaceChildren();
       if (!ready()) {
@@ -3923,36 +4039,82 @@
         staff.append(document.createElement("div"));
       }
       const last = new Map();
-      for (const note of notes) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = note.fret;
-        if (note.technique) button.dataset.technique = note.technique;
-        button.title = label(note);
+      gaps = new Float64Array(notes.length).fill(Infinity);
+      notes.forEach((note, i) => {
         const previous = last.get(note.stringNumber);
-        const gap = previous ? note.onsetSec - previous.onsetSec : Infinity;
-        if (previous) previous.button.dataset.gap = Math.min(gap, previous.button.dataset.gap);
-        button.dataset.gap = gap;
-        last.set(note.stringNumber, { button, onsetSec: note.onsetSec });
-        button.classList.toggle("uncertain", uncertain(note));
-        button.setAttribute("aria-label", label(note));
-        button.setAttribute("aria-pressed", String(note === selected));
-        button.tabIndex = note === selected ? 0 : -1;
-        button.style.left = percent(note.onsetSec);
-        button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
-        button.addEventListener("click", () => {
-          if (moving) placeClip(note.onsetSec);
-          else selectNote(note);
-        });
-        noteButtons.push(button);
-        staff.append(button);
-      }
+        if (previous !== undefined) {
+          // Reserve room on the right for a technique printed after a fret.
+          const allowance = notes[previous].technique ? 28 / (notes[previous].technique === "PM" ? 42 : 36) : 1;
+          gaps[i] = (note.onsetSec - notes[previous].onsetSec) * allowance;
+          gaps[previous] = Math.min(gaps[previous], gaps[i]);
+        }
+        last.set(note.stringNumber, i);
+      });
+      renderNotes();
       const count = notes.filter(uncertain).length;
       byId("tabReview").hidden = !count;
       byId("tabReview").textContent = "Review " + count + (count === 1 ? " note" : " notes");
       byId("scoreEmpty").hidden = !!notes.length;
       inspectNote();
       if (focusNote) (staff.querySelector('[aria-pressed="true"]') || byId("tabUndo")).focus({ preventScroll: true });
+    }
+
+    function mountNote(i) {
+      if (noteButtons.has(i)) return noteButtons.get(i);
+      const note = notes[i];
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = note.fret;
+      if (note.technique) button.dataset.technique = note.technique;
+      button.title = label(note);
+      button.classList.toggle("uncertain", uncertain(note));
+      button.classList.toggle("sounding", sounding.has(i));
+      button.setAttribute("aria-label", button.title);
+      button.setAttribute("aria-pressed", String(note === selected));
+      button.tabIndex = note === selected ? 0 : -1;
+      button.style.left = percent(note.onsetSec);
+      button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
+      button.addEventListener("click", () => {
+        if (moving) placeClip(note.onsetSec);
+        else selectNote(note);
+      });
+      noteButtons.set(i, button);
+      staff.append(button);
+      return button;
+    }
+
+    // Keep the selected note mounted so panning never steals keyboard focus.
+    // The complete sorted note list remains available for review and editing.
+    function renderNotes() {
+      if (!ready() || !notes.length) return;
+      const scale = timelineWidth / take.durationSec;
+      const large = notes.length > 256;
+      const start = large ? (scrollPosition - 40) / scale : -Infinity;
+      const end = large ? (scrollPosition + viewWidth + 40) / scale : Infinity;
+      const visible = new Set();
+      if (!large || (scale && state.activeWorkspace === "tablature")) {
+        let low = 0, high = notes.length;
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          if (notes[mid].onsetSec < start) low = mid + 1;
+          else high = mid;
+        }
+        // At Fit, coincident marks share a hit target until zoomed in.
+        const lastPixel = new Map();
+        for (let i = low; i < notes.length && notes[i].onsetSec <= end; i++) {
+          const note = notes[i], pixel = note.onsetSec * scale;
+          if (large && pixel - lastPixel.get(note.stringNumber) < 5) continue;
+          lastPixel.set(note.stringNumber, pixel);
+          visible.add(i);
+        }
+      }
+      if (selected) visible.add(notes.indexOf(selected));
+      for (const [i, button] of noteButtons) {
+        if (visible.has(i)) continue;
+        button.remove();
+        noteButtons.delete(i);
+      }
+      for (const i of visible) mountNote(i).classList.toggle("dense", scale > 0 && gaps[i] * scale < 28);
     }
 
     function occupiedStrings() {
@@ -3997,7 +4159,7 @@
     function previewPosition(pos, keepField = false) {
       if (!selected) return;
       const note = pos || selected;
-      const button = noteButtons[notes.indexOf(selected)];
+      const button = noteButtons.get(notes.indexOf(selected));
       if (!button) return;
       button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
       button.textContent = note.fret;
@@ -4018,7 +4180,7 @@
       }
     }
 
-    function selectNote(note) {
+    function selectNote(note, fromBar = false) {
       if (!note) return;
       if (selection) setRange(0, 0);
       if (digitTimer) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
@@ -4028,12 +4190,17 @@
         previous.tabIndex = -1;
       }
       selected = note;
-      const button = noteButtons[notes.indexOf(note)];
+      const index = notes.indexOf(note);
+      const button = mountNote(index);
       button.setAttribute("aria-pressed", "true");
       button.tabIndex = 0;
+      if (fromBar) {
+        inspectNote();
+        return;
+      }
       button.focus({ preventScroll: true });
-      if (button.classList.contains("dense") && viewWidth) {
-        layoutTimeline(Math.max(zoom, 32 / Math.max(0.001, Number(button.dataset.gap)) * take.durationSec / viewWidth));
+      if (viewWidth && timelineWidth * gaps[index] / take.durationSec < 28) {
+        layoutTimeline(Math.max(zoom, 32 / Math.max(0.001, gaps[index]) * take.durationSec / viewWidth));
       }
       reveal(note.onsetSec);
       inspectNote();
@@ -4135,6 +4302,8 @@
       if (!scroll.clientWidth || Math.abs(scrollPosition - scroll.scrollLeft) < 1) return;
       // Native scrollbar drag, including accessibility scrolling.
       scrollPosition = scroll.scrollLeft;
+      drawTicks();
+      renderNotes();
       trackMap();
       if (take.playing) setFollow(false);
     });
@@ -4334,7 +4503,8 @@
         };
       } else if (plain && key === "Home") run = () => byId("takeStart").click();
       else if (plain && key === "End") run = () => seekTo(take.durationSec);
-      else if (plain && (key === "PageUp" || key === "PageDown")) run = () => panBy(viewWidth * (key === "PageUp" ? -0.8 : 0.8));
+      else if (plain && letter === "g") run = () => map.focusBar();
+      else if (plain && (key === "PageUp" || key === "PageDown")) run = () => map.page(key === "PageUp" ? -1 : 1);
       else if (modifier && !event.altKey && letter === "z") {
         run = () => byId(event.shiftKey ? "tabRedo" : "tabUndo").click();
       } else if (modifier && !event.altKey && letter === "y") run = () => byId("tabRedo").click();
@@ -4363,7 +4533,11 @@
       }
       else if (plain && (key === "[" || key === "]")) run = () => review(key === "]" ? 1 : -1);
       else if (plain && (key === "ArrowLeft" || key === "ArrowRight")) {
-        run = () => selectNote(notes[notes.indexOf(selected) + (key === "ArrowLeft" ? -1 : 1)]);
+        run = () => {
+          const visible = n => inView(n.onsetSec);
+          const edge = !visible(selected) && (direction > 0 ? notes.find(visible) : notes.findLast(visible));
+          selectNote(edge || notes[notes.indexOf(selected) + direction]);
+        };
       } else if (plain && /^\d$/.test(key)) run = () => typeDigit(key);
       else if (plain && (key === "Delete" || key === "Backspace")) run = () => byId("tabDelete").click();
       else if (plain && key === "Escape" && digitTimer) run = cancelDigits;
@@ -4451,8 +4625,16 @@
     byId("takeStart").addEventListener("click", () => seekTo(0));
     byId("takeRefresh").addEventListener("click", () => command("get"));
     byId("takeRetry").addEventListener("click", () => command("retry"));
-    byId("takeClear").addEventListener("click", () => confirm.showModal());
+    for (const button of closeButtons) button.addEventListener("click", () => {
+      if (projectAction || exporting || requests.some(r => r.action === "selectTake" || r.action === "clear")) return;
+      if (take.playing) command("pause");
+      confirm.showModal();
+    });
     byId("keepTake").addEventListener("click", () => confirm.close());
+    byId("saveAndClose").addEventListener("click", () => {
+      confirm.close();
+      requestProject("save", true);
+    });
     byId("discardTake").addEventListener("click", () => {
       confirm.close();
       command("clear");

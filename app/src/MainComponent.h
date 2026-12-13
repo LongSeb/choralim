@@ -32,7 +32,7 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
-    bool hasUnsavedTake() const noexcept { return take_.projectDirty(); }
+    bool hasUnsavedTake() const noexcept { return take_.hasUnsavedTakes(); }
     bool projectBusy() const noexcept { return projectPending_; }
 
 private:

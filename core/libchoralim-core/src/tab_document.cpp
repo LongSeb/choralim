@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/tab_document.hpp>
+#include <choralim/core/take_limits.hpp>
 #include <choralim/core/fretboard_solver.hpp>
 
 #include <algorithm>
@@ -17,7 +18,6 @@ namespace choralim::core {
 namespace {
 
 constexpr double kMaxSampleRate = 384000.0;
-constexpr double kDefaultCapSeconds = 120.0;
 constexpr double kEndpointToleranceSec = 1e-6;
 constexpr double kBoundaryEpsSec = 1e-9;
 constexpr double kMinNoteDurationSec = 1e-4;
@@ -205,7 +205,7 @@ void TabDocument::initTimeline(double sampleRate, std::size_t sourceSamples, std
         throw std::invalid_argument("Timeline requires at least one audio sample.");
     std::size_t resolvedCap = maxSamples;
     if (resolvedCap == 0) {
-        const double defaultRaw = std::round(kDefaultCapSeconds * sampleRate);
+        const double defaultRaw = std::round(kDefaultTakeSeconds * sampleRate);
         const auto defaultCap = static_cast<std::size_t>(std::max(1.0, defaultRaw));
         resolvedCap = std::max(sourceSamples, defaultCap);
     } else if (sourceSamples > resolvedCap) {

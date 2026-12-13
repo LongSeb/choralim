@@ -63,6 +63,78 @@ std::vector<float> resample(std::vector<float> audio, double rate)
 
 bool TakeSession::playing() const { return transport_.isPlaying(); }
 
+std::vector<float> TakeSession::waveformPeaks(const TakeTransport& transport)
+{
+    // Preserve transients at editing zoom without sending raw audio to the WebView.
+    const auto bins = std::clamp(std::ceil(transport.durationSeconds() * 40), 1024.0, 12000.0);
+    return transport.peakEnvelope(static_cast<std::size_t>(bins));
+}
+
+bool TakeSession::hasUnsavedTakes() const noexcept
+{
+    return projectDirty_ || std::ranges::any_of(alternates_, [](const auto& entry) { return entry.second.dirty; });
+}
+
+bool TakeSession::canOpenProject() const noexcept
+{
+    return phase_ == Phase::empty || (phase_ == Phase::ready && canAddTake());
+}
+
+bool TakeSession::canAddTake() const noexcept
+{
+    // Leave room for the next capture and analysis, especially at 192/384 kHz.
+    if (alternates_.size() + (hasTake() ? 1u : 0u) >= kMaxTakes)
+        return false;
+    std::size_t bytes = 0;
+    for (const auto& [id, other] : alternates_) {
+        (void) id;
+        bytes += other.audio.bytes();
+    }
+    if (result_)
+        bytes += (transport_.sourceSampleCount() + transport_.sampleCount()) * sizeof(float);
+    return bytes <= 512u * 1024u * 1024u;
+}
+
+void TakeSession::selectTake(int id)
+{
+    if (id == takeId_)
+        return;
+    if (phase_ != Phase::empty && phase_ != Phase::ready)
+        throw std::logic_error("Finish or close this take before switching.");
+    if (id == 0) {
+        if (!canAddTake())
+            throw std::logic_error("Save and close a take before starting another.");
+        // Allocate before detaching anything. A fresh slot inherits the tempo.
+        auto& blank = alternates_.try_emplace(0).first->second;
+        blank.bpm = transport_.bpm();
+        blank.beats = transport_.beatsPerBar();
+    }
+    const auto it = alternates_.find(id);
+    if (it == alternates_.end())
+        throw std::invalid_argument("That take is no longer open.");
+    auto& other = it->second;
+    if (!transport_.exchangeStoppedTake(other.audio))
+        throw std::logic_error("Stop recording before switching takes.");
+    const int bpm = transport_.bpm(), beats = transport_.beatsPerBar();
+    transport_.setMetronome(transport_.metronomeEnabled(), other.bpm, other.beats);
+    other.bpm = bpm;
+    other.beats = beats;
+    std::swap(other.profile, profile_);
+    std::swap(other.result, result_);
+    std::swap(other.singleString, singleString_);
+    std::swap(other.dirty, projectDirty_);
+    std::swap(other.projectName, projectName_);
+    // Reuse the incoming map node. No allocation or analysis on the way back.
+    auto slot = alternates_.extract(it);
+    if (takeId_ != 0) {
+        slot.key() = takeId_;
+        alternates_.insert(std::move(slot));
+    }
+    takeId_ = id;
+    phase_ = id == 0 ? Phase::empty : Phase::ready;
+    error_.clear();
+}
+
 TakeProject TakeSession::snapshotForProject() const
 {
     if (phase_ != Phase::ready || !result_)
@@ -71,6 +143,7 @@ TakeProject TakeSession::snapshotForProject() const
     project.samples = transport_.copySamples();
     project.sampleRate = transport_.sampleRate();
     project.profile = profile_;
+    project.sections = result_->sections;
     project.singleString = singleString_;
     project.bpm = transport_.bpm();
     project.beatsPerBar = transport_.beatsPerBar();
@@ -89,8 +162,8 @@ void TakeSession::markProjectSaved(const juce::String& name)
 
 void TakeSession::openProject(TakeProject project, const juce::String& name)
 {
-    if (hasTake())
-        throw std::logic_error("Close the current take before opening a project.");
+    if (!canOpenProject())
+        throw std::logic_error("Finish or close a take before opening another project.");
     const double rate = project.sampleRate;
     if (!(rate >= 8000 && rate <= 384000) || !core::validateGuitarProfile(project.profile) ||
         project.singleString < 0 || project.singleString > project.profile.instrument.stringCount ||
@@ -100,25 +173,26 @@ void TakeSession::openProject(TakeProject project, const juce::String& name)
     if (project.samples.empty() || project.samples.size() > capacity)
         throw std::invalid_argument("Project audio is empty or exceeds the take limit.");
 
-    // Validate the entire score before installing any samples. The rendered
-    // take becomes a new editable source, with no dependency on local profiles.
+    // Prepare a complete, stopped take before touching the live transport.
+    // A failed read or allocation must never displace the user's recording.
     auto tab = core::TabDocument::restore(project.profile.instrument.stringCount, std::move(project.notes),
                                            rate, project.samples.size(), capacity);
-    if (!transport_.loadTake(std::move(project.samples), rate))
+    TakeTransport staged(transport_.maxDurationSeconds());
+    if (!staged.loadTake(std::move(project.samples), rate))
         throw std::runtime_error("Could not load the project's audio.");
-    try {
-        result_.emplace(Result{std::move(tab), transport_.peakEnvelope(kWaveformBins), "project"});
-        profile_ = std::move(project.profile);
-    } catch (...) {
-        transport_.clear();
-        result_.reset();
-        throw;
-    }
-    singleString_ = project.singleString;
+    Alternate incoming;
+    incoming.result.emplace(Result{std::move(tab), waveformPeaks(staged), "project", std::move(project.sections)});
+    incoming.profile = std::move(project.profile);
+    incoming.singleString = project.singleString;
+    incoming.projectName = name;
+    incoming.bpm = project.bpm;
+    incoming.beats = project.beatsPerBar;
+    staged.exchangeStoppedTake(incoming.audio);
+    const int id = nextTakeId_++;
+    alternates_.emplace(id, std::move(incoming));
+    selectTake(id);
     transport_.setMetronome(false, project.bpm, project.beatsPerBar);
-    phase_ = Phase::ready;
-    error_.clear();
-    markProjectSaved(name);
+    ++revision_;
 }
 
 TakeExport TakeSession::snapshotForExport(const juce::String& format) const
@@ -174,7 +248,7 @@ TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
     // so clip edits map one to one onto the audio the transport plays and exports.
     return {core::TabDocument(profile.instrument.stringCount, std::move(transcription.notes), rate,
                               sourceSamples, std::max(capacity, sourceSamples)),
-            {}, shell::toJuceString(transcription.provider)};
+            {}, shell::toJuceString(transcription.provider), {}};
 }
 
 void TakeSession::transcribe()
@@ -204,7 +278,7 @@ void TakeSession::advance()
     if (phase_ == Phase::transcribing && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
             result_ = pending_.get();
-            result_->waveform = transport_.peakEnvelope(kWaveformBins);
+            result_->waveform = waveformPeaks(transport_);
             phase_ = Phase::ready;
             error_.clear();
         } catch (const std::exception& e) {
@@ -234,11 +308,17 @@ juce::var TakeSession::command(const juce::var& request, const core::Calibration
 {
     advance();
     try {
+        if (request.hasProperty("expectedTakeId") && integer(request["expectedTakeId"]) != takeId_)
+            throw std::logic_error("The active take changed. Select it again to edit.");
+        const auto action = request.getProperty("action", {}).toString();
+        // A long song can have thousands of notes. Transport-only changes must
+        // not serialize that whole score on every click or play/pause.
+        const bool playheadOnly = revision_ == publishedRevision_ && phase_ == Phase::ready &&
+            (action == "seek" || action == "play" || action == "pause");
         const int inserted = apply(request, calibration, inputRate, outputAvailable);
-        // The command response includes the complete current document.
         publishedRevision_ = revision_;
         wasPlaying_ = transport_.isPlaying();
-        auto response = state();
+        auto response = state(!playheadOnly);
         if (inserted > 0)
             response.getDynamicObject()->setProperty("insertedId", inserted);
         return response;
@@ -270,7 +350,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         transport_.setMetronome(static_cast<bool>(enabled), tempo, beats);
     } else if (action == "record") {
         if (phase_ != Phase::empty)
-            throw std::logic_error("Discard the current take before recording again.");
+            throw std::logic_error("Choose New take before recording again.");
         if (calibration.active)
             throw std::logic_error("Finish calibration before recording.");
         if (!(inputRate >= 8000 && inputRate <= 384000))
@@ -282,6 +362,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         if (!transport_.startRecording(inputRate))
             throw std::runtime_error("Could not start recording. Check your audio device.");
         projectDirty_ = true;
+        takeId_ = nextTakeId_++;
         singleString_ = selected;
         phase_ = Phase::recording;
     } else if (action == "stop" && recording()) {
@@ -290,7 +371,10 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         return 0;
     } else if (recording() || phase_ == Phase::transcribing) {
         throw std::logic_error("Finish the current take first.");
+    } else if (action == "selectTake") {
+        selectTake(integer(request.getProperty("takeId", {})));
     } else if (action == "clear") {
+        takeId_ = 0;
         transport_.clear();
         result_.reset();
         projectDirty_ = false;
@@ -318,6 +402,28 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         transport_.pause();
     } else if (action == "seek") {
         transport_.seek(std::clamp(numeric(request.getProperty("seconds", {})), 0.0, transport_.durationSeconds()));
+    } else if (action == "section" && result_) {
+        const auto bar = integer(request.getProperty("bar", {}));
+        const auto name = request.getProperty("name", {});
+        auto& sections = result_->sections;
+        if (!name.isString() || bar < 1)
+            throw std::invalid_argument("Choose a bar and section name.");
+        const auto title = name.toString().trim();
+        if (name.toString().isEmpty()) {
+            if (!sections.erase(bar))
+                return 0;
+        } else {
+            TakeProject::validateSection(bar, title);
+            if ((bar - 1) * 60.0 * transport_.beatsPerBar() >= transport_.durationSeconds() * transport_.bpm())
+                throw std::invalid_argument("Choose a bar inside this take.");
+            const auto existing = sections.find(bar);
+            if (existing != sections.end() && existing->second == title)
+                return 0;
+            if (existing == sections.end() && sections.size() >= TakeProject::kMaxSections)
+                throw std::invalid_argument("Remove a section before adding another.");
+            sections[bar] = title;
+        }
+        projectDirty_ = true;
     } else if (result_) {
         auto& tab = result_->tab;
         const auto seconds = [&](const char* name) { return numeric(request.getProperty(name, {})); };
@@ -400,7 +506,7 @@ void TakeSession::syncTimeline(const core::TimelineEditResult& edit, Rollback ro
         const auto problem = transport_.error();
         throw std::runtime_error(problem.empty() ? "Could not apply this edit to the take audio." : problem);
     }
-    result_->waveform = transport_.peakEnvelope(kWaveformBins);
+    result_->waveform = waveformPeaks(transport_);
 }
 
 juce::var TakeSession::notePayload(const core::TabNote& note, unsigned occupied) const
@@ -459,6 +565,8 @@ juce::var TakeSession::state(bool full) const
     constexpr const char* names[] = {"empty", "recording", "transcribing", "ready", "error"};
     obj.setProperty("phase", names[static_cast<int>(phase_)]);
     obj.setProperty("revision", revision_);
+    obj.setProperty("takeId", takeId_);
+    obj.setProperty("maxDurationSec", transport_.maxDurationSeconds());
     obj.setProperty("singleString", singleString_);
     obj.setProperty("projectDirty", projectDirty_);
     obj.setProperty("projectName", projectName_);
@@ -476,6 +584,33 @@ juce::var TakeSession::state(bool full) const
     obj.setProperty("clipboardSeconds", result_ ? result_->tab.clipboardSeconds() : 0.0);
     if (!full)
         return value;
+
+    juce::Array<juce::var> takes;
+    const auto append = [&](int id, const juce::String& name, bool dirty, double duration) {
+        juce::var row(new juce::DynamicObject());
+        row.getDynamicObject()->setProperty("id", id);
+        row.getDynamicObject()->setProperty("name", name);
+        row.getDynamicObject()->setProperty("dirty", dirty);
+        row.getDynamicObject()->setProperty("durationSec", duration);
+        takes.add(row);
+    };
+    for (const auto& [id, other] : alternates_)
+        append(id, other.projectName, other.dirty, other.audio.durationSeconds());
+    if (takeId_ != 0)
+        append(takeId_, projectName_, projectDirty_, transport_.durationSeconds());
+    obj.setProperty("takes", takes);
+    obj.setProperty("canAddTake", canAddTake());
+
+    juce::Array<juce::var> sections;
+    if (result_) {
+        for (const auto& [bar, name] : result_->sections) {
+            juce::var row(new juce::DynamicObject());
+            row.getDynamicObject()->setProperty("bar", bar);
+            row.getDynamicObject()->setProperty("name", name);
+            sections.add(row);
+        }
+    }
+    obj.setProperty("sections", sections);
 
     juce::Array<juce::var> splits;
     if (result_)

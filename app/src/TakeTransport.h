@@ -17,7 +17,7 @@
 //
 // Synchronization design
 //  * Sample storage is allocated once on the message thread in startRecording() for up to
-//    maxDurationSeconds (default 120 s) and never resized while the RT thread can observe it.
+//    maxDurationSeconds (default 300 s) and never resized while the RT thread can observe it.
 //  * Every RT entry brackets buffer access with an atomic in-flight counter (rtInFlight_) using
 //    sequentially consistent ordering against state_ transitions. Message-thread teardown or
 //    reconfiguration transitions state_ away from Recording/Playing and spins/yields until
@@ -29,12 +29,13 @@
 //    renders an ordered list of source segments into a separate edited buffer on the message
 //    thread, pausing and quiescing playback before the swap, so the RT callbacks keep reading
 //    one contiguous buffer through activeData_ / writtenSamples_ exactly as for a raw take.
-//  * The edited buffer is allocated once, at the capture cap, before any state changes; an
+//  * The edited buffer is grown to fit the edit, before any state changes; an
 //    allocation failure leaves the transport untouched. An identity timeline (for example only
 //    splits) plays the original capture directly, bit for bit.
 #pragma once
 
 #include <choralim/core/rt_safety.hpp>
+#include <choralim/core/take_limits.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -56,7 +57,7 @@ namespace choralim::app {
 
 class TakeTransport {
 public:
-    static constexpr double kDefaultMaxDurationSeconds = 120.0;
+    static constexpr double kDefaultMaxDurationSeconds = core::kDefaultTakeSeconds;
     static constexpr double kMaxSampleRate = 384000.0;
     static constexpr double kSampleRateToleranceHz = 0.5;
     /// Crossfade applied at discontinuous clip joins and at trimmed take edges.
@@ -443,9 +444,9 @@ public:
             return true;
         }
 
-        if (!identity && edited_.size() < capacity) {
+        if (!identity && edited_.size() < total) {
             try {
-                std::vector<float> storage(capacity, 0.0f);
+                std::vector<float> storage(total, 0.0f);
                 // Not yet visible to RT: edited_ is only published below, after quiescing.
                 pauseAndQuiesce();
                 edited_.swap(storage);
@@ -939,6 +940,64 @@ private:
         bool operator==(const Span&) const = default;
     };
 
+public:
+    // Inactive recordings own their buffers, never the device or the callback.
+    // Only exchangeStoppedTake can publish a buffer to the audio thread.
+    class StoredTake {
+        friend class TakeTransport;
+        std::vector<float> samples, edited;
+        std::vector<Span> spans;
+        std::size_t source = 0, length = 0, capacity = 0, cursor = 0;
+        double rate = 0;
+        bool modified = false, atLimit = false;
+
+    public:
+        double durationSeconds() const noexcept { return rate > 0 ? static_cast<double>(length) / rate : 0; }
+        std::size_t bytes() const noexcept { return (samples.capacity() + edited.capacity()) * sizeof(float); }
+    };
+
+    // Message thread only. An empty StoredTake parks the current recording.
+    // Shrink unused preallocation after detaching it, never during capture.
+    bool exchangeStoppedTake(StoredTake& other) noexcept
+    {
+        if (isRecording())
+            return false;
+        pause();
+        state_.store(State::Idle, std::memory_order_seq_cst);
+        recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+        waitForRtQuiesce();
+        activeData_.store(nullptr, std::memory_order_release);
+
+        other.samples.swap(samples_);
+        other.edited.swap(edited_);
+        other.spans.swap(spans_);
+        std::swap(other.modified, timelineEdited_);
+        std::swap(other.source, sourceSamples_);
+        other.rate = takeSampleRate_.exchange(other.rate);
+        other.capacity = maxSamples_.exchange(other.capacity);
+        other.length = writtenSamples_.exchange(other.length);
+        other.cursor = playheadSamples_.exchange(other.cursor);
+        other.atLimit = limitReached_.exchange(other.atLimit);
+        pendingSeekSample_.store(kNoPendingSeek);
+        recordMetronomeSample_.store(0);
+        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
+        clearError();
+        if (!samples_.empty()) {
+            metronomeParams_ = computeMetronomeParams(sampleRate());
+            activeData_.store(timelineEdited_ ? edited_.data() : samples_.data(), std::memory_order_release);
+            state_.store(State::Stopped, std::memory_order_seq_cst);
+        }
+        // shrink_to_fit is optional. A failed compaction cannot lose a take.
+        other.samples.resize(other.modified ? other.source : other.length);
+        other.edited.resize(other.modified ? other.length : 0);
+        try {
+            other.samples.shrink_to_fit();
+            other.edited.shrink_to_fit();
+        } catch (...) {}
+        return true;
+    }
+
+private:
     void pauseAndQuiesce() noexcept
     {
         State expected = State::Playing;
@@ -1471,7 +1530,7 @@ private:
 
     // Message-thread-owned backing storage (never mutated while RT can observe it).
     std::vector<float> samples_;   // immutable original capture once recording stops
-    std::vector<float> edited_;    // rendered non-destructive timeline (capacity = capture cap)
+    std::vector<float> edited_;    // rendered non-destructive timeline
     std::vector<Span> spans_;      // merged source spans currently rendered into edited_
     std::size_t sourceSamples_ = 0;
     bool timelineEdited_ = false;

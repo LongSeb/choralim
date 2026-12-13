@@ -15,7 +15,10 @@ async function studio(t, initial = empty) {
   t.after(() => window.close());
   const doc = window.document;
   const id = key => doc.getElementById(key);
-  const action = key => doc.querySelector(`#monitorInsert [data-action="${key}"]`);
+  const action = (key, index) => {
+    const parent = index === undefined ? "#monitorInsert" : `#monitorInsert [data-index="${index}"]`;
+    return doc.querySelector(`${parent} [data-action="${key}"]:not([hidden])`);
+  };
   const workspace = id("workspace-signal");
   const calls = [];
   const timers = new Set();
@@ -40,9 +43,9 @@ async function studio(t, initial = empty) {
       for (const tick of timers) tick();
       await settle();
     },
-    async click(key, value) {
+    async click(key, value, index) {
       result = value;
-      action(key).click();
+      action(key, index).click();
       await settle();
     }
   };
@@ -156,4 +159,123 @@ test("host errors and metadata stay literal, with retry and accurate latency uni
   assert.equal(id("monitorInsertLatency").textContent, "");
   await poll({ ...active, pipelineSamples: 64 });
   assert.equal(id("monitorInsertLatency").textContent, "Insert delay · 192 samples");
+});
+
+const makeChain = (...slots) => ({
+  status: slots.length ? "active" : "empty",
+  slots, maxSlots: 6, pipelineSamples: 64, bypassed: false,
+  latencySamples: slots.reduce((sum, fx) => sum + (fx.bypassed ? 0 : fx.latencySamples), 0)
+});
+const amp = { name: "Amp", latencySamples: 128, bypassed: false };
+const echo = { name: "Delay", latencySamples: 12, bypassed: false };
+const room = { name: "Room", latencySamples: 0, bypassed: false };
+
+test("slot switches and global bypass stay independent and the buffer is counted once", async t => {
+  const { id, doc, action, click, calls, window, respond } = await studio(t, makeChain(amp, echo, room));
+  assert.equal(id("monitorInsertLatency").textContent, "Insert delay · 204 samples");
+  window.choralimMonitorLevels(0, 0, 48000);
+  assert.equal(id("monitorInsertLatency").textContent, "Insert delay · 4.25 ms · 204 samples");
+  window.choralimMonitorLevels(0, 0, 44100);
+  assert.equal(id("monitorInsertLatency").textContent, "Insert delay · 4.63 ms · 204 samples");
+  window.choralimMonitorLevels(0, 0, 0);
+  const partial = makeChain(amp, { ...echo, bypassed: true }, room);
+  action("bypass", 1).focus();
+  await click("bypass", partial, 1);
+  assert.deepEqual(calls.at(-1), { action: "bypass", index: 1, bypassed: true });
+  assert.equal(doc.activeElement, action("bypass", 1));
+  assert.equal(action("bypass", 1).getAttribute("aria-checked"), "false");
+  assert.equal(action("bypass", 0).getAttribute("aria-checked"), "true");
+  assert.equal(id("monitorInsertName").textContent, "Amp  →  Room");
+  assert.equal(id("monitorInsertLatency").textContent, "Insert delay · 192 samples");
+  await click("bypass", { ...partial, bypassed: true });
+  assert.deepEqual(calls.at(-1), { action: "bypass", bypassed: true });
+  assert.equal(id("monitorInsertLatency").textContent, "");
+  assert.equal(id("monitorInsertName").textContent, "Dry input");
+  respond(partial);
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { metaKey: true, shiftKey: true, key: "b" }));
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: "bypass", bypassed: false });
+  assert.equal(action("bypass", 1).getAttribute("aria-checked"), "false");
+  assert.equal(id("monitorInsertName").textContent, "Amp  →  Room");
+  await click("bypass", makeChain(...partial.slots.map(s => ({ ...s, bypassed: true }))), 0);
+  assert.equal(id("monitorInsertName").textContent, "Dry input");
+  assert.equal(id("monitorInsertLatency").textContent, "");
+});
+
+test("editor, reorder and remove target the current slot, including duplicate effects", async t => {
+  const { doc, action, click, calls, poll } = await studio(t, makeChain(amp, echo, amp));
+  assert.ok(action("earlier", 0).disabled);
+  assert.ok(action("later", 2).disabled);
+  await click("editor", makeChain(amp, echo, { ...amp, editorVisible: true }), 2);
+  assert.deepEqual(calls.at(-1), { action: "editor", index: 2 });
+  assert.match(action("editor", 2).textContent, /Show editor/);
+  action("later", 0).focus();
+  await click("later", makeChain(echo, amp, amp), 0);
+  assert.deepEqual(calls.at(-1), { action: "move", index: 0, toIndex: 1 });
+  assert.equal(doc.activeElement, action("later", 1));
+  await poll(makeChain(echo, amp, amp));
+  assert.equal(doc.activeElement, action("later", 1));
+  action("earlier", 1).focus();
+  await click("earlier", makeChain(amp, echo, amp), 1);
+  assert.deepEqual(calls.at(-1), { action: "move", index: 1, toIndex: 0 });
+  assert.equal(doc.activeElement, action("editor", 0));
+  action("unload", 1).focus();
+  await click("unload", makeChain(amp, amp), 1);
+  assert.deepEqual(calls.at(-1), { action: "unload", index: 1 });
+  assert.equal(doc.activeElement, action("editor", 1));
+  assert.equal(doc.querySelectorAll(".rack-chain li").length, 2);
+});
+
+test("failed scans keep the current effects and a full chain refuses another picker", async t => {
+  const full = makeChain(amp, echo, room, amp, echo, room);
+  const partial = makeChain(...full.slots.slice(0, 5));
+  const { doc, action, click, calls, poll } = await studio(t, partial);
+  const length = () => doc.querySelectorAll(".rack-chain li").length;
+  const checking = { ...partial, status: "scanning", name: "Noise gate" };
+  action("choose").focus();
+  await click("choose", checking);
+  assert.equal(length(), 5);
+  assert.equal(doc.querySelector(".rack-notice [data-action='unload']").hidden, true);
+  await click("unload", checking, 0);
+  assert.deepEqual(calls.at(-1), { action: "choose" });
+  await poll({ ...partial, status: "error", error: "Unsupported effect." });
+  assert.equal(length(), 5);
+  assert.equal(doc.querySelector(".insert-error").textContent, "Unsupported effect.");
+  await click("choose", checking);
+  await poll({ ...full, status: "loading" });
+  await poll(full);
+  assert.equal(length(), 6);
+  assert.equal(doc.activeElement, action("editor", 5));
+  assert.equal(action("choose").getAttribute("aria-disabled"), "true");
+  const count = calls.length;
+  await click("choose", full);
+  assert.equal(calls.length, count);
+  await poll(new Error("Worker disconnected"));
+  assert.equal(length(), 6);
+  assert.equal(action("unload", 0).getAttribute("aria-disabled"), "true");
+  await click("choose", full);
+  assert.deepEqual(calls.at(-1), { action: "state" });
+});
+
+test("dry level history is active only on the visible signal workspace", async t => {
+  const { window, doc, workspace } = await studio(t, makeChain());
+  let time = 1000;
+  window.performance.now = () => time;
+  window.choralimMonitorLevels(33, 25);
+  const paths = doc.querySelectorAll(".input-history path");
+  assert.match(paths[0].getAttribute("d"), /L120 67V100Z$/);
+  assert.match(paths[1].getAttribute("d"), /L120 75V100Z$/);
+  time += 10;
+  window.choralimMonitorLevels(98, 30);
+  time += 50;
+  window.choralimMonitorLevels(30, 20);
+  assert.match(paths[0].getAttribute("d"), /L120 2V100Z$/);
+  workspace.hidden = true;
+  await settle();
+  assert.equal(window.choralimMonitorLevels, undefined);
+  workspace.hidden = false;
+  await settle();
+  time += 1000;
+  window.choralimMonitorLevels(0, 0);
+  assert.doesNotMatch(paths[0].getAttribute("d"), /L\d+ 2\b/);
 });

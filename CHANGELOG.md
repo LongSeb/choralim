@@ -11,8 +11,11 @@
 
 ### Recording and editing
 
-- Record up to two minutes of dry mono input in the standalone app. Choose all strings or a single string before recording. Analysis starts when the take stops.
-- Monitor through a VST3 effect while recording dry. The effect runs in a separate process. Monitoring returns to the dry signal if the worker exits.
+- Record up to five minutes of dry mono input in the standalone app. Choose all strings or a single string before recording. Analysis starts when the take stops.
+- Route monitoring through up to six ordered VST3 effects in one isolated process. Each has a bypass switch, editor and move controls. The dry input stays separate and remains available if the worker exits.
+- Switch between open takes in Record and Tablature. Each retains its own edits, clipboard, tempo and playhead for the session. Save each take as its own project.
+- Open another project directly after recording. Close the active project with a choice to save, discard or cancel.
+- Navigate a full song by bar, page or named section. Zoomed views render nearby frets and ruler labels. Projects without sections keep the original file format.
 - Zoom and pan the waveform and tab together. Split, trim, cut, paste or move a section with its notes. Audio edits and fingering corrections share an undo history. Press **Shift + Space** to play from a selected note or range and **Z** to zoom to a range.
 - Review uncertain fingerings, move pitches between strings and edit individual frets. Save a PDF with optional standard notation, export per-string MIDI, copy ASCII tab or save the edited dry WAV.
 - Drag a note on the fretboard or click a ring to change strings at the same pitch. Add missing notes by clicking the tab. Annotate slides, hammer-ons, pull-offs, bends, vibrato and palm muting.

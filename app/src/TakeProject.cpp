@@ -27,6 +27,7 @@ static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
 
 constexpr std::array<std::uint8_t, 8> kMagic{'C', 'H', 'R', 'L', 'M', 'P', 'R', 'J'};
 constexpr std::uint32_t kHeaderSize = 36u;
+constexpr std::uint32_t kSectionsFlag = 1u;
 constexpr std::uint32_t kHeaderCrcOffset = 32u;
 constexpr std::uint32_t kTrailerSize = 4u;
 constexpr std::uint32_t kMinMetadataBytes = 24u;
@@ -38,7 +39,7 @@ constexpr std::uint16_t kMaxAlternativesPerNote = 64u;
 constexpr std::uint8_t kMaxTechniqueBytes = 16u;
 constexpr std::size_t kMinNoteRecordBytes = 60u;
 constexpr std::size_t kAlternativeRecordBytes = 16u;
-constexpr std::uint64_t kMaxTotalSamples = 120ull * 384000ull;
+constexpr std::uint64_t kMaxTotalSamples = static_cast<std::uint64_t>(TakeProject::kMaxDurationSeconds * TakeProject::kMaxSampleRate);
 constexpr std::uint64_t kMaxProjectFileBytes =
     static_cast<std::uint64_t>(kHeaderSize) +
     static_cast<std::uint64_t>(kMaxMetadataBytes) +
@@ -259,7 +260,7 @@ void validateCommonFields(double sampleRate,
 
     const std::uint64_t limit = maxSamplesForRate(sampleRate);
     if (limit == 0u || sampleCount > limit || sampleCount > kMaxTotalSamples)
-        throw std::runtime_error("Project audio exceeds the 120 second maximum duration.");
+        throw std::runtime_error("Project audio exceeds the five-minute limit.");
 
     std::string profileError;
     if (!core::validateGuitarProfile(profile, &profileError))
@@ -402,6 +403,15 @@ void decodeFloatChunkLE(const std::uint8_t* src, std::size_t count, float* dst)
 
 } // namespace
 
+void TakeProject::validateSection(int bar, const juce::String& name)
+{
+    constexpr int lastBar = static_cast<int>(kMaxDurationSeconds * core::TabDocument::kMaxBpm /
+                                              (60 * core::TabDocument::kMinBeatsPerBar));
+    if (bar < 1 || bar > lastBar || name.trim().isEmpty() || name.length() > 40 ||
+        name.containsAnyOf("\r\n\t"))
+        throw std::invalid_argument("Use a valid bar and a section name of up to 40 characters.");
+}
+
 juce::Result TakeProject::write(const juce::File& target) const
 {
     if (target == juce::File{} || target.isDirectory())
@@ -474,6 +484,20 @@ juce::Result TakeProject::write(const juce::File& target) const
             }
         }
 
+        // Keep unmarked files byte-compatible with the first project reader.
+        if (!sections.empty()) {
+            if (sections.size() > kMaxSections)
+                throw std::invalid_argument("Too many song sections.");
+            appendU16LE(meta, static_cast<std::uint16_t>(sections.size()));
+            for (const auto& [bar, name] : sections) {
+                validateSection(bar, name);
+                const auto utf8 = name.toStdString();
+                appendU16LE(meta, static_cast<std::uint16_t>(bar));
+                appendU16LE(meta, static_cast<std::uint16_t>(utf8.size()));
+                meta.insert(meta.end(), utf8.begin(), utf8.end());
+            }
+        }
+
         if (meta.size() < kMinMetadataBytes || meta.size() > kMaxMetadataBytes)
             return juce::Result::fail("Serialized project metadata exceeds size limits.");
 
@@ -482,7 +506,7 @@ juce::Result TakeProject::write(const juce::File& target) const
         header.reserve(kHeaderSize);
         header.insert(header.end(), kMagic.begin(), kMagic.end());
         appendU32LE(header, kFormatVersion);
-        appendU32LE(header, 0u); // flags
+        appendU32LE(header, sections.empty() ? 0u : kSectionsFlag);
         appendU32LE(header, static_cast<std::uint32_t>(meta.size()));
         appendU32LE(header, static_cast<std::uint32_t>(profileJson.size()));
         appendU64LE(header, static_cast<std::uint64_t>(samples.size()));
@@ -574,7 +598,7 @@ TakeProject TakeProject::read(const juce::File& file)
         throw std::runtime_error("Unsupported Choralim project version " + std::to_string(version) + ".");
 
     const std::uint32_t flags = loadU32LE(header.data() + 12u);
-    if (flags != 0u)
+    if ((flags & ~kSectionsFlag) != 0u)
         throw std::runtime_error("Unsupported Choralim project flags.");
 
     const std::uint32_t metaBytes = loadU32LE(header.data() + 16u);
@@ -685,6 +709,22 @@ TakeProject TakeProject::read(const juce::File& file)
         project.notes.push_back(std::move(note));
     }
 
+    if ((flags & kSectionsFlag) != 0u) {
+        const auto count = reader.readU16LE();
+        if (count == 0 || count > kMaxSections)
+            throw std::runtime_error("Invalid song section count.");
+        for (unsigned i = 0; i < count; ++i) {
+            const int bar = reader.readU16LE();
+            const auto text = reader.readString(reader.readU16LE());
+            if (text.size() > 160 || text.find('\0') != std::string::npos ||
+                !juce::CharPointer_UTF8::isValidString(text.data(), static_cast<int>(text.size())))
+                throw std::runtime_error("Invalid UTF-8 in song section.");
+            const auto name = juce::String::fromUTF8(text.data(), static_cast<int>(text.size()));
+            validateSection(bar, name);
+            if (!project.sections.emplace(bar, name).second)
+                throw std::runtime_error("Duplicate song section bar.");
+        }
+    }
     if (reader.remaining() != 0u)
         throw std::runtime_error("Project metadata contains unexpected trailing bytes.");
 

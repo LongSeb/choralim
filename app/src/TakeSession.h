@@ -3,6 +3,8 @@
 
 #include "TakeExport.h"
 #include "TakeProject.h"
+#include "TakeTransport.h"
+#include <map>
 
 #include <choralim/core/calibration_session.hpp>
 #include <choralim/core/tab_document.hpp>
@@ -13,8 +15,6 @@
 #include <vector>
 
 namespace choralim::app {
-
-class TakeTransport;
 
 // Message thread. A take freezes its recording-time tuning. The analysis task
 // owns independent copies and cannot reach the audio device, browser or session.
@@ -33,6 +33,8 @@ public:
     bool hasTake() const noexcept { return phase_ != Phase::empty; }
     bool playing() const;
     bool projectDirty() const noexcept { return projectDirty_; }
+    bool hasUnsavedTakes() const noexcept;
+    bool canOpenProject() const noexcept;
     TakeProject snapshotForProject() const;
     void openProject(TakeProject project, const juce::String& name);
     void markProjectSaved(const juce::String& name);
@@ -44,9 +46,26 @@ private:
         core::TabDocument tab;
         std::vector<float> waveform;
         juce::String provider;
+        TakeProject::Sections sections;
     };
+    // Keep separate, editable documents for auditioning alternate performances.
+    // The active document is saved independently as a portable project.
+    struct Alternate {
+        TakeTransport::StoredTake audio;
+        core::GuitarProfile profile;
+        std::optional<Result> result;
+        juce::String projectName;
+        int singleString = 0, bpm = 120, beats = 4;
+        bool dirty = false;
+    };
+    static constexpr int kMaxTakes = 6;
+    std::map<int, Alternate> alternates_;
+    int takeId_ = 0, nextTakeId_ = 1;
+    bool canAddTake() const noexcept;
+    void selectTake(int id);
+
     enum class Rollback { abandon, redo, undo };
-    static constexpr std::size_t kWaveformBins = 1024;
+    static std::vector<float> waveformPeaks(const TakeTransport& transport);
     static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile,
                           int singleString, std::size_t capacity);
     /// Renders the document's clips into the transport after a timeline-changing edit,

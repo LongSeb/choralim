@@ -5,7 +5,7 @@
 //   * bounded mono Dry DI capture (48 kHz and non-48 kHz) and exact stop handoff,
 //   * explicit-only playback, pause, seek, end-of-take stop, and additive monitor mixing,
 //   * wrong-rate playback and capture rejection (both message-thread and RT-thread guards),
-//   * bounded 120-second capture limit auto-stop exposing captured audio,
+//   * bounded 300-second capture limit auto-stop exposing captured audio,
 //   * device restarts, device stops, device errors, and disconnected input handling,
 //   * zero heap allocations in RT audio callbacks under RTAllocGuard,
 //   * multi-threaded stop/copy/play/clear handoff stress without races.
@@ -87,7 +87,7 @@ TEST_CASE("TakeTransport starts idle and rejects invalid operations cleanly", "[
     CHECK(transport.sampleRate() == 0.0);
     CHECK(transport.copySamples().empty());
     CHECK(transport.error().empty());
-    CHECK(transport.maxDurationSeconds() == Approx(120.0));
+    CHECK(transport.maxDurationSeconds() == Approx(300.0));
 
     // Safe no-ops while idle.
     transport.stopRecording();
@@ -340,17 +340,17 @@ TEST_CASE("TakeTransport prevents wrong-rate playback and wrong-rate capture",
     CHECK(std::memcmp(partial.data(), input.data(), 512 * sizeof(float)) == 0);
 }
 
-TEST_CASE("TakeTransport stops cleanly at the 120-second bounded limit and exposes captured audio",
+TEST_CASE("TakeTransport stops cleanly at the 300-second bounded limit and exposes captured audio",
           "[take][transport][limit]")
 {
     constexpr double kRate = 48000.0;
-    constexpr std::size_t kExpectedMaxSamples = 120 * 48000; // 5,760,000 samples
+    constexpr std::size_t kExpectedMaxSamples = 300 * 48000; // 14,400,000 samples
 
     ca::TakeTransport transport;
-    REQUIRE(transport.maxDurationSeconds() == Approx(120.0));
+    REQUIRE(transport.maxDurationSeconds() == Approx(300.0));
     REQUIRE(transport.startRecording(kRate));
 
-    // Feed 4096-sample blocks until straddling and exceeding the 120 s limit.
+    // Feed 4096-sample blocks until straddling and exceeding the 300 s limit.
     constexpr std::size_t kBlock = 4096;
     std::vector<float> block(kBlock);
     std::size_t totalFed = 0;
@@ -374,7 +374,7 @@ TEST_CASE("TakeTransport stops cleanly at the 120-second bounded limit and expos
     CHECK_FALSE(transport.isPlaying());
     CHECK(transport.reachedLimit());
     CHECK(transport.error().empty());
-    CHECK(transport.durationSeconds() == Approx(120.0));
+    CHECK(transport.durationSeconds() == Approx(300.0));
     CHECK(transport.positionSeconds() == Approx(0.0));
 
     const std::vector<float> captured = transport.copySamples();
@@ -383,12 +383,12 @@ TEST_CASE("TakeTransport stops cleanly at the 120-second bounded limit and expos
     CHECK(captured.back() == Approx(0.777f));
 
     // Exposed take can be played immediately from near the end.
-    REQUIRE(transport.play(119.999));
+    REQUIRE(transport.play(299.999));
     CHECK(transport.isPlaying());
     std::vector<float> outL(128, 0.0f);
     std::vector<float> outR(128, 0.0f);
     transport.processPlayback(outL.data(), outR.data(), outL.size(), kRate);
-    CHECK_FALSE(transport.isPlaying()); // reached 120.0 s end inside the 128-sample block
+    CHECK_FALSE(transport.isPlaying()); // reached 300.0 s end inside the 128-sample block
     CHECK(outL[47] == Approx(0.777f));  // 0.001 s = 48 samples -> index 47 is final sample
     CHECK(outL[48] == 0.0f);            // tail untouched
 }

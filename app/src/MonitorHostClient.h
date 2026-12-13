@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// MonitorHostClient — studio side of the crash-isolated Tap B live monitor.
+// MonitorHostClient — studio side of the crash-isolated Tap B live monitor chain.
 //
 // Spawns `choralim-plugin-host --session <id>` next to the Choralim executable, owns the shared
-// memory block (choralim/host/MonitorSharedMemory.h), drives the worker's command mailbox and
-// exchanges one audio block per device callback with it.
+// memory block (choralim/host/MonitorSharedMemory.h), drives the worker's command mailbox for an
+// ordered serial chain of up to 6 VST3 effects, and exchanges one audio block per device callback
+// with it.
 //
 //   AudioEngine RT callback ──► processRt(conditioned DI) ──► shm.inputMono ──► worker RT thread
-//                                     ▲                                          (VST3 processBlock)
+//                                     ▲                                        (serial VST3 chain)
 //                                     └──────── shm.outputLeft/Right ◄────────────┘
 //
-// One device buffer of latency plus the effect's own. The audio thread reads the previous
-// result before submitting more work. Missed blocks become silence, never a callback wait.
+// One device buffer of latency plus the aggregate latency of active (non-bypassed) effects. The
+// audio thread reads the previous result before submitting more work. Missed blocks become silence,
+// never a callback wait.
 //
-// Fallback: whenever the effect is not engaged (empty, loading, reconfiguring, bypassed, worker
-// crashed or hung) processRt() returns false and the caller keeps its dry Tap B passthrough. The
-// caller's monitor mute is respected by not calling processRt() at all.
+// Fallback: whenever the chain is not engaged (empty, reconfiguring, globally bypassed, all slots
+// bypassed, worker crashed or hung) processRt() returns false and the caller keeps its dry Tap B
+// passthrough. The caller's monitor mute is respected by not calling processRt() at all.
 //
 // Threading
-//  * load / unload / setBypassed / showEditor / state / ~MonitorHostClient : message thread.
+//  * load / unload / unloadSlot / setSlotBypassed / moveSlot / showEditor / hideEditor /
+//    clearError / state / ~MonitorHostClient : message thread.
 //  * setBypassed / setStreamFormat : any thread (atomics only).
 //  * processRt : audio thread only. Zero heap allocations, zero user-space locks, no I/O.
 #pragma once
@@ -34,6 +37,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <vector>
 
 namespace choralim::host {
 class MonitorSharedChannel;
@@ -50,13 +54,29 @@ public:
     MonitorHostClient(const MonitorHostClient&) = delete;
     MonitorHostClient& operator=(const MonitorHostClient&) = delete;
 
+    static constexpr int kMaxSlots = static_cast<int>(host::kMonitorMaxSlots);
+
     // ---- Message thread -------------------------------------------------------------------
-    /// Loads a VST3 effect by explicit path, starting the helper process if necessary.
+    /// Appends a VST3 effect by explicit path, starting the helper process if necessary.
     void load(const juce::File& pluginFile);
+    /// Removes all loaded effects from the chain.
     void unload();
-    void showEditor();
-    /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, latencySamples, error,
-    ///  editorVisible, lateBlocks, processedBlocks}
+    /// Removes a single effect by zero-based index without resetting other slots.
+    void unloadSlot(int slotIndex);
+    /// Opens the native editor window for zero-based `slotIndex` (defaults to 0).
+    void showEditor(int slotIndex = 0);
+    /// Closes the native editor window for zero-based `slotIndex` (or all when < 0).
+    void hideEditor(int slotIndex = -1);
+    /// Sets per-slot bypass for zero-based `slotIndex`.
+    void setSlotBypassed(int slotIndex, bool bypassed);
+    /// Moves the effect at `fromIndex` to `toIndex` without resetting plugin state.
+    void moveSlot(int fromIndex, int toIndex);
+    /// Clears any non-fatal error message without modifying loaded slots.
+    void clearError();
+    [[nodiscard]] int slotCount() const noexcept { return static_cast<int>(slots_.size()); }
+    /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, pipelineSamples,
+    ///  latencySamples, error, editorVisible, lateBlocks, processedBlocks,
+    ///  maxSlots:6, slots:[{name, path, bypassed, latencySamples, editorVisible}]}
     [[nodiscard]] juce::var state() const;
     [[nodiscard]] double insertDelayMs() const noexcept;
 
@@ -79,11 +99,31 @@ public:
 
 private:
     enum class Status { Empty, Loading, Active, Error };
-    enum class Command : std::uint32_t { Load = 1, Unload = 2, Configure = 3, ShowEditor = 4, Shutdown = 6 };
+    enum class Command : std::uint32_t {
+        Load = 1,
+        Unload = 2,
+        Configure = 3,
+        ShowEditor = 4,
+        HideEditor = 5,
+        Shutdown = 6,
+        SetSlotBypass = 7,
+        MoveSlot = 8
+    };
 
     struct PendingCommand {
         Command type;
         juce::String path;
+        std::uint32_t slotIndex = 0;
+        std::uint32_t targetSlotIndex = 0;
+        std::uint32_t flag = 0;
+    };
+
+    struct SlotState {
+        juce::String name;
+        juce::String path;
+        bool bypassed = false;
+        int latencySamples = 0;
+        bool editorVisible = false;
     };
 
     friend struct MonitorClientTest;
@@ -92,9 +132,12 @@ private:
     bool ensureWorker(juce::String& error);
     void shutdownWorker(bool graceful);
     void failWorker(const juce::String& message);
-    void enqueue(Command type, const juce::String& path = {});
+    void enqueue(Command type, const juce::String& path = {},
+                 std::uint32_t slotIndex = 0, std::uint32_t targetSlotIndex = 0,
+                 std::uint32_t flag = 0);
     void pumpCommands();
     void refreshFromWorker();
+    void recomputeChainSummary() noexcept;
     void disengageRt() noexcept;
     void engageRt() noexcept;
     [[nodiscard]] static juce::File findWorkerExecutable();
@@ -109,19 +152,25 @@ private:
     std::uint32_t sentGeneration_ = 0;
     std::uint64_t spawnedMs_ = 0;
     std::uint64_t loadStartedMs_ = 0;
+    int pendingLoads_ = 0;
 
     Status status_ = Status::Empty;
+    std::vector<SlotState> slots_;
     juce::String name_;
     juce::String path_;
+    juce::String loadingName_;
+    juce::String loadingPath_;
     juce::String error_;
     int latencySamples_ = 0;
     bool editorVisible_ = false;
+    bool localError_ = false;
 
     // ---- Shared with the audio thread -------------------------------------------------------------
     std::atomic<double> sampleRate_ { 48000.0 };
     std::atomic<int> maxBlockSize_ { 512 };
     std::atomic<bool> formatDirty_ { true };
     std::atomic<bool> bypassed_ { false };
+    std::atomic<bool> allSlotsBypassed_ { false };
     std::atomic<std::uint64_t> lateBlocks_ { 0 };
     std::atomic<std::uint64_t> processedBlocks_ { 0 };
 

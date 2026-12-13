@@ -315,11 +315,11 @@ TEST_CASE("TakeProject supports 7-string profiles, empty/tombstone-only notes, a
             CHECK(loaded.notes[i].technique == techniques[i]);
     }
 
-    SECTION("Exact 120s duration at 8 kHz with tombstone-only note list")
+    SECTION("Exact 300s duration at 8 kHz with tombstone-only note list")
     {
         ca::TakeProject project;
         project.sampleRate = 8000.0;
-        project.samples.assign(8000u * 120u, 0.125f);
+        project.samples.assign(8000u * 300u, 0.125f);
         project.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
         project.singleString = 0;
         project.bpm = 30;
@@ -334,11 +334,11 @@ TEST_CASE("TakeProject supports 7-string profiles, empty/tombstone-only notes, a
         removed.position = std::nullopt;
         project.notes.push_back(removed);
 
-        const auto file = tmp.child("max-120s-8k.choralim");
+        const auto file = tmp.child("max-300s-8k.choralim");
         REQUIRE(project.write(file).wasOk());
         const auto loaded = ca::TakeProject::read(file);
         CHECK(loaded.sampleRate == 8000.0);
-        CHECK(loaded.samples.size() == 8000u * 120u);
+        CHECK(loaded.samples.size() == 8000u * 300u);
         CHECK(loaded.bpm == 30);
         CHECK(loaded.beatsPerBar == 2);
         CHECK(loaded.notes.empty());
@@ -388,7 +388,7 @@ TEST_CASE("TakeProject::write rejects invalid target paths and invalid project f
 
         auto tooLong = base;
         tooLong.sampleRate = 8000.0;
-        tooLong.samples.assign(8000u * 120u + 1u, 0.0f);
+        tooLong.samples.assign(8000u * 300u + 1u, 0.0f);
         CHECK(tooLong.write(out).failed());
 
         for (float bad : {std::numeric_limits<float>::quiet_NaN(),
@@ -622,7 +622,7 @@ TEST_CASE("TakeProject::read throws std::exception on bad, corrupted, truncated,
         testHeaderMut([](auto& b) { writeU32LE(b.data() + 20u, 1u); });                  // profileBytes < min
         testHeaderMut([](auto& b) { writeU32LE(b.data() + 20u, 10u * 1024u * 1024u); }); // profileBytes > max
         testHeaderMut([](auto& b) { writeU64LE(b.data() + 24u, 0ull); });                // sampleCount == 0
-        testHeaderMut([](auto& b) { writeU64LE(b.data() + 24u, 120ull * 384000ull + 1ull); }); // sampleCount > max
+        testHeaderMut([](auto& b) { writeU64LE(b.data() + 24u, 300ull * 384000ull + 1ull); }); // sampleCount > max
         testHeaderMut([](auto& b) { writeU64LE(b.data() + 24u, (std::numeric_limits<std::uint64_t>::max)()); });
     }
 
@@ -701,11 +701,11 @@ TEST_CASE("TakeProject::read throws std::exception on bad, corrupted, truncated,
             CHECK_THROWS_AS(ca::TakeProject::read(bad), std::exception);
         }
 
-        // Valid-CRC file whose sampleCount exceeds 120s for its declared sampleRate (8000 Hz -> max 960,000)
+        // Valid-CRC file whose sampleCount exceeds 300s for its declared sampleRate (8000 Hz -> max 2,400,000)
         {
             ca::TakeProject longAtHighRate;
             longAtHighRate.sampleRate = 48000.0;
-            longAtHighRate.samples.assign(960001u, 0.0f); // ~20s at 48kHz, but >120s at 8kHz
+            longAtHighRate.samples.assign(2400001u, 0.0f); // ~50s at 48kHz, but >300s at 8kHz
             longAtHighRate.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
             const auto highRateFile = tmp.child("high-rate.choralim");
             REQUIRE(longAtHighRate.write(highRateFile).wasOk());
@@ -717,4 +717,32 @@ TEST_CASE("TakeProject::read throws std::exception on bad, corrupted, truncated,
             CHECK_THROWS_AS(ca::TakeProject::read(bad), std::exception);
         }
     }
+}
+
+TEST_CASE("Project section bookmarks roundtrip separately from audio and reject invalid names and bars")
+{
+    TempDirGuard tmp;
+    const auto file = tmp.child("sections.choralim");
+    auto song = makeSampleProject();
+    const auto title = juce::String::fromUTF8("Pr\xc3\xa9-refrain");
+    song.sections = {{1, "Intro"}, {14, title}, {89, "Outro"}};
+    REQUIRE(song.write(file).wasOk());
+    auto restored = ca::TakeProject::read(file);
+    CHECK(restored.sections == song.sections);
+    CHECK(restored.samples == song.samples);
+    for (const auto& invalid : {juce::String{}, juce::String("  "), juce::String("line\nbreak"),
+                               juce::String::repeatedString("m", 41)}) {
+        restored.sections[1] = invalid;
+        CHECK(restored.write(file).failed());
+    }
+    restored.sections = {{0, "Invalid bar"}};
+    CHECK(restored.write(file).failed());
+    restored.sections.clear();
+    for (int i = 1; i <= 65; ++i)
+        restored.sections[i] = "Section";
+    CHECK(restored.write(file).failed());
+    CHECK(ca::TakeProject::read(file).sections == song.sections);
+    song.sections.clear();
+    REQUIRE(song.write(file).wasOk());
+    CHECK(ca::TakeProject::read(file).sections.empty());
 }

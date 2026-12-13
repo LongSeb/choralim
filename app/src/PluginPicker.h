@@ -3,10 +3,14 @@
 
 #include "AudioEngine.h"
 
+#include <choralim/host/MonitorIpcProtocol.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <chrono>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <optional>
 
 namespace choralim::app {
 
@@ -21,6 +25,11 @@ public:
     {
         const auto action = request.getProperty("action", {}).toString();
         if (action == "choose" && !choosing_ && !scanner_) {
+            if (engine_.monitorPluginSlotCount() >= static_cast<int>(host::kMonitorMaxSlots)) {
+                error_ = "Monitor chain is full (maximum 6 effects).";
+                reply(state());
+                return;
+            }
            #if JUCE_WINDOWS
             const auto root = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory)
                                   .getChildFile("Common Files/VST3");
@@ -42,13 +51,35 @@ public:
             return;
         }
         if (action == "unload") {
-            cancelScan();
-            error_.clear();
-            engine_.unloadMonitorPlugin();
+            const auto index = optionalIntProperty(request, "index");
+            if (index.has_value()) {
+                error_.clear();
+                engine_.clearMonitorError();
+                engine_.unloadMonitorPlugin(*index);
+            } else if (scanner_) {
+                cancelScan();
+                error_.clear();
+            } else {
+                error_.clear();
+                engine_.unloadMonitorPlugin();
+            }
         } else if (action == "bypass" && request.getProperty("bypassed", {}).isBool()) {
-            engine_.bypassMonitorPlugin(static_cast<bool>(request["bypassed"]));
+            const bool bypassed = static_cast<bool>(request["bypassed"]);
+            const auto index = optionalIntProperty(request, "index");
+            if (index.has_value())
+                engine_.bypassMonitorPluginSlot(*index, bypassed);
+            else
+                engine_.bypassMonitorPlugin(bypassed);
         } else if (action == "editor") {
-            engine_.showMonitorPluginEditor();
+            const auto index = optionalIntProperty(request, "index");
+            engine_.showMonitorPluginEditor(index.value_or(0));
+        } else if (action == "move") {
+            const auto fromIndex = optionalIntProperty(request, "index");
+            const auto toIndex = optionalIntProperty(request, "toIndex");
+            if (fromIndex.has_value() && toIndex.has_value()) {
+                error_.clear();
+                engine_.moveMonitorPlugin(*fromIndex, *toIndex);
+            }
         }
         reply(state());
     }
@@ -77,16 +108,54 @@ public:
     }
 
 private:
+    static std::optional<int> optionalIntProperty(const juce::var& request, const juce::Identifier& key)
+    {
+        if (!request.isObject())
+            return std::nullopt;
+        const auto* obj = request.getDynamicObject();
+        if (obj == nullptr || !obj->hasProperty(key))
+            return std::nullopt;
+        const auto& value = obj->getProperty(key);
+        if (value.isInt() || value.isInt64())
+            return static_cast<int>(value);
+        if (value.isDouble()) {
+            const double d = static_cast<double>(value);
+            if (std::isfinite(d) && std::floor(d) == d
+                && d >= static_cast<double>(std::numeric_limits<int>::min())
+                && d <= static_cast<double>(std::numeric_limits<int>::max()))
+                return static_cast<int>(d);
+        }
+        return std::nullopt;
+    }
+
     juce::var state()
     {
+        auto result = engine_.monitorPluginState();
         if (!scanner_ && error_.isEmpty())
-            return engine_.monitorPluginState();
-        juce::var result(new juce::DynamicObject());
-        auto& value = *result.getDynamicObject();
-        value.setProperty("status", scanner_ ? "scanning" : "error");
-        value.setProperty("name", pending_.getFileNameWithoutExtension());
-        value.setProperty("path", pending_.getFullPathName());
-        value.setProperty("error", error_);
+            return result;
+
+        auto* value = result.getDynamicObject();
+        if (value == nullptr) {
+            result = juce::var(new juce::DynamicObject());
+            value = result.getDynamicObject();
+        }
+
+        const auto* existingSlots = value->getProperty("slots").getArray();
+        const bool hasSlots = existingSlots != nullptr && !existingSlots->isEmpty();
+
+        if (scanner_) {
+            value->setProperty("status", "scanning");
+            value->setProperty("error", juce::String {});
+            value->setProperty("name", pending_.getFileNameWithoutExtension());
+            value->setProperty("path", pending_.getFullPathName());
+        } else if (error_.isNotEmpty()) {
+            value->setProperty("error", error_);
+            if (!hasSlots) {
+                value->setProperty("status", "error");
+                value->setProperty("name", pending_.getFileNameWithoutExtension());
+                value->setProperty("path", pending_.getFullPathName());
+            }
+        }
         return result;
     }
 
@@ -101,6 +170,7 @@ private:
     {
         pending_ = file;
         error_.clear();
+        engine_.clearMonitorError();
         if (!file.hasFileExtension("vst3") || !file.exists()) {
             error_ = "Select an installed VST3 effect.";
             return;

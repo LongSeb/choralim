@@ -18,13 +18,16 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace choralim::host {
 
 inline constexpr std::uint64_t kMonitorShmMagic = 0x43484D4E54523031ULL; // "CHMNTR01"
-inline constexpr std::uint32_t kMonitorShmVersion = 1u;
+inline constexpr std::uint32_t kMonitorShmVersion = 2u;
 inline constexpr std::size_t kMonitorCacheLineSize = 64u;
 inline constexpr std::uint32_t kMonitorMaxBlockSamples = 8192u;
+inline constexpr std::size_t kMonitorMaxSlots = 6u;
+inline constexpr std::uint32_t kMonitorAllSlots = 0xFFFFFFFFu;
 inline constexpr std::size_t kMonitorMaxPathBytes = 4096u;
 inline constexpr std::size_t kMonitorMaxNameBytes = 256u;
 inline constexpr std::size_t kMonitorMaxErrorBytes = 1024u;
@@ -42,7 +45,9 @@ enum class MonitorCommandType : std::uint32_t {
     ConfigureStream = 3,
     ShowEditor = 4,
     HideEditor = 5,
-    Shutdown = 6
+    Shutdown = 6,
+    SetSlotBypass = 7,
+    MoveSlot = 8
 };
 
 enum class MonitorStatusCode : std::uint32_t {
@@ -91,6 +96,12 @@ inline void copyCString(char* dst, std::size_t dstSize, std::string_view src) no
     return std::string(src, len);
 }
 
+/// Replaces NaN/Inf with 0 without clipping, preserving headroom between serial chain effects.
+[[nodiscard]] inline float sanitizeMonitorInternalSample(float sample) noexcept
+{
+    return std::isfinite(sample) ? sample : 0.0f;
+}
+
 /// Replaces NaN/Inf with 0 and bounds extreme runaway outputs from third-party plugins.
 [[nodiscard]] inline float sanitizeMonitorSample(float sample) noexcept
 {
@@ -98,6 +109,15 @@ inline void copyCString(char* dst, std::size_t dstSize, std::string_view src) no
         return 0.0f;
     return std::clamp(sample, -kMonitorOutputSafetyCeiling, kMonitorOutputSafetyCeiling);
 }
+
+struct MonitorSlotStatusRaw {
+    std::int32_t latencySamples = 0;
+    std::uint32_t bypassed = 0;
+    std::uint32_t editorVisible = 0;
+    std::uint32_t reserved = 0;
+    char name[kMonitorMaxNameBytes] {};
+    char path[kMonitorMaxPathBytes] {};
+};
 
 #if defined(_MSC_VER)
 #  pragma warning(push)
@@ -142,7 +162,9 @@ struct MonitorShmBlock {
     std::uint32_t streamGeneration = 1;
     double sampleRate = 48000.0;
     std::uint32_t maxBlockSize = 512;
-    std::uint32_t commandReserved = 0;
+    std::uint32_t commandSlotIndex = 0;
+    std::uint32_t commandTargetSlotIndex = 0;
+    std::uint32_t commandFlag = 0;
     char commandPluginPath[kMonitorMaxPathBytes] {};
 
     // ---- Status mailbox (Worker message thread -> Host message thread, seqlock) -------------
@@ -153,6 +175,9 @@ struct MonitorShmBlock {
     std::int32_t latencySamples = 0;
     std::uint32_t editorVisible = 0;
     std::uint32_t activeStreamGeneration = 0;
+    std::uint32_t slotCount = 0;
+    std::uint32_t statusReserved = 0;
+    MonitorSlotStatusRaw slots[kMonitorMaxSlots] {};
     char pluginName[kMonitorMaxNameBytes] {};
     char pluginPath[kMonitorMaxPathBytes] {};
     char errorMessage[kMonitorMaxErrorBytes] {};
@@ -167,6 +192,14 @@ struct MonitorShmBlock {
 #  pragma warning(pop)
 #endif
 
+struct MonitorSlotSnapshot {
+    std::string name;
+    std::string path;
+    bool bypassed = false;
+    std::int32_t latencySamples = 0;
+    bool editorVisible = false;
+};
+
 struct MonitorStatusSnapshot {
     std::uint64_t ackCommandSeq = 0;
     MonitorStatusCode status = MonitorStatusCode::Empty;
@@ -176,6 +209,7 @@ struct MonitorStatusSnapshot {
     std::string pluginName;
     std::string pluginPath;
     std::string errorMessage;
+    std::vector<MonitorSlotSnapshot> slots;
 };
 
 /// Single-writer seqlock publish from the worker message thread.
@@ -190,6 +224,29 @@ inline void publishWorkerStatus(MonitorShmBlock& shm, const MonitorStatusSnapsho
     shm.latencySamples = std::max<std::int32_t>(0, snap.latencySamples);
     shm.editorVisible = snap.editorVisible ? 1u : 0u;
     shm.activeStreamGeneration = snap.activeStreamGeneration;
+
+    const std::size_t count = std::min(snap.slots.size(), kMonitorMaxSlots);
+    shm.slotCount = static_cast<std::uint32_t>(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& dst = shm.slots[i];
+        const auto& src = snap.slots[i];
+        dst.latencySamples = std::max<std::int32_t>(0, src.latencySamples);
+        dst.bypassed = src.bypassed ? 1u : 0u;
+        dst.editorVisible = src.editorVisible ? 1u : 0u;
+        dst.reserved = 0u;
+        copyCString(dst.name, sizeof(dst.name), src.name);
+        copyCString(dst.path, sizeof(dst.path), src.path);
+    }
+    for (std::size_t i = count; i < kMonitorMaxSlots; ++i) {
+        auto& dst = shm.slots[i];
+        dst.latencySamples = 0;
+        dst.bypassed = 0u;
+        dst.editorVisible = 0u;
+        dst.reserved = 0u;
+        dst.name[0] = '\0';
+        dst.path[0] = '\0';
+    }
+
     copyCString(shm.pluginName, sizeof(shm.pluginName), snap.pluginName);
     copyCString(shm.pluginPath, sizeof(shm.pluginPath), snap.pluginPath);
     copyCString(shm.errorMessage, sizeof(shm.errorMessage), snap.errorMessage);
@@ -221,6 +278,19 @@ inline void publishWorkerStatus(MonitorShmBlock& shm, const MonitorStatusSnapsho
         tmp.latencySamples = std::max<std::int32_t>(0, shm.latencySamples);
         tmp.editorVisible = (shm.editorVisible != 0u);
         tmp.activeStreamGeneration = shm.activeStreamGeneration;
+
+        const std::size_t count = std::min<std::size_t>(shm.slotCount, kMonitorMaxSlots);
+        tmp.slots.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& src = shm.slots[i];
+            auto& dst = tmp.slots[i];
+            dst.latencySamples = std::max<std::int32_t>(0, src.latencySamples);
+            dst.bypassed = (src.bypassed != 0u);
+            dst.editorVisible = (src.editorVisible != 0u);
+            dst.name = readCString(src.name, sizeof(src.name));
+            dst.path = readCString(src.path, sizeof(src.path));
+        }
+
         tmp.pluginName = readCString(shm.pluginName, sizeof(shm.pluginName));
         tmp.pluginPath = readCString(shm.pluginPath, sizeof(shm.pluginPath));
         tmp.errorMessage = readCString(shm.errorMessage, sizeof(shm.errorMessage));

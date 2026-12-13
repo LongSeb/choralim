@@ -44,39 +44,73 @@ MonitorHostClient::~MonitorHostClient()
 //==============================================================================================
 void MonitorHostClient::load(const juce::File& pluginFile)
 {
-    disengageRt();
-    queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
-                                [](const PendingCommand& c) {
-                                    return c.type == Command::Load || c.type == Command::Unload
-                                        || c.type == Command::ShowEditor || c.type == Command::Configure;
-                                }),
-                 queue_.end());
-
-    name_ = pluginFile.getFileNameWithoutExtension();
-    path_ = pluginFile.getFullPathName();
-    error_.clear();
-    latencySamples_ = 0;
-    editorVisible_ = false;
+    const auto pendingName = pluginFile.getFileNameWithoutExtension();
+    const auto pendingPath = pluginFile.getFullPathName();
 
     if (!pluginFile.hasFileExtension("vst3") || !pluginFile.exists()) {
-        status_ = Status::Error;
         error_ = "Select an installed VST3 effect.";
+        localError_ = true;
+        if (slots_.empty() && pendingLoads_ == 0) {
+            status_ = Status::Error;
+            name_ = pendingName;
+            path_ = pendingPath;
+            latencySamples_ = 0;
+            editorVisible_ = false;
+        }
+        return;
+    }
+
+    if (slots_.size() + static_cast<std::size_t>(pendingLoads_) >= host::kMonitorMaxSlots) {
+        error_ = "Monitor chain is full (maximum 6 effects).";
+        localError_ = true;
+        if (slots_.empty() && pendingLoads_ == 0) {
+            status_ = Status::Error;
+            name_ = pendingName;
+            path_ = pendingPath;
+        }
         return;
     }
 
     juce::String error;
     if (!ensureWorker(error)) {
-        status_ = Status::Error;
         error_ = error;
+        localError_ = true;
+        if (slots_.empty() && pendingLoads_ == 0) {
+            status_ = Status::Error;
+            name_ = pendingName;
+            path_ = pendingPath;
+            latencySamples_ = 0;
+            editorVisible_ = false;
+        }
         return;
     }
 
-    status_ = Status::Loading;
+    error_.clear();
+    localError_ = false;
+    loadingName_ = pendingName;
+    loadingPath_ = pendingPath;
+    ++pendingLoads_;
     loadStartedMs_ = host::steadyClockMillis();
-    // A load carries the current stream format, so it supersedes any queued reconfigure.
-    formatDirty_.store(false, std::memory_order_relaxed);
-    ++generation_;
-    enqueue(Command::Load, path_);
+
+    if (slots_.empty()) {
+        status_ = Status::Loading;
+        name_ = pendingName;
+        path_ = pendingPath;
+        latencySamples_ = 0;
+        editorVisible_ = false;
+        // First load carries the current stream format, superseding any queued reconfigure.
+        formatDirty_.store(false, std::memory_order_relaxed);
+        ++generation_;
+    } else if (formatDirty_.exchange(false, std::memory_order_acq_rel)) {
+        disengageRt();
+        ++generation_;
+        queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                    [](const PendingCommand& c) { return c.type == Command::Configure; }),
+                     queue_.end());
+        enqueue(Command::Configure);
+    }
+
+    enqueue(Command::Load, pendingPath);
     pumpCommands();
 }
 
@@ -84,26 +118,60 @@ void MonitorHostClient::unload()
 {
     disengageRt();
     queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
-                                [](const PendingCommand& c) {
-                                    return c.type == Command::Load || c.type == Command::ShowEditor;
-                                }),
+                                [](const PendingCommand& c) { return c.type != Command::Shutdown; }),
                  queue_.end());
+    slots_.clear();
+    pendingLoads_ = 0;
     status_ = Status::Empty;
     name_.clear();
     path_.clear();
+    loadingName_.clear();
+    loadingPath_.clear();
     error_.clear();
+    localError_ = false;
     latencySamples_ = 0;
     editorVisible_ = false;
+    allSlotsBypassed_.store(false, std::memory_order_release);
 
     if (channel_ != nullptr) {
-        enqueue(Command::Unload);
+        enqueue(Command::Unload, {}, host::kMonitorAllSlots);
         pumpCommands();
     }
 }
 
-void MonitorHostClient::showEditor()
+void MonitorHostClient::unloadSlot(int slotIndex)
 {
-    if (channel_ == nullptr || (status_ != Status::Active && status_ != Status::Loading))
+    if (slotIndex < 0 || static_cast<std::size_t>(slotIndex) >= slots_.size())
+        return;
+
+    error_.clear();
+    localError_ = false;
+    slots_.erase(slots_.begin() + slotIndex);
+    if (slots_.empty()) {
+        disengageRt();
+        name_.clear();
+        path_.clear();
+        latencySamples_ = 0;
+        editorVisible_ = false;
+        allSlotsBypassed_.store(false, std::memory_order_release);
+        status_ = (pendingLoads_ > 0) ? Status::Loading : Status::Empty;
+    } else {
+        recomputeChainSummary();
+    }
+
+    if (channel_ != nullptr) {
+        enqueue(Command::Unload, {}, static_cast<std::uint32_t>(slotIndex));
+        pumpCommands();
+    }
+}
+
+void MonitorHostClient::showEditor(int slotIndex)
+{
+    if (channel_ == nullptr || slotIndex < 0)
+        return;
+    const bool validLoaded = static_cast<std::size_t>(slotIndex) < slots_.size();
+    const bool validPendingFirst = slots_.empty() && pendingLoads_ > 0 && slotIndex == 0;
+    if (!validLoaded && !validPendingFirst)
         return;
 
 #if defined(_WIN32)
@@ -111,14 +179,90 @@ void MonitorHostClient::showEditor()
     if (const auto* shm = channel_->block(); shm != nullptr && shm->workerPid != 0)
         (void) ::AllowSetForegroundWindow(static_cast<DWORD>(shm->workerPid));
 #endif
-    if (std::none_of(queue_.begin(), queue_.end(), [](const PendingCommand& c) { return c.type == Command::ShowEditor; }))
-        enqueue(Command::ShowEditor);
+    const auto idx = static_cast<std::uint32_t>(slotIndex);
+    if (std::none_of(queue_.begin(), queue_.end(),
+                     [idx](const PendingCommand& c) {
+                         return c.type == Command::ShowEditor && c.slotIndex == idx;
+                     })) {
+        enqueue(Command::ShowEditor, {}, idx);
+    }
     pumpCommands();
+}
+
+void MonitorHostClient::hideEditor(int slotIndex)
+{
+    if (channel_ == nullptr)
+        return;
+    const std::uint32_t idx = (slotIndex < 0) ? host::kMonitorAllSlots : static_cast<std::uint32_t>(slotIndex);
+    if (slotIndex >= 0 && static_cast<std::size_t>(slotIndex) < slots_.size()) {
+        slots_[static_cast<std::size_t>(slotIndex)].editorVisible = false;
+        recomputeChainSummary();
+    } else if (slotIndex < 0) {
+        for (auto& slot : slots_)
+            slot.editorVisible = false;
+        recomputeChainSummary();
+    }
+    enqueue(Command::HideEditor, {}, idx);
+    pumpCommands();
+}
+
+void MonitorHostClient::setSlotBypassed(int slotIndex, bool bypassed)
+{
+    if (slotIndex < 0 || static_cast<std::size_t>(slotIndex) >= slots_.size())
+        return;
+
+    error_.clear();
+    localError_ = false;
+    slots_[static_cast<std::size_t>(slotIndex)].bypassed = bypassed;
+    recomputeChainSummary();
+
+    if (channel_ != nullptr) {
+        enqueue(Command::SetSlotBypass, {}, static_cast<std::uint32_t>(slotIndex), 0u, bypassed ? 1u : 0u);
+        pumpCommands();
+    }
+}
+
+void MonitorHostClient::moveSlot(int fromIndex, int toIndex)
+{
+    if (fromIndex < 0 || toIndex < 0
+        || static_cast<std::size_t>(fromIndex) >= slots_.size()
+        || static_cast<std::size_t>(toIndex) >= slots_.size()
+        || fromIndex == toIndex)
+        return;
+
+    error_.clear();
+    localError_ = false;
+    const auto itFrom = slots_.begin() + fromIndex;
+    const auto itTo = slots_.begin() + toIndex;
+    if (fromIndex < toIndex)
+        std::rotate(itFrom, itFrom + 1, itTo + 1);
+    else
+        std::rotate(itTo, itFrom, itFrom + 1);
+    recomputeChainSummary();
+
+    if (channel_ != nullptr) {
+        enqueue(Command::MoveSlot, {}, static_cast<std::uint32_t>(fromIndex),
+                static_cast<std::uint32_t>(toIndex));
+        pumpCommands();
+    }
+}
+
+void MonitorHostClient::clearError()
+{
+    error_.clear();
+    localError_ = false;
+    if (slots_.empty() && pendingLoads_ == 0 && status_ == Status::Error) {
+        status_ = Status::Empty;
+        name_.clear();
+        path_.clear();
+    }
 }
 
 double MonitorHostClient::insertDelayMs() const noexcept
 {
-    if (!rtEngaged_.load(std::memory_order_acquire) || isBypassed())
+    if (!rtEngaged_.load(std::memory_order_acquire)
+        || isBypassed()
+        || allSlotsBypassed_.load(std::memory_order_acquire))
         return 0.0;
     return 1000.0 * (static_cast<double>(latencySamples_) + rtDelay_)
          / sampleRate_.load(std::memory_order_relaxed);
@@ -129,25 +273,46 @@ juce::var MonitorHostClient::state() const
     auto* obj = new juce::DynamicObject();
     const juce::var result(obj);
 
+    const bool hasSlots = !slots_.empty();
     const char* status = "empty";
-    switch (status_) {
-        case Status::Empty:   status = "empty"; break;
-        case Status::Loading: status = "loading"; break;
-        case Status::Active:  status = "active"; break;
-        case Status::Error:   status = "error"; break;
+    if (pendingLoads_ > 0) {
+        status = "loading";
+    } else if (hasSlots) {
+        status = "active";
+    } else if (status_ == Status::Error) {
+        status = "error";
+    }
+
+    const bool chainAudible = hasSlots && !isBypassed() && !allSlotsBypassed_.load(std::memory_order_relaxed);
+    const juce::String displayName = (pendingLoads_ > 0) ? loadingName_
+                                                         : (hasSlots ? slots_.front().name : name_);
+    const juce::String displayPath = (pendingLoads_ > 0) ? loadingPath_
+                                                         : (hasSlots ? slots_.front().path : path_);
+
+    juce::Array<juce::var> slotArray;
+    slotArray.ensureStorageAllocated(static_cast<int>(slots_.size()));
+    for (const auto& slot : slots_) {
+        auto* slotObj = new juce::DynamicObject();
+        slotObj->setProperty("name", slot.name);
+        slotObj->setProperty("path", slot.path);
+        slotObj->setProperty("bypassed", slot.bypassed);
+        slotObj->setProperty("latencySamples", std::max(0, slot.latencySamples));
+        slotObj->setProperty("editorVisible", slot.editorVisible);
+        slotArray.add(juce::var(slotObj));
     }
 
     obj->setProperty("status", status);
-    obj->setProperty("name", name_);
-    obj->setProperty("path", path_);
+    obj->setProperty("name", displayName);
+    obj->setProperty("path", displayPath);
     obj->setProperty("bypassed", isBypassed());
-    obj->setProperty("pipelineSamples", status_ == Status::Active && !isBypassed()
-                     ? maxBlockSize_.load(std::memory_order_relaxed) : 0);
-    obj->setProperty("latencySamples", status_ == Status::Active ? latencySamples_ : 0);
-    obj->setProperty("error", status_ == Status::Error ? error_ : juce::String {});
-    obj->setProperty("editorVisible", status_ == Status::Active && editorVisible_);
+    obj->setProperty("pipelineSamples", chainAudible ? maxBlockSize_.load(std::memory_order_relaxed) : 0);
+    obj->setProperty("latencySamples", hasSlots ? latencySamples_ : 0);
+    obj->setProperty("error", error_);
+    obj->setProperty("editorVisible", hasSlots && editorVisible_);
     obj->setProperty("lateBlocks", static_cast<juce::int64>(lateBlocks_.load(std::memory_order_relaxed)));
     obj->setProperty("processedBlocks", static_cast<juce::int64>(processedBlocks_.load(std::memory_order_relaxed)));
+    obj->setProperty("maxSlots", kMaxSlots);
+    obj->setProperty("slots", slotArray);
     return result;
 }
 
@@ -261,15 +426,21 @@ void MonitorHostClient::shutdownWorker(bool graceful)
 void MonitorHostClient::failWorker(const juce::String& message)
 {
     shutdownWorker(false);
+    slots_.clear();
+    pendingLoads_ = 0;
+    allSlotsBypassed_.store(false, std::memory_order_release);
     status_ = Status::Error;
     error_ = message;
+    localError_ = false;
     latencySamples_ = 0;
     editorVisible_ = false;
 }
 
-void MonitorHostClient::enqueue(Command type, const juce::String& path)
+void MonitorHostClient::enqueue(Command type, const juce::String& path,
+                                std::uint32_t slotIndex, std::uint32_t targetSlotIndex,
+                                std::uint32_t flag)
 {
-    queue_.push_back({ type, path });
+    queue_.push_back({ type, path, slotIndex, targetSlotIndex, flag });
 }
 
 void MonitorHostClient::pumpCommands()
@@ -287,18 +458,27 @@ void MonitorHostClient::pumpCommands()
 
     MonitorCommandType type = MonitorCommandType::None;
     switch (command.type) {
-        case Command::Load:       type = MonitorCommandType::LoadPlugin; break;
-        case Command::Unload:     type = MonitorCommandType::UnloadPlugin; break;
-        case Command::Configure:  type = MonitorCommandType::ConfigureStream; break;
-        case Command::ShowEditor: type = MonitorCommandType::ShowEditor; break;
-        case Command::Shutdown:   type = MonitorCommandType::Shutdown; break;
+        case Command::Load:          type = MonitorCommandType::LoadPlugin; break;
+        case Command::Unload:        type = MonitorCommandType::UnloadPlugin; break;
+        case Command::Configure:     type = MonitorCommandType::ConfigureStream; break;
+        case Command::ShowEditor:    type = MonitorCommandType::ShowEditor; break;
+        case Command::HideEditor:    type = MonitorCommandType::HideEditor; break;
+        case Command::Shutdown:      type = MonitorCommandType::Shutdown; break;
+        case Command::SetSlotBypass: type = MonitorCommandType::SetSlotBypass; break;
+        case Command::MoveSlot:      type = MonitorCommandType::MoveSlot; break;
     }
+
+    if (command.type == Command::Load)
+        loadStartedMs_ = host::steadyClockMillis();
 
     // Payload first, then publish the sequence number with release semantics.
     shm->commandType = static_cast<std::uint32_t>(type);
     shm->sampleRate = sampleRate_.load(std::memory_order_relaxed);
     shm->maxBlockSize = static_cast<std::uint32_t>(maxBlockSize_.load(std::memory_order_relaxed));
     shm->streamGeneration = generation_;
+    shm->commandSlotIndex = command.slotIndex;
+    shm->commandTargetSlotIndex = command.targetSlotIndex;
+    shm->commandFlag = command.flag;
     host::copyCString(shm->commandPluginPath, sizeof(shm->commandPluginPath), command.path.toStdString());
     inflight_ = command.type;
     sentGeneration_ = generation_;
@@ -317,7 +497,10 @@ void MonitorHostClient::timerCallback()
     shm->hostHeartbeatMs.store(now, std::memory_order_release);
 
     if (!process_->isRunning()) {
-        failWorker("The monitor effect stopped unexpectedly. Monitoring fell back to the dry signal.");
+        if (!slots_.empty() || pendingLoads_ > 0 || status_ == Status::Active || status_ == Status::Loading)
+            failWorker("The monitor effect stopped unexpectedly. Monitoring fell back to the dry signal.");
+        else
+            shutdownWorker(false);
         return;
     }
 
@@ -333,7 +516,7 @@ void MonitorHostClient::timerCallback()
         return;
     }
 
-    if (status_ == Status::Loading && now - loadStartedMs_ > kLoadTimeoutMs) {
+    if (pendingLoads_ > 0 && now - loadStartedMs_ > kLoadTimeoutMs) {
         failWorker("The effect took too long to load.");
         return;
     }
@@ -351,6 +534,32 @@ void MonitorHostClient::timerCallback()
     refreshFromWorker();
 }
 
+void MonitorHostClient::recomputeChainSummary() noexcept
+{
+    int activeLatency = 0;
+    bool anyEditor = false;
+    bool allBypassed = !slots_.empty();
+
+    for (const auto& slot : slots_) {
+        if (!slot.bypassed) {
+            activeLatency += std::max(0, slot.latencySamples);
+            allBypassed = false;
+        }
+        anyEditor |= slot.editorVisible;
+    }
+
+    latencySamples_ = activeLatency;
+    editorVisible_ = anyEditor;
+    if (!slots_.empty()) {
+        name_ = slots_.front().name;
+        path_ = slots_.front().path;
+    }
+
+    const bool prevAllBypassed = allSlotsBypassed_.exchange(allBypassed, std::memory_order_acq_rel);
+    if (prevAllBypassed != allBypassed)
+        resetPipeline();
+}
+
 void MonitorHostClient::refreshFromWorker()
 {
     auto* shm = channel_->block();
@@ -365,47 +574,83 @@ void MonitorHostClient::refreshFromWorker()
         return;
     }
 
-    if (status_ == Status::Empty) {
+    if (status_ == Status::Empty && pendingLoads_ == 0 && slots_.empty()) {
         // Unloaded on our side; nothing to adopt.
         disengageRt();
         return;
     }
 
-    switch (snap.status) {
-        case MonitorStatusCode::Active:
-            status_ = Status::Active;
-            if (!snap.pluginName.empty())
-                name_ = juce::String::fromUTF8(snap.pluginName.c_str());
-            latencySamples_ = snap.latencySamples;
-            editorVisible_ = snap.editorVisible;
-            error_.clear();
-            if (snap.activeStreamGeneration == generation_ && !formatDirty_.load(std::memory_order_acquire)) {
-                if (!rtEngaged_.load(std::memory_order_relaxed) || rtGeneration_ != generation_)
-                    engageRt();
-            } else {
-                disengageRt();
-            }
-            break;
+    pendingLoads_ = 0;
 
-        case MonitorStatusCode::Error:
+    slots_.clear();
+    slots_.reserve(snap.slots.size());
+    for (const auto& s : snap.slots) {
+        SlotState item;
+        item.name = juce::String::fromUTF8(s.name.c_str());
+        item.path = juce::String::fromUTF8(s.path.c_str());
+        item.bypassed = s.bypassed;
+        item.latencySamples = std::max(0, s.latencySamples);
+        item.editorVisible = s.editorVisible;
+        slots_.push_back(std::move(item));
+    }
+
+    if (!slots_.empty()) {
+        status_ = Status::Active;
+        recomputeChainSummary();
+        latencySamples_ = snap.latencySamples;
+        editorVisible_ = snap.editorVisible;
+        if (!snap.errorMessage.empty()) {
+            error_ = juce::String::fromUTF8(snap.errorMessage.c_str());
+            localError_ = false;
+        } else if (!localError_) {
+            error_.clear();
+        }
+
+        if (snap.activeStreamGeneration == generation_ && !formatDirty_.load(std::memory_order_acquire)) {
+            if (!rtEngaged_.load(std::memory_order_relaxed) || rtGeneration_ != generation_)
+                engageRt();
+        } else {
             disengageRt();
+        }
+        return;
+    }
+
+    disengageRt();
+    latencySamples_ = 0;
+    editorVisible_ = false;
+    allSlotsBypassed_.store(false, std::memory_order_release);
+
+    switch (snap.status) {
+        case MonitorStatusCode::Error:
             status_ = Status::Error;
             error_ = snap.errorMessage.empty() ? juce::String("The effect could not be loaded.")
                                                : juce::String::fromUTF8(snap.errorMessage.c_str());
-            latencySamples_ = 0;
-            editorVisible_ = false;
-            break;
-
-        case MonitorStatusCode::Loading:
-            disengageRt();
+            if (!snap.pluginName.empty())
+                name_ = juce::String::fromUTF8(snap.pluginName.c_str());
+            if (!snap.pluginPath.empty())
+                path_ = juce::String::fromUTF8(snap.pluginPath.c_str());
             break;
 
         case MonitorStatusCode::Empty:
-            disengageRt();
-            if (status_ == Status::Active || status_ == Status::Loading) {
+            if (inflight_ == Command::Unload) {
+                status_ = Status::Empty;
+                name_.clear();
+                path_.clear();
+                error_.clear();
+            } else if (status_ == Status::Active || status_ == Status::Loading) {
                 status_ = Status::Error;
                 error_ = "The effect was unloaded by the monitor host.";
             }
+            break;
+
+        case MonitorStatusCode::Loading:
+            break;
+
+        case MonitorStatusCode::Active:
+            status_ = Status::Empty;
+            name_.clear();
+            path_.clear();
+            error_.clear();
             break;
     }
 }
@@ -441,7 +686,7 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
 
     rtBusy_.store(true, std::memory_order_seq_cst);
     if (!rtEngaged_.load(std::memory_order_seq_cst) || bypassed_.load(std::memory_order_relaxed)
-        || rtShm_ == nullptr) {
+        || allSlotsBypassed_.load(std::memory_order_relaxed) || rtShm_ == nullptr) {
         rtBusy_.store(false, std::memory_order_seq_cst);
         return false;
     }

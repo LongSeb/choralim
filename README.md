@@ -14,23 +14,34 @@ For your own music, build the standalone app or [transcribe a WAV](#transcribe-a
 
 1. **Choose an input.** For direct electric guitar, select the interface channel with the guitar connected and check its instrument setting. For acoustic guitar, use a microphone and headphones. Play a few notes and check the meter. Keep the microphone in the same place through calibration and recording.
 2. **Tune and calibrate.** In **Tuner & Calibrate**, the chromatic tuner follows any note. Set the string targets to match your guitar. Start calibration, mute the strings for the noise check, then pluck each string as prompted. If you choose the 12th-fret pass, press down at fret 12. Save the profile for this guitar and tuning.
-3. **Play a short phrase.** In **Record**, choose **All strings** or restrict a line to one string. Press **Record**, play up to two minutes, then choose **Stop & transcribe**. The app analyzes the take locally.
+3. **Record a part.** In **Record**, choose **All strings** or restrict a line to one string. Press **Record**, play up to five minutes, then choose **Stop & transcribe**. The app analyzes the take locally.
 4. **Check the fingering.** In **Tablature**, select an underlined note to review the suggested positions. Pick the position you played. Changing a fret leaves the recorded sound alone.
 5. **Keep your work.** Choose **Save project** or press **Ctrl+S** (**Cmd+S** on Mac). Open the resulting `.choralim` file on a computer with Choralim to resume editing. You can also export a PDF, MIDI file, ASCII tab or dry WAV.
 
 ### What travels with a project
 
-The file contains the edited dry recording, the tab with your corrections and techniques, the guitar profile used for the take, tempo and meter. Your recording stays on your computer. If you share the file, the recipient also gets that audio and profile.
+The file contains the edited dry recording, the tab with your corrections and techniques, the guitar profile used for the take, tempo, meter and named song sections. Your recording stays on your computer. If you share the file, the recipient also gets that audio and profile.
 
 A saved project opens paused with the click off and the edited audio as one new clip. The undo history, clipboard, removed audio and monitor effects stay out of the file. Save a separate original before making cuts if you might need the whole recording later.
 
-To switch projects, close the current one and choose **Open project** or press **Ctrl+O** (**Cmd+O** on Mac). You can edit without an audio device. For playback, set the device to the take's sample rate.
+In **Record** or **Tablature**, choose **Open project** or press **Ctrl+O** (**Cmd+O** on Mac) to open a file alongside the current take. **Close project** closes only the active take and offers to save unsaved changes first. To record another performance, choose **+ New take** from the take menu.
+
+Switch between up to six takes in memory. Each keeps its own tuning, edits, undo history and playhead. Switching pauses playback. The monitor rack is shared across the session.
+
+**Save each take separately before quitting.** An asterisk marks unsaved changes. Only the active take is saved or played. The number of takes can be lower for large high-rate recordings. You can edit without an audio device. For playback, set the device to the take's sample rate.
+
+### Navigating a song
+
+Set the tempo and meter to match your playing. Choose **Fit song** to see the full shape, then choose one, two, four, eight or sixteen bars to work on a passage. **Page Up** and **Page Down** move a screen at a time. Press **G** and enter a bar number to move the playhead.
+
+At the start of a verse or chorus, choose **+ Section** and name it. The section menu jumps between these landmarks. Choose **Edit** on the marked bar to rename or remove it. Labels stay at their bar numbers when you change the tempo or rearrange audio. Shortening a take hides markers past the end until those bars return. Projects with sections need a build that supports them.
 
 ### Editing and playback
 
 | To do this | In the standalone app |
 | --- | --- |
-| Hear an amp while recording | In **Signal**, load a VST3 effect and enable **Monitor**. The recording and transcription stay dry. |
+| Hear an amp while recording | In **Signal**, use **Add VST3** to chain up to six effects and enable monitoring. The recording and transcription stay dry. |
+| Compare tones | Use the arrows to reorder effects. Toggle each effect, or choose **Bypass all** to hear the dry input. The displayed delay includes one processing buffer plus active plug-in latency. Interface latency is separate. |
 | Inspect a fast run | Roll the wheel over the waveform or tab to zoom. Shift + wheel pans. Press **F** to fit the take. |
 | Hear a correction | Select a note or range and press **Shift + Space** to play from it. Press **Z** to zoom to a selected range. |
 | Set the beat | Type a BPM or tap **Tap** in time. Choose 3/4 or 4/4. Press **M** for a metronome during recording and playback. Use headphones with a mic. |
