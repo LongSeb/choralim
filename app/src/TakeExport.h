@@ -2,8 +2,10 @@
 #pragma once
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <choralim/core/score_pdf.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace choralim::app {
@@ -13,19 +15,22 @@ struct TakeExport {
     std::vector<float> audio;
     double sampleRate = 0;
     std::vector<std::uint8_t> midi;
+    std::optional<core::PrintedScore> score{};
 
     juce::Result write(const juce::File& target) const
     {
-        if (audio.empty() == midi.empty() || target.isDirectory())
+        if ((!audio.empty() + !midi.empty() + score.has_value()) != 1 || target.isDirectory())
             return juce::Result::fail("Choose a file and a take to export.");
         juce::TemporaryFile temporary(target);
         auto stream = temporary.getFile().createOutputStream();
         if (!stream || !stream->openedOk())
             return juce::Result::fail("Could not write to the selected folder.");
         auto* file = stream.get();
-        if (!midi.empty()) {
-            if (!stream->write(midi.data(), midi.size()))
-                return juce::Result::fail("Could not write the MIDI track.");
+        if (!midi.empty() || score) {
+            const auto pdf = score ? score->pdf() : std::vector<std::uint8_t>{};
+            const auto& bytes = score ? pdf : midi;
+            if (!stream->write(bytes.data(), bytes.size()))
+                return juce::Result::fail("Could not write the exported file.");
             stream->flush();
             if (stream->getStatus().failed())
                 return stream->getStatus();

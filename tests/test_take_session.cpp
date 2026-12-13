@@ -3,10 +3,16 @@
 #include "TakeTransport.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <initializer_list>
+#include <memory>
 #include <numbers>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace ca = choralim::app;
 namespace cc = choralim::core;
@@ -89,9 +95,23 @@ TEST_CASE("Standalone capture transcribes with frozen tuning and exports audio s
 
     const auto wav = session.snapshotForExport("wav");
     const auto midi = session.snapshotForExport("midi");
+    const auto pdf = session.snapshotForExport("pdf");
     send("clear");
     CHECK(send("get")["notes"].size() == 0);
     CHECK_THROWS(session.snapshotForExport("wav"));
+    CHECK_THROWS(session.snapshotForExport("pdf"));
+    REQUIRE(pdf.score.has_value());
+    REQUIRE(pdf.score->openMidi.size() == 7);
+    CHECK(pdf.score->openMidi.back() == 33);
+    REQUIRE(pdf.score->notes.size() == 1);
+    REQUIRE(pdf.score->notes.front().position.has_value());
+    CHECK(pdf.score->notes.front().position->fret == 12);
+    juce::TemporaryFile printed(".pdf");
+    REQUIRE(pdf.write(printed.getFile()).wasOk());
+    juce::MemoryBlock document;
+    REQUIRE(printed.getFile().loadFileAsData(document));
+    REQUIRE(document.getSize() > 5);
+    CHECK(std::memcmp(document.getData(), "%PDF-", 5) == 0);
 
     juce::TemporaryFile recorded(".wav");
     REQUIRE(wav.write(recorded.getFile()).wasOk());

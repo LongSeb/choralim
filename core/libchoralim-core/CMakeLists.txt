@@ -32,6 +32,7 @@ add_library(choralim-core STATIC
     src/transcription_model.cpp
     src/fretboard_solver.cpp
     src/tab_document.cpp
+    src/score_pdf.cpp
     src/midi_export.cpp
 )
 add_library(choralim::core ALIAS choralim-core)

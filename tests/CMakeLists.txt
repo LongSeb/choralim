@@ -57,6 +57,7 @@ add_executable(choralim-core-tests
     test_transcription_model.cpp
     test_fretboard_solver.cpp
     test_tab_document.cpp
+    test_score_pdf.cpp
 )
 
 target_link_libraries(choralim-core-tests

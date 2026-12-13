@@ -42,6 +42,37 @@ constexpr int kWebViewRevealFallbackTicks = kTelemetryHz * 3 / 2; // ~1.5 s
 constexpr int kDefaultWidth = 1440;
 constexpr int kDefaultHeight = 900;
 
+void configurePrint(core::PrintedScore& score, const juce::var& request)
+{
+    const auto title = request.getProperty("title", "Untitled").toString().trim().substring(0, 120);
+    const auto artist = request.getProperty("artist", "").toString().trim().substring(0, 120);
+    score.bpm = static_cast<int>(request.getProperty("bpm", 120));
+    score.beatsPerBar = static_cast<int>(request.getProperty("beatsPerBar", 4));
+    score.showStaff = static_cast<bool>(request.getProperty("showStaff", true));
+    score.title = title.toStdString();
+    score.artist = artist.toStdString();
+    // Use the OS font fallback and shaping for multilingual headings.
+    // The actual music and tablature always remain vector paths and text.
+    if (title.length() <= 32 && artist.length() <= 56 &&
+        title.getNumBytesAsUTF8() == static_cast<std::size_t>(title.length()) &&
+        artist.getNumBytesAsUTF8() == static_cast<std::size_t>(artist.length()))
+        return;
+    constexpr int w = core::PrintedScore::headingWidth, h = core::PrintedScore::headingHeight;
+    juce::Image header(juce::Image::RGB, w, h, true);
+    juce::Graphics graphics(header);
+    graphics.fillAll(juce::Colours::white);
+    graphics.setColour(juce::Colours::black);
+    graphics.setFont(juce::FontOptions(84.0f, juce::Font::bold));
+    graphics.drawFittedText(title, 0, 0, w, 144, juce::Justification::centred, 2, 0.45f);
+    graphics.setFont(juce::FontOptions(44.0f));
+    graphics.drawFittedText(artist, 0, 146, w, 72, juce::Justification::centred, 1, 0.45f);
+    score.heading.reserve(w*h);
+    const juce::Image::BitmapData data(header, juce::Image::BitmapData::readOnly);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            score.heading.push_back(data.getPixelColour(x, y).getRed());
+}
+
 bool isValidTheme(const juce::String& theme)
 {
     return theme == kThemeObsidianAmber || theme == kThemeRoyalPurple;
@@ -230,8 +261,7 @@ MainComponent::MainComponent()
                  #endif
                   .withNativeFunction("exportTake",
                                       [this](const Args& args, Completion completion) {
-                                          exportTake(args.isEmpty() ? juce::String{} :
-                                              args[0].getProperty("format", {}).toString(), std::move(completion));
+                                          exportTake(args.isEmpty() ? juce::var{} : args[0], std::move(completion));
                                       })
                   .withNativeFunction("getAudioDevices",
                                       [this](const Args& args, Completion completion) {
@@ -363,8 +393,9 @@ void MainComponent::finishExport(const juce::String& error, bool cancelled)
         callback(exportResponse(error, cancelled));
 }
 
-void MainComponent::exportTake(const juce::String& format, ExportCallback completion)
+void MainComponent::exportTake(const juce::var& request, ExportCallback completion)
 {
+    const auto format = request.getProperty("format", {}).toString();
     if (exportCallback_) {
         completion(exportResponse("An export is already in progress.", false));
         return;
@@ -372,11 +403,15 @@ void MainComponent::exportTake(const juce::String& format, ExportCallback comple
     exportCallback_ = std::move(completion);
     try {
         auto snapshot = std::make_shared<TakeExport>(take_.snapshotForExport(format));
-        const juce::String suffix = format == "wav" ? ".wav" : ".mid";
+        if (snapshot->score)
+            configurePrint(*snapshot->score, request);
+        const juce::String suffix = format == "wav" ? ".wav" : format == "pdf" ? ".pdf" : ".mid";
+        const auto name = format == "pdf" ? juce::File::createLegalFileName(
+            request.getProperty("title", {}).toString()).trim().substring(0, 120) : juce::String{};
         const auto folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
         exportChooser_ = std::make_unique<juce::FileChooser>(
-            format == "wav" ? "Save recorded audio" : "Export MIDI",
-            folder.getNonexistentChildFile("Choralim Take", suffix), "*" + suffix);
+            format == "wav" ? "Save recorded audio" : format == "pdf" ? "Save score as PDF" : "Export MIDI",
+            folder.getNonexistentChildFile(name.isEmpty() ? "Choralim Take" : name, suffix), "*" + suffix);
         using Browser = juce::FileBrowserComponent;
         exportChooser_->launchAsync(Browser::saveMode | Browser::canSelectFiles | Browser::warnAboutOverwriting,
             [this, suffix, snapshot](const juce::FileChooser& chooser) {

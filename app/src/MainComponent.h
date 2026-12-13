@@ -57,7 +57,7 @@ private:
     void revealWebView();
     void saveSettings();
     using ExportCallback = std::function<void(juce::var)>;
-    void exportTake(const juce::String& format, ExportCallback completion);
+    void exportTake(const juce::var& request, ExportCallback completion);
     void finishExport(const juce::String& error, bool cancelled = false);
 
     std::unique_ptr<juce::PropertiesFile> settings_;

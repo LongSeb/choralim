@@ -62,6 +62,15 @@ bool TakeSession::playing() const { return transport_.isPlaying(); }
 TakeExport TakeSession::snapshotForExport(const juce::String& format) const
 {
     if (phase_ == Phase::ready || phase_ == Phase::error) {
+        if (format == "pdf" && result_ && std::ranges::any_of(result_->tab.notes(),
+                [](const auto& n) { return n.position.has_value(); })) {
+            TakeExport snapshot;
+            auto& score = snapshot.score.emplace();
+            score.notes = result_->tab.notes();
+            for (std::uint8_t i = 1; i <= profile_.instrument.stringCount; ++i)
+                score.openMidi.push_back(profile_.findString(i)->midiNote);
+            return snapshot;
+        }
         if (format == "wav" && transport_.durationSeconds() > 0)
             return {transport_.copySamples(), transport_.sampleRate(), {}};
         if (format == "midi" && result_ && std::ranges::any_of(result_->tab.notes(),
