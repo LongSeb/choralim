@@ -1,100 +1,72 @@
 # Contributing to Choralim
 
-Thank you for your interest in contributing to **Choralim** (`https://github.com/longseb/choralim`) — an open-source, studio-grade guitar-to-TAB transcription and calibration workstation built for working musicians, producers, and audio engineers.
+A useful first contribution can be a four-note riff that the transcriber gets wrong. You can help with a microphone and a guitar. An interface is optional.
 
-We welcome contributions across DSP/MIR engineering, real-time audio & plugin hosting, studio-grade UI/UX, acoustic ground-truth datasets, and documentation. Because Choralim targets commercial pro-audio reliability, every contribution is held to clear engineering and craft standards.
+## Report a transcription error
 
----
+[Open an issue](https://github.com/LongSeb/choralim/issues/new/choose) and include the smallest example that shows the problem.
 
-## Ways to Contribute
+- **What you played** — tuning, strings and frets in order. String 1 is the highest string. Include any repeated attacks, bends or notes left ringing.
+- **What Choralim wrote** — the extra, missing or misplaced notes and the time in the take. A screenshot or a few lines of ASCII tab help.
+- **Setup** — operating system, build or commit, guitar, microphone or pickup, sample rate and calibration status. Indicate whether you chose **All strings** or one string. For a CLI report, include the command and reported provider, with personal file paths removed.
 
-| Domain | Examples of High-Impact Contributions |
-| :--- | :--- |
-| **DSP & MIR Transcription** | Polyphonic pitch estimation, onset detection, string inharmonicity ($B_s$) modeling, Viterbi fretboard path optimization, articulation classifiers (bends, slides, palm mutes, harmonics). |
-| **Real-Time Audio & Plugin Hosting** | Lock-free ring buffers, CoreAudio / ASIO / WASAPI backends, out-of-process VST3/AU crash isolation, Plugin Delay Compensation (PDC), `pluginval` / `auval` compliance. |
-| **UI / UX & Interactive Notation** | High-DPI SVG/Canvas TAB rendering, live fretboard & playhead sync, calibration wizard flows, keyboard-first editing, Guitar Pro (`.gp`) / MusicXML / MIDI exporters. |
-| **Acoustic Benchmark Datasets** | Annotated DI / mic captures (96 kHz / 24-bit WAV + verified `.jams`/`.gp` ground truth) across diverse guitars, pickups, extended-range tunings, and acoustic instruments. |
-| **QA, Docs & Release Engineering** | Hardware/interface compatibility reports, third-party plugin test matrices, CI automation, tutorials, and packaging refinements. |
+For instance, “I played fret 13 on G twice. The tab shows two clusters of four notes. I expected two notes on string 3.” Reporting the expected string helps distinguish an incorrect pitch from a correct pitch on the wrong string.
 
----
+Keep private audio and profile files out of public issues. If you want to contribute a recording to a benchmark, first describe it in an issue. Use an original performance of your own music that you can share under CC BY 4.0 or CC0. Include the guitar, string gauge, tuning, pickup or microphone setup and sample format. Arrange file transfer with the maintainers before uploading. Keep raw takes and training caches out of Git.
 
-## Engineering & Craft Standards
+[Report security vulnerabilities privately](SECURITY.md).
 
-### 1. Real-Time Audio Thread Safety (Non-Negotiable)
-Code executing on the real-time audio callback thread (`processBlock` / `IOProc` / `bufferSwitch`) **must never**:
-- Allocate or deallocate heap memory (`new`, `delete`, `malloc`, `std::vector::push_back`, `std::string`).
-- Acquire blocking locks (`std::mutex`, OS semaphores, priority-inverting primitives).
-- Perform disk I/O, logging, Objective-C message dispatch, or system calls.
-- Throw or catch C++ exceptions.
+## Find the right code
 
-All communication between the audio thread, transcription worker, and UI must pass through bounded lock-free SPSC/MPSC queues or atomic snapshots.
+| Area | Where to start |
+| --- | --- |
+| Pitch, calibration, fingering and tab data | [C++20 core](core/libchoralim-core/) and [architecture notes](docs/architecture/DSP_AND_ML_ARCHITECTURE.md) |
+| Recording, playback and exports | [Standalone app](app/src/) and [command-line transcriber](app/cli/) |
+| DAW insert and isolated monitoring | [Plug-in](plugin/) and [host processes](host/) |
+| Desktop interface | [WebView UI](ui/), [control tests](tests/ui/) and [design system](docs/design/DESIGN_SYSTEM.md) |
+| Training and evaluation | [Model notes](models/README.md), [training utilities](tools/ml/) and [benchmark guide](tests/bench/README.md) |
+| Public site and browser examples | [Product site](docs/index.html) and [prototype](prototype/index.html) |
 
-### 2. Acoustic Accuracy & Calibration Discipline
-Any pull request modifying transcription DSP, pitch tracking, calibration math, or fret assignment **must**:
-- Include unit tests (Catch2) covering edge cases (unison frets, low `A1`/`B1` extended range, palm-muted transients, bends).
-- Report before/after metrics on the offline golden-WAV suite (`Choralim-Bench-Mini`), verifying zero regressions beyond CI tolerances (see [QA_AND_RELEASE_PLAN.md](docs/qa/QA_AND_RELEASE_PLAN.md)).
+## Run the checks
 
-### 3. The Anti-Slop UI & Design Bar
-Choralim's interface is modeled after precision studio hardware and reference audio tools (Neural DSP, FabFilter, Teenage Engineering, Logic Pro). Every UI pull request must meet this visual and ergonomic bar:
-- **Zero Generic Slop:** No gratuitous purple/neon AI gradients, no floating decorative glassmorphism cards, no bloated hero banners inside workspace views, and no unaligned spacing.
-- **Studio Legibility:** Crisp typography, deliberate contrast ratios (WCAG AA minimum) legible in dimly lit control rooms, clean tabular numerals for meters/BPM/frets, and 60/120 fps frame pacing.
-- **Musician Ergonomics:** Keyboard-first navigation, low visual noise during recording, and unmistakable visual state for dry DI tap vs. wet monitor bypass, calibration lock, and active record arm.
-- **Proof Required:** Every UI PR must attach clean **before/after screenshots or short screen recordings** verified at both standard (`1x`) and HiDPI (`2x`) scaling.
+For full Windows and macOS builds, follow the [desktop instructions](README.md#build-from-source). To work on the core without JUCE, use a C++20 toolchain, CMake 3.22 or newer and Ninja. Run from the repository root. On Windows use an x64 developer prompt.
 
----
+```sh
+cmake --preset core-only-tests
+cmake --build --preset core-only-tests
+ctest --preset core-only-tests
+```
 
-## Development Roadmap & Local Setup
+### Transcription and audio
 
-Choralim is developed in structured phases so contributors can immediately engage with the current codebase while preparing for the native DSP engine:
+Keep the core independent of JUCE. Audio callbacks must never allocate or free heap memory, acquire locks, perform I/O, log, make system calls or throw exceptions. Hand work to background threads via bounded lock-free queues or atomic snapshots. Keep third-party plug-in loading and processing in the isolated host.
 
-### Phase 0 — Interactive Prototype, Architecture & QA Spec *(Current)*
-- Clone the repository:
-  ```bash
-  git clone https://github.com/longseb/choralim.git
-  cd choralim
-  ```
-- Inspect the interactive web prototype, architecture docs (`docs/`), and QA plan (`docs/qa/QA_AND_RELEASE_PLAN.md`).
-- Validate formatting, HTML/JS structure, and documentation links locally before opening a PR.
+Add a Catch2 regression for an audio change. For a detector or solver change, compare the same labeled takes on the base and proposed revisions. Report onset and pitch F1, exact tab F1, extra and missed notes, and correct positions among pitch matches. Name the dataset, profile and model. Keep evaluation performances separate from training and threshold selection. See the [evaluation commands](tests/bench/README.md) and [release criteria](docs/qa/QA_AND_RELEASE_PLAN.md).
 
-### Phase 1 — Native C++20 / Audio Engine & WebView Shell *(Upcoming)*
-- **Prerequisites:**
-  - **macOS:** Xcode 15+, CMake 3.28+, Ninja, Apple Silicon or Intel Mac (macOS 13+).
-  - **Windows:** Visual Studio 2022 (MSVC v143 / C++20) or Clang-CL, CMake 3.28+, Ninja, Windows 10/11 SDK.
-  - **UI / Tests:** Node.js 20 LTS (Playwright UI tests & WebView bundle), Python 3.11+ (offline acoustic evaluation & `mir_eval` scoring scripts).
-- **Planned Build & Test Commands:**
-  ```bash
-  cmake -B build -G Ninja -DCHORALIM_BUILD_TESTS=ON -DCHORALIM_ENABLE_SANITIZERS=ON
-  cmake --build build --parallel
-  ctest --test-dir build --output-on-failure
-  ```
+The [dry-input calibration test](tests/test_plugin_di_fixtures.cpp) in the full build is optional. To run it, point `CHORALIM_DI_FIXTURE_DIR` at a flat directory of mono WAVs outside the repo. Use lowercase names such as `prs_e-standard_s6.wav` or `seven_b-standard-7_s7.wav`. Each recording needs at least 1.25 seconds at 44.1–192 kHz. Tune within 45 cents at A4 = 440 Hz. Keep the first 200 ms below −45 dBFS, pluck once between 200 and 450 ms and let the string ring for at least 750 ms. Keep the peak below −0.5 dBFS.
 
----
+```powershell
+$env:CHORALIM_DI_FIXTURE_DIR = 'D:\choralim-di'
+ctest --preset windows-x64-release -R 'plugin.External dry DI'
+```
 
-## Pull Request Workflow
+The [monitor tests](tests/test_monitor_worker.cpp) use `CHORALIM_TEST_GAIN_VST3` for a half-gain VST3 test effect. Without these local fixtures, the corresponding tests report a skip.
 
-1. **Discuss First for Large Changes:** Open a GitHub Issue or Discussion before starting major architectural or DSP changes so we can align on design and avoid wasted effort.
-2. **Fork & Branch:** Create a focused branch from `main` using descriptive names (`feat/viterbi-inharmonicity`, `fix/scarlett-48k-xrun`, `docs/calibration-guide`).
-3. **Commit Style:** Follow [Conventional Commits](https://www.conventionalcommits.org/):
-   - `feat(dsp): add per-string inharmonicity estimator`
-   - `fix(host): guard VST3 latency change during transport stop`
-   - `docs(qa): update plugin compatibility matrix`
-   - `test(bench): add Drop A 7-string golden fixture`
-4. **Keep PRs Focused:** One logical change per PR. Fill out every section of `.github/PULL_REQUEST_TEMPLATE.md`.
-5. **CI Must Pass:** Ensure all GitHub Actions checks (hygiene, linting, unit tests, golden-WAV checks) are green prior to requesting review.
+### Studio and website
 
----
+With Node.js 20 or newer, run the WebView tests against a simulated native bridge. No audio device is needed.
 
-## Acoustic Dataset Contributions
+```sh
+npm ci --prefix tests/ui --ignore-scripts
+npm test --prefix tests/ui
+node --check docs/script.js
+node --check prototype/app.js
+```
 
-If you are contributing audio recordings or calibration sweeps to `Choralim-Bench`:
-- Recordings must be **your original performance** and clearly licensed under **CC-BY-4.0** or **CC0-1.0** (no copyrighted commercial stems or covers).
-- Do **not** commit large raw WAV files directly to Git history; open an issue tagged `dataset` so maintainers can coordinate Git LFS / external benchmark archive ingestion.
-- Include instrument metadata (guitar model, pickup position, string gauge, tuning, interface, sample rate/bit depth).
+Use semantic color tokens and check both Obsidian Amber and Royal Purple. Verify keyboard navigation, focus, readability at smaller window sizes and stable control positions as signal and tuning states change. For UI changes, include before and after screenshots or a short recording at 1× and 2× scaling. Identify any behavior checked only with a simulated host.
 
----
+## Open a pull request
 
-## Licensing & Code of Conduct
+Discuss large architectural changes in an issue first. Branch from `main`, keep the change focused and use a descriptive commit such as `fix(tuner): keep controls still between plucks`. Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md), update the [changelog](CHANGELOG.md) for user-facing changes and check CI. List any skipped tests and unverified hardware.
 
-- All contributions to Choralim are licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE)) under the inbound=outbound model (Section 5 of Apache-2.0).
-- By participating in this repository, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
-- For security vulnerabilities, **never** open a public issue; follow [SECURITY.md](SECURITY.md).
+Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Retain each file's license header. Core and UI sources use [Apache-2.0](LICENSE). The native app, plug-in and host use [GPL-3.0-or-later](LICENSE-GPL-3.0).

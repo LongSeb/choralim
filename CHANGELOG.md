@@ -1,46 +1,31 @@
-# Changelog
-
-All notable changes to **Choralim** will be documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
----
+# Choralim changelog
 
 ## [Unreleased]
 
-### Added
-- **Tuner & Calibrate** shows the nearest chromatic pitch before and after calibration. During calibration it guides each pluck and explains problems with level, noise, pitch and ringing.
-- In **Record**, choose one string for a single-string exercise or keep **All strings** for normal playing. The CLI accepts the same choice with `--string 3`, for example.
-- The guitar benchmark can compare microphone and pickup recordings of the same performances.
-- The standalone recording preview captures up to two minutes of mono dry input. Stopping starts background transcription using the recording-time tuning. Playback and WAV export retain the original sound.
-- The tab editor supports fret changes, alternate fingerings, delete, undo, redo, ASCII copy and per-string MIDI export.
-- The M1.3 command-line tool analyzes mono guitar WAVs offline and returns timed notes with string, fret, confidence and alternate positions. It accepts saved calibration profiles or tuning presets.
-- The transcription engine supports optional ONNX Runtime inference. The default build uses the DSP detector. Trained weights are separate.
-- The benchmark evaluator checks onset F1, pitch F1 and string/fret accuracy against labeled takes.
-- The native app and DAW insert can calibrate six- and seven-string guitars from dry input. The guided session measures the noise floor, checks open-string plucks and offers a fretted verification pass at the 12th fret.
-- Local `*.choralim-profile.json` files store per-string pitch, inharmonicity, pickup and envelope measurements. The DAW insert can recall a calibrated profile from project state.
-- The standalone app has input channel, audio device, sample rate and buffer controls.
-- Catch2 coverage includes synthetic guitar signals, profile round trips, dry passthrough and allocation checks on the audio thread.
+### Transcription
 
-### Fixed
-- Transcription checks for duplicate pitches and ringing resonances. Held notes now end when the next fingering needs their string or exceeds the hand's reach or finger limit.
-- Removed two invalid job conditions that prevented GitHub Actions from starting CI. The macOS Universal build now runs on macOS 15.
+- The Windows x64 release preset includes [a local neural model](models/README.md) for six-string E standard at A4 = 440 Hz. Select **All strings** to use it in the standalone app. Custom tunings, seven strings and single-string takes keep the DSP path.
+- The detector checks for body resonances, ringing notes and repeated attacks. The fretboard solver keeps alternate fingerings and ends held notes when a new position needs the same string.
+- `choralim-cli` transcribes mono WAVs using a tuning preset or saved profile. Pass `--model models/standard.onnx` to use the included model with a compatible build and tuning.
+- The [offline evaluator](tests/bench/README.md) compares labeled performances across microphone and pickup recordings. Exact tab F1 counts extra notes, missed attacks and incorrect string or fret assignments.
 
-### Planned
-- Project recall, punch-in, technique annotations, Guitar Pro and MusicXML export.
-- Out-of-process VST3/AU plugin host worker with automatic crash bypass and Plugin Delay Compensation (PDC).
-- RTSan verification and the `Choralim-Bench-Mini` golden-WAV CI gate.
+### Recording and editing
 
----
+- Record up to two minutes of dry mono input in the standalone app. Choose all strings or a single string before recording. Analysis starts when the take stops.
+- Monitor through a VST3 effect while recording dry. The effect runs in a separate process. Monitoring returns to the dry signal if the worker exits.
+- Zoom and pan the waveform and tab together. Split, trim, cut, paste or move a section with its notes. Audio edits and fingering corrections share an undo history. Press **Shift + Space** to play from a selected note or range and **Z** to zoom to a range.
+- Review uncertain fingerings, move pitches between strings and edit individual frets. Save a PDF with optional standard notation, export per-string MIDI, copy ASCII tab or save the edited dry WAV.
+- The preview keeps a single take in memory. Export before closing the app.
 
-## [0.1.0-proposal] - 2026-12-12
+### Tuning and calibration
 
-Initial commercial-grade open-source architecture proposal, interactive studio prototype, and QA/release governance baseline for **Choralim**.
+- The free chromatic tuner follows the nearest note. Guided calibration checks room noise, open strings and an optional fretted pass at the 12th fret. It explains low levels, ringing and tuning errors.
+- Audio controls select the device, channel, sample rate and buffer. The six- and seven-string profiles store individual tuning targets and measured string characteristics. The DAW insert can restore a profile from the host project.
+- The calibration controls stay in place when a microphone gate opens and closes.
 
-### Added
-- **QA & Release Engineering Plan** (`docs/qa/QA_AND_RELEASE_PLAN.md`): Defined `Choralim-Bench v1` multi-guitar acoustic benchmark corpus, quantitative accuracy release gates (Onset F1 ≥ 95%, Pitch F1 ≥ 96%, Calibrated String+Fret Accuracy ≥ 92%, Technique F1 ≥ 85%), 8-hour zero-dropout real-time soak protocol, third-party VST3/AU crash-isolation matrix, macOS Universal signing/notarization & Windows Authenticode pipelines, and 4-layer automated test pyramid.
-- **Open-Source Governance & Licensing:** Added Apache-2.0 `LICENSE`, `CONTRIBUTING.md` (including real-time safety & anti-slop UI bar), `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1), `SECURITY.md` (disclosure policy & audio plugin sandboxing notes), and `CHANGELOG.md`.
-- **GitHub Collaboration & Automation:** Added structured Issue Templates (`bug_report.md` with audio interface/sample-rate/buffer/plugin/guitar telemetry fields, `feature_request.md`, `config.yml`), `PULL_REQUEST_TEMPLATE.md`, `.gitignore`, and GitHub Actions workflows (`ci.yml` and `release.yml`).
+## [0.1.0-proposal] · 2026-12-12
 
-[Unreleased]: https://github.com/longseb/choralim/compare/v0.1.0-proposal...HEAD
-[0.1.0-proposal]: https://github.com/longseb/choralim/releases/tag/v0.1.0-proposal
+The first public milestone introduced the [browser prototype](https://longseb.github.io/choralim/prototype/), [architecture](docs/architecture/DSP_AND_ML_ARCHITECTURE.md), [design system](docs/design/DESIGN_SYSTEM.md) and [QA plan](docs/qa/QA_AND_RELEASE_PLAN.md). It also established repository governance, issue templates and the first build workflows.
+
+[Unreleased]: https://github.com/LongSeb/choralim/compare/v0.1.0-proposal...main
+[0.1.0-proposal]: https://github.com/LongSeb/choralim/releases/tag/v0.1.0-proposal

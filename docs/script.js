@@ -1,111 +1,197 @@
 (() => {
   'use strict';
 
-  const themeSelect = document.getElementById('themeSelect');
+  const byId = id => document.getElementById(id);
   const root = document.documentElement;
+  const theme = byId('themeSelect');
   try {
     const saved = localStorage.getItem('choralim.theme');
     if (saved === 'royal-purple' || saved === 'obsidian-amber') root.dataset.theme = saved;
-  } catch { /* Storage can be unavailable when opened from disk. */ }
-  themeSelect.value = root.dataset.theme;
-  themeSelect.addEventListener('change', () => {
-    root.dataset.theme = themeSelect.value;
-    try { localStorage.setItem('choralim.theme', themeSelect.value); } catch { /* Use this tab only. */ }
+  } catch { /* Keep the default theme if storage is unavailable. */ }
+  theme.value = root.dataset.theme;
+  theme.addEventListener('change', () => {
+    root.dataset.theme = theme.value;
+    try { localStorage.setItem('choralim.theme', theme.value); } catch { /* Session only. */ }
   });
 
-  const names = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
-  const frequency = midi => 440 * 2 ** ((midi - 69) / 12);
-  const noteName = midi => names[midi % 12] + (Math.floor(midi / 12) - 1);
-
-  // Reference pitches only. The browser prototype has the plucked-string synth.
-  let audio;
-  let phrase;
-  function pluck(midi, string, delay = 0, output) {
-    audio ??= new AudioContext();
-    if (audio.state === 'suspended') audio.resume();
-    const start = audio.currentTime + delay;
-    const tone = audio.createOscillator();
-    const gain = audio.createGain();
-    tone.type = 'triangle';
-    const filter = audio.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 4200 / string;
-    tone.frequency.value = frequency(midi);
-    gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(0.16, start + 0.007);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.4);
-    tone.connect(filter).connect(gain).connect(output || audio.destination);
-    tone.start(start);
-    tone.stop(start + 1.42);
-  }
-
-  // The first eight eighth notes from Take 01 in the prototype.
-  const open = [64, 59, 55, 50, 45, 40];
-  const bar = [[6, 0], [4, 6], [3, 4], [3, 6], [2, 5], [3, 6], [3, 4], [4, 6]];
-  const staff = document.getElementById('staff');
-  const position = document.getElementById('position');
+  // Choralim CLI output for the included mic excerpt with standard.onnx.
+  // Each tuple is the detected attack in seconds, string (high E = 1), fret.
+  const take = [
+    [0.208, 4, 7], [0.448, 3, 7], [0.704, 2, 5], [1.120, 1, 5], [1.504, 2, 5],
+    [2.560, 3, 7], [2.768, 2, 6], [2.976, 3, 11], [3.216, 3, 7]
+  ];
+  const labels = ['e', 'B', 'G', 'D', 'A', 'E'];
+  const duration = 3.77;
+  const edit = 7;
+  const recording = byId('recording');
+  const transport = byId('playPhraseBtn');
+  const staff = byId('staff');
+  const position = byId('position');
+  const seek = byId('seek');
   const choices = document.querySelectorAll('[data-string]');
-  function showBar(string) {
-    const fret = 64 - open[string - 1];
-    bar[4] = [string, fret];
+  const notes = [];
+  let activeNote = -1;
+
+  // Absolute peaks of 140 equal-length slices of guitarset-phrase.wav.
+  const peaks = [
+    0,0,0,0,0,2,2,69,63,46,43,25,4,4,3,7,43,42,36,35,31,29,27,23,6,7,76,69,58,58,54,25,9,6,5,
+    4,3,3,3,2,17,100,87,54,42,39,35,12,7,7,6,5,5,4,3,49,49,42,39,41,41,37,29,32,32,26,24,25,26,25,
+    19,20,21,19,18,17,15,14,13,14,14,13,12,12,13,12,11,13,13,11,9,9,9,8,3,18,15,6,3,2,6,8,88,87,66,
+    55,55,47,44,47,36,18,19,18,17,7,3,2,3,42,32,27,26,24,24,22,21,20,19,18,17,15,15,14,13,14,12,11,7,3
+  ];
+  const waveform = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  waveform.setAttribute('d', peaks.map((value, i) => {
+    const height = Math.max(1, Math.round(0.39 * value));
+    return 'M' + (i * 4 + 2) + ' ' + (40 - height) + 'v' + (height * 2);
+  }).join(''));
+  byId('peaks').append(waveform);
+
+  function renderTab() {
     staff.replaceChildren();
-    open.forEach((midi, row) => {
+    labels.forEach((name, i) => {
       const course = document.createElement('div');
       course.className = 'course';
       const label = document.createElement('span');
-      label.textContent = row ? names[midi % 12] : 'e';
+      label.textContent = name;
       course.append(label);
-      bar.forEach(([s, f], beat) => {
-        if (s !== row + 1) return;
-        const note = document.createElement('span');
-        note.textContent = f;
-        note.style.gridColumn = beat + 2;
-        if (beat === 4) note.className = 'voicing';
+      take.forEach(([time, string, fret], index) => {
+        if (i + 1 !== string) return;
+        const note = document.createElement('b');
+        note.textContent = fret;
+        note.style.left = (time * 100 / duration) + '%';
+        if (index === edit) note.classList.add('selected');
+        if (index === activeNote) note.classList.add('sounding');
+        notes[index] = note;
         course.append(note);
       });
       staff.append(course);
     });
-    staff.setAttribute('aria-label', 'Eighth notes. ' + bar.map(([s, f]) => 'String ' + s + ', fret ' + f).join('. '));
-    choices.forEach(button => button.setAttribute('aria-pressed', Number(button.dataset.string) === string));
-    position.textContent = 'E4 · String ' + string + (fret ? ' · Fret ' + fret : ' · Open') + ' · Synth tone';
+    staff.setAttribute('aria-label', 'E standard. ' + take.map(([, string, fret]) =>
+      'String ' + string + ', fret ' + fret).join('. '));
+    choices.forEach(button => button.setAttribute('aria-pressed', Number(button.dataset.string) === take[edit][1]));
   }
+  renderTab();
   choices.forEach(button => button.addEventListener('click', () => {
-    const string = Number(button.dataset.string);
-    phrase?.disconnect();
-    showBar(string);
-    pluck(64, string);
+    const correct = button.dataset.string === '2';
+    take[edit] = correct ? [2.976, 2, 7] : [2.976, 3, 11];
+    renderTab();
+    position.textContent = correct ? 'Matches the player · F♯4 on B' : 'Desktop transcription · F♯4 on G';
   }));
-  showBar(2);
 
-  document.getElementById('playPhraseBtn').addEventListener('click', () => {
-    audio ??= new AudioContext();
-    phrase?.disconnect();
-    phrase = audio.createGain();
-    phrase.connect(audio.destination);
-    bar.forEach(([s, f], i) => pluck(open[s - 1] + f, s, i * 30 / 88, phrase));
+  function updatePlayhead() {
+    const t = recording.currentTime;
+    seek.value = t;
+    seek.setAttribute('aria-valuetext', t.toFixed(2) + ' seconds');
+    byId('time').textContent = t.toFixed(2) + ' / 3.77 s';
+    let index = -1;
+    if (!recording.ended) take.forEach(([time], i) => { if (time <= t) index = i; });
+    if (index === activeNote) return;
+    notes[activeNote]?.classList.remove('sounding');
+    activeNote = index;
+    notes[index]?.classList.add('sounding');
+  }
+
+  let timer;
+  function transportState() {
+    const running = !recording.paused && !recording.ended;
+    transport.classList.toggle('playing', running);
+    transport.setAttribute('aria-label', running ? 'Pause recording' : 'Play recording');
+    clearInterval(timer);
+    // Note onsets can be closer together than native timeupdate events.
+    if (running) timer = setInterval(updatePlayhead, 32);
+    updatePlayhead();
+  }
+  for (const event of ['playing', 'pause', 'ended', 'seeked']) recording.addEventListener(event, transportState);
+  seek.addEventListener('input', () => {
+    recording.currentTime = Number(seek.value);
+    updatePlayhead();
+  });
+  byId('rate').addEventListener('change', event => {
+    recording.playbackRate = Number(event.target.value);
+  });
+  transport.addEventListener('click', async () => {
+    if (!recording.paused) return recording.pause();
+    try {
+      stopTone();
+      if (recording.ended || recording.currentTime >= duration) recording.currentTime = 0;
+      await recording.play();
+    } catch {
+      position.textContent = 'Audio unavailable. You can still edit and save the tab.';
+      transportState();
+    }
+  });
+  byId('saveTab').addEventListener('click', () => {
+    const lines = labels.map((label, i) => label + '|' + take.map(([, string, fret]) =>
+      string === i + 1 ? '--' + String(fret).padEnd(3, '-') : '-----').join('') + '|');
+    const contents = ['A short line in D / E standard', 'Note order only. Listen to the recording for timing.', '',
+      ...lines, '', 'Choralim transcription of GuitarSet 05_Jazz1-130-D_solo_mic, 0.44-4.21s.',
+      'Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello.',
+      'https://zenodo.org/records/3371780 / CC BY 4.0 https://creativecommons.org/licenses/by/4.0/'].join('\n');
+    const file = new Blob([contents], {type:'text/plain;charset=utf-8'});
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'choralim-line-in-d.txt';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
 
-  const tuning = document.getElementById('tuning');
-  const strings = document.getElementById('strings');
-  const pitch = document.getElementById('pitch');
+  const tuning = byId('tuning');
+  const strings = byId('strings');
+  const pitch = byId('pitch');
+  let audio;
+  let gain;
+  function stopTone() {
+    if (!gain) return;
+    gain.gain.cancelScheduledValues(audio.currentTime);
+    gain.gain.setTargetAtTime(0, audio.currentTime, 0.008);
+    gain = null;
+  }
+  async function reference(button, midi) {
+    recording.pause();
+    stopTone();
+    const hz = 440 * 2 ** ((midi - 69) / 12);
+    for (const item of strings.children) item.setAttribute('aria-pressed', item === button);
+    pitch.textContent = button.getAttribute('aria-label') + ' · ' + hz.toFixed(2) + ' Hz';
+    try {
+      audio ??= new AudioContext();
+      if (audio.state === 'suspended') await audio.resume();
+      if (!button.isConnected || button.getAttribute('aria-pressed') !== 'true' || !recording.paused) return;
+      stopTone();
+      const start = audio.currentTime;
+      const tone = audio.createOscillator();
+      tone.type = 'triangle';
+      tone.frequency.value = hz;
+      gain = audio.createGain();
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 2.6);
+      tone.connect(gain).connect(audio.destination);
+      tone.start(start);
+      tone.stop(start + 2.62);
+    } catch {
+      pitch.textContent = 'Audio unavailable · ' + hz.toFixed(2) + ' Hz';
+    }
+  }
   function showTuning() {
-    const notes = tuning.value.split(' ').map(Number);
+    stopTone();
+    const names = ['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B'];
+    const values = tuning.value.split(' ').map(Number);
     strings.replaceChildren();
-    pitch.textContent = 'Choose a string to hear its pitch.';
-    notes.forEach((midi, index) => {
-      const number = notes.length - index;
+    pitch.textContent = 'Low to high · A4 = 440 Hz';
+    values.forEach((midi, i) => {
+      const string = values.length - i;
+      const note = names[midi % 12] + (Math.floor(midi / 12) - 1);
       const button = document.createElement('button');
       button.type = 'button';
       button.setAttribute('aria-pressed', 'false');
-      button.setAttribute('aria-label', 'String ' + number + ', ' + noteName(midi));
+      button.setAttribute('aria-label', 'String ' + string + ' ' + note);
+      button.style.setProperty('--gauge', (0.65 + string * 0.39) + 'px');
       const label = document.createElement('b');
-      label.textContent = noteName(midi);
-      button.append(String(number), label);
-      button.addEventListener('click', () => {
-        for (const item of strings.children) item.setAttribute('aria-pressed', item === button);
-        pitch.textContent = 'String ' + number + ' · ' + noteName(midi) + ' · ' + frequency(midi).toFixed(2) + ' Hz';
-        pluck(midi, number);
-      });
+      label.textContent = note;
+      button.append(String(string) + ' ', label);
+      button.addEventListener('click', () => reference(button, midi));
       strings.append(button);
     });
   }

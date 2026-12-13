@@ -92,6 +92,8 @@ venv/
 # --- Audio Scratch, Raw Captures & Local Benchmark Caches ---
 # Keep Git history lean: store large benchmark corpora outside Git / via LFS.
 *.wav
+# Short, attributed GuitarSet example used by the product page.
+!docs/assets/guitarset-phrase.wav
 *.aif
 *.aiff
 *.flac

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>:root{--surface:#0C0C0F;--ink:#F3F1EE;--accent:#FF8F45}</style>
+  <rect width="32" height="32" rx="5" fill="var(--surface)"/>
+  <path d="M3 16h26M10 4v24M22 4v24" stroke="var(--ink)" stroke-width="2"/>
+  <circle cx="16" cy="16" r="3" fill="var(--accent)"/>
+</svg>

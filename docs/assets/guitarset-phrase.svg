@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 322" role="img" aria-labelledby="title desc">
+  <title id="title">A short line in D · E standard</title>
+  <desc id="desc">Choralim’s starting tab for a recorded nine-note phrase. The highlighted F♯ on the G string can move to fret seven on the B string.</desc>
+  <metadata>GuitarSet 05_Jazz1-130-D_solo_mic, 0.44–4.21 s. Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello. CC BY 4.0. https://zenodo.org/records/3371780</metadata>
+  <style>:root{--surface:#0C0C0F;--ink:#F3F1EE;--type:#BDB9B4;--rule:#555459;--accent:#FF8F45;--wave:#7FB5FF}text{font-family:"JetBrains Mono",Consolas,monospace;font-size:19px;fill:var(--ink);text-anchor:middle}.legend{font-size:16px;fill:var(--type)}</style>
+  <rect width="960" height="322" rx="5" fill="var(--surface)"/>
+  <text class="legend" x="152" y="34">ACOUSTIC MIC · E STANDARD</text>
+  <text class="legend" x="866" y="34">09 NOTES</text>
+  <path stroke="var(--wave)" stroke-width="3" d="M55 82v1M60 82v1M65 82v1M69 82v1M74 82v1M79 82v1M84 82v1M88 82v1M93 81v2M98 70v24M103 64v36M107 68v28M112 70v24M117 71v22M122 74v16M126 80v4M131 81v2M136 81v2M141 81v2M145 80v4M150 81v2M155 71v22M160 71v22M165 73v18M169 73v18M174 74v16M179 74v16M184 74v16M188 75v14M193 75v14M198 77v10M203 81v2M207 80v4M212 68v28M217 62v40M222 64v36M226 67v30M231 68v28M236 67v30M241 68v28M245 77v10M250 79v6M255 80v4M260 81v2M264 81v2M269 81v2M274 81v2M279 81v2M284 81v2M288 81v2M293 81v2M298 81v2M303 77v10M307 56v52M312 59v46M317 67v30M322 71v22M326 72v20M331 72v20M336 73v18M341 75v14M345 79v6M350 80v4M355 80v4M360 80v4M364 81v2M369 81v2M374 81v2M379 81v2M384 81v2M388 81v2M393 69v26M398 69v26M403 71v22M407 72v20M412 72v20M417 71v22M422 71v22M426 72v20M431 74v16M436 74v16M441 74v16M445 74v16M450 74v16M455 76v12M460 76v12M464 76v12M469 75v14M474 75v14M479 76v12M483 77v10M488 77v10M493 77v10M498 77v10M503 77v10M507 77v10M512 78v8M517 78v8M522 78v8M526 78v8M531 78v8M536 79v6M541 78v8M545 78v8M550 78v8M555 79v6M560 79v6M564 79v6M569 79v6M574 79v6M579 79v6M583 79v6M588 79v6M593 79v6M598 79v6M603 79v6M607 80v4M612 80v4M617 80v4M622 80v4M626 80v4M631 81v2M636 77v10M641 78v8M645 79v6M650 81v2M655 81v2M660 81v2M664 81v2M669 80v4M674 80v4M679 80v4M683 59v46M688 60v44M693 66v32M698 68v28M703 68v28M707 69v26M712 71v22M717 71v22M722 70v24M726 72v20M731 74v16M736 77v10M741 77v10M745 78v8M750 77v10M755 78v8M760 80v4M764 81v2M769 81v2M774 81v2M779 81v2M783 71v22M788 74v16M793 74v16M798 75v14M802 75v14M807 76v12M812 76v12M817 76v12M822 77v10M826 77v10M831 77v10M836 77v10M841 77v10M845 77v10M850 78v8M855 78v8M860 78v8M864 78v8M869 78v8M874 79v6M879 78v8M883 78v8M888 79v6M893 79v6M898 80v4M902 81v2M907 81v2"/>
+  <text class="legend" x="30" y="143">e</text><path stroke="var(--rule)" d="M55 137h857"/>
+  <text class="legend" x="30" y="172">B</text><path stroke="var(--rule)" d="M55 166h857"/>
+  <text class="legend" x="30" y="201">G</text><path stroke="var(--rule)" d="M55 195h857"/>
+  <text class="legend" x="30" y="230">D</text><path stroke="var(--rule)" d="M55 224h857"/>
+  <text class="legend" x="30" y="259">A</text><path stroke="var(--rule)" d="M55 253h857"/>
+  <text class="legend" x="30" y="288">E</text><path stroke="var(--rule)" d="M55 282h857"/>
+  <rect x="89" y="211" width="26" height="26" rx="2" fill="var(--surface)"/><text x="102" y="231">7</text>
+  <rect x="144" y="182" width="26" height="26" rx="2" fill="var(--surface)"/><text x="157" y="202">7</text>
+  <rect x="202" y="153" width="26" height="26" rx="2" fill="var(--surface)"/><text x="215" y="173">5</text>
+  <rect x="297" y="124" width="26" height="26" rx="2" fill="var(--surface)"/><text x="310" y="144">5</text>
+  <rect x="384" y="153" width="26" height="26" rx="2" fill="var(--surface)"/><text x="397" y="173">5</text>
+  <rect x="624" y="182" width="26" height="26" rx="2" fill="var(--surface)"/><text x="637" y="202">7</text>
+  <rect x="671" y="153" width="26" height="26" rx="2" fill="var(--surface)"/><text x="684" y="173">6</text>
+  <rect x="716" y="182" width="32" height="26" rx="2" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/><text x="732" y="202">11</text>
+  <rect x="773" y="182" width="26" height="26" rx="2" fill="var(--surface)"/><text x="786" y="202">7</text>
+</svg>
