@@ -774,6 +774,48 @@ TEST_CASE("A recurring body mode excited by every pluck is learned from the take
         CHECK(countNear(notes, mode, 45) == repeats);
     }
 
+    SECTION("A repeated pitch survives on its own even when other strings excite the same resonance")
+    {
+        // Alternate independent plucks with a resonance at the same pitch.
+        constexpr int repeats = 14;
+        std::vector<float> audio(samples(0.6 + 2 * repeats * spacing));
+        for (int i = 0; i < 2 * repeats; ++i) {
+            const double onset = 0.30 + i * spacing;
+            if (i % 2 == 0) {
+                const double hz = line[static_cast<std::size_t>(i / 2) % line.size()];
+                addAcousticMicPluck(audio, hz, onset, onset + 0.36, 0.0002, 0.16, false, false);
+            }
+            addBodyMode(audio, mode, onset + 0.003, 0.10);
+        }
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        INFO(describeNotes(notes));
+        CHECK(countNear(notes, mode, 45) == repeats);
+        for (int i = 1; i < 2 * repeats; i += 2) {
+            CHECK(std::any_of(notes.begin(), notes.end(), [&](const auto& note) {
+                return std::abs(note.onsetSec - (0.30 + i * spacing)) < 0.04 &&
+                       std::abs(cents(note.pitchHz, mode)) < 45;
+            }));
+        }
+    }
+
+    SECTION("A quiet common tone in changing chords cannot establish a body mode")
+    {
+        // Keep the moving voice clear of the E4 fundamental.
+        constexpr std::array<double, 3> moving{line[1], line[2], line[5]};
+        constexpr int chords = 14;
+        std::vector<float> audio(samples(0.6 + chords * spacing));
+        for (int i = 0; i < chords; ++i) {
+            const double onset = 0.30 + i * spacing;
+            const double hz = moving[static_cast<std::size_t>(i) % moving.size()];
+            addAcousticMicPluck(audio, hz, onset, onset + 0.36, 0.0002, 0.16, false, false);
+            addAcousticMicPluck(audio, line[3], onset, onset + 0.36, 0.0002, 0.16, false, false);
+            addBodyMode(audio, mode, onset + 0.003, 0.10);
+        }
+        const auto notes = cc::detectGuitarNotes(cc::analyzeGuitar(audio), profile);
+        INFO(describeNotes(notes));
+        CHECK(countNear(notes, mode, 45) == chords);
+    }
+
     SECTION("A short take does not accumulate enough evidence to learn a mode")
     {
         // Only five excitations: the take-level rule must stay inert, so the
