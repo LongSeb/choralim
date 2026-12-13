@@ -70,3 +70,14 @@ Use semantic color tokens and check both Obsidian Amber and Royal Purple. Verify
 Discuss large architectural changes in an issue first. Branch from `main`, keep the change focused and use a descriptive commit such as `fix(tuner): keep controls still between plucks`. Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md), update the [changelog](CHANGELOG.md) for user-facing changes and check CI. List any skipped tests and unverified hardware.
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Retain each file's license header. Core and UI sources use [Apache-2.0](LICENSE). The native app, plug-in and host use [GPL-3.0-or-later](LICENSE-GPL-3.0).
+
+### Desktop checks before pushing
+
+After building the standalone app, plug-in, helpers and tests, run
+`python scripts/check_desktop.py build/windows-x64-release` or
+`python3 scripts/check_desktop.py build/macos-universal-release`.
+CI and release builds use the same command. It runs CTest, saves
+`Testing/desktop.xml` under the build directory and checks that the benchmark,
+monitor and take editor tests ran. Configure with Python 3.10 or newer available
+so CMake registers the benchmark tests. The external DI and gain plug-in
+fixtures remain optional.

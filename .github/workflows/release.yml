@@ -98,6 +98,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Python for offline transcription tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install Ninja if needed
         run: command -v ninja >/dev/null || brew install ninja
 
@@ -109,7 +114,18 @@ jobs:
           cmake --build build --parallel
 
       - name: Run native tests before packaging
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+        run: python scripts/check_desktop.py build
+
+      - name: Save desktop test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tests-${{ runner.os }}
+          path: |
+            build/Testing/Temporary/*.log
+            build/Testing/desktop.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Sign, Package (.dmg & .pkg) and Notarize (when Apple secrets configured)
         env:
@@ -149,6 +165,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Python for offline transcription tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Set up the Visual Studio x64 compiler
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -161,7 +182,18 @@ jobs:
           cmake --build build --parallel
 
       - name: Run native tests before packaging
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+        run: python scripts/check_desktop.py build
+
+      - name: Save desktop test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tests-${{ runner.os }}
+          path: |
+            build/Testing/Temporary/*.log
+            build/Testing/desktop.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Package Installer & Authenticode Sign (when signing secrets configured)
         shell: pwsh

@@ -277,14 +277,16 @@ jobs:
         run: cmake --build build --parallel
 
       - name: Run Catch2, real-time safety, WAV decoding and benchmark tests
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+        run: python scripts/check_desktop.py build
 
       - name: Save native test diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ctest-${{ runner.os }}
-          path: build/Testing/Temporary/*.log
+          path: |
+            build/Testing/Temporary/*.log
+            build/Testing/desktop.xml
           retention-days: 7
           if-no-files-found: ignore
 
