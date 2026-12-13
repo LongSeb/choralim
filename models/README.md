@@ -9,6 +9,10 @@ An explicitly requested model in the CLI rejects incompatible tunings.
 The model reads 160 frames of the native 288-bin VQT at 16 ms per frame. A local
 network and a wider network predict onset and sustain logits, weighted 65% and 35%.
 The wider network also predicts string logits for each pitch from E2 to E6.
+A third network reads the spectrum and its change over 48 ms. It contributes
+35% of the final note and string logits. A 0.15 logit offset on the onset
+channel compensates for its more conservative attack estimates. Training
+includes tempo, timbre, tuning and background noise variations.
 Adjacent chunks share 32 frames of context on each side. One onset detector runs
 after stitching. Each note has a distribution over playable positions. The solver
 chooses the path and retains alternatives. On clear calibrated lines and isolated
@@ -20,13 +24,21 @@ Scores use the [one-to-one evaluator](../tests/bench/README.md) at 50 ms.
 Exact tab F1 requires matching onset, pitch, string and fret, and penalizes extra
 and missed notes. The test uses uncalibrated E-standard profiles. Audio sources
 are paired views of each performance. Pickup audio is a hex pickup mix.
+“Before” is the DSP-only engine. “After” is the current neural preview.
 
 | Set | Input | Pitch F1 before | Pitch F1 after | Exact tab F1 before | Exact tab F1 after |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Existing 56 performances, 9,078 notes | Mic | 63.70% | 87.68% | 45.05% | 83.08% |
-| Existing 56 performances | Pickup | 76.67% | 88.36% | 60.15% | 85.03% |
-| Additional 48 performances, 7,233 notes | Mic | 71.30% | 92.32% | 52.03% | 84.12% |
-| Additional 48 performances | Pickup | 80.92% | 92.67% | 63.69% | 84.98% |
+| Existing 56 performances, 9,078 notes | Mic | 63.70% | 88.28% | 45.05% | 84.59% |
+| Existing 56 performances | Pickup | 76.67% | 88.72% | 60.15% | 85.86% |
+| Additional 48 performances, 7,233 notes | Mic | 71.30% | 92.96% | 52.03% | 85.30% |
+| Additional 48 performances | Pickup | 80.92% | 93.11% | 63.69% | 85.86% |
+
+Pooling all 104 microphone performances (16,311 reference notes), the first
+neural preview matched 13,322 exact positions and the current one matched
+13,523. Extra notes fell from 1,270 to 1,150 and missed notes from 2,000
+to 1,919. Exact tab F1 rose from 83.54% to 84.91%. On the development
+subset with simulated microphone EQ, noise and reflections, exact tab F1
+rose from 73.26% to 75.98%. See the [stress procedure](../tests/bench/README.md#microphone-stress-tests).
 
 The first set includes development examples used to choose the checkpoints and
 onset threshold. The second contains the remaining 24 pieces from player 05,
@@ -59,14 +71,15 @@ cl /std:c++20 /O2 /EHsc /MD /Icore/libchoralim-core/include tools/ml/features.cp
 python tools/ml/prepare.py build/guitarset build/features build/features.exe
 python tools/ml/train.py build/features build/local
 python tools/ml/train.py build/features build/wide --wide
-python tools/ml/export.py build/local/notes-5000.pt build/wide/notes-8500.pt build/standard.onnx
+python tools/ml/train.py build/features build/robust --robust
+python tools/ml/export.py build/local/notes-5000.pt build/wide/notes-8500.pt build/standard.onnx build/robust/notes-14000.pt
 ```
 
 Training uses 256 performances from players 00 through 04, with both audio
 sources for each performance. The [reserved splits](../tests/bench/import_guitarset.py)
 and all remaining pieces by player 05 are excluded. Start with an empty feature
 cache if the feature extractor or split definitions change. Training is stochastic.
-The preview model SHA-256 is `95bea069dbf67c17c6d919a17d9dea6a5e9acf4d6b9eab9bd8a0e239bf315e23`.
+The preview model SHA-256 is `0e0a78abf0867581cf3786297c20b3f1a137857e5af69cede6ec85460b691b82`.
 
 To run the packaged model, configure an ONNX-enabled build and
 use the same CLI as for the baseline, adding `--model models/standard.onnx`.

@@ -29,7 +29,8 @@ class Block(nn.Module):
 
 
 class NoteNet(nn.Module):
-    def __init__(self, wide=True):
+    def __init__(self, wide=True, robust=False):
+        self.robust = robust
         super().__init__()
         # Each semitone sees its suboctave, fundamental and six higher partials.
         centers = 36 + torch.arange(PITCHES)[:, None] * 3
@@ -40,13 +41,22 @@ class NoteNet(nn.Module):
         self.register_buffer('bias', torch.where((frets >= 0) & (frets <= 24), -frets * 0.28, -20.))
         self.position = nn.Parameter(torch.randn(1, 1, PITCHES, 16) * .25) if wide else None
         kernel = [(1, 1), (2, 2), (4, 4), (6, 6), (3, 3), (1, 1)] if wide else [(1, 1), (2, 1), (3, 1), (1, 1)]
+        if robust:
+            # Retain pitch-local detail before looking across whole chords.
+            kernel = [(1, 1), (2, 1), (3, 2), (1, 4), (4, 6), (2, 2), (1, 1)]
         self.body = nn.Sequential(
-            nn.Conv2d(64 if wide else 48, WIDTH, 3, padding=1, bias=False),
+            nn.Conv2d(112 if robust else (64 if wide else 48), WIDTH, 3, padding=1, bias=False),
             nn.BatchNorm2d(WIDTH), nn.SiLU(),
             *(Block(*dilation) for dilation in kernel),
             nn.Conv2d(WIDTH, 8, 1))
 
     def forward(self, x):
+        if self.training and self.robust:
+            # Share tuning drift and the mic noise floor across each excerpt.
+            delta = torch.rand(len(x), 1, 1, device=x.device) * .8 - .4
+            x = x.lerp(torch.where(delta < 0, x.roll(1, 2), x.roll(-1, 2)), delta.abs())
+            noise = torch.rand(len(x), 1, 1, device=x.device).pow(4) * .002
+            x = x + noise * x.amax((1, 2), keepdim=True) * torch.rand_like(x)
         x = (x + 1e-7).log()
         if self.training:
             # Smooth broad-band EQ augmentation.
@@ -55,6 +65,10 @@ class NoteNet(nn.Module):
             x = x + F.interpolate(eq, size=288, mode='linear', align_corners=False)
         x = (x - x.amax(dim=(1, 2), keepdim=True)).clamp(-9., 0.) * 0.5 + 2.5
         x = x.index_select(2, self.bins).reshape(x.shape[0], x.shape[1], PITCHES, 48)
+        if self.robust:
+            # Changes across 48 ms distinguish a new attack from a ringing partial.
+            delta = x - torch.cat((x[:, :3], x[:, :-3]), dim=1)
+            x = torch.cat((x, delta), dim=-1)
         if self.position is not None:
             x = torch.cat((x, self.position.expand(x.shape[0], x.shape[1], -1, -1)), dim=-1)
         out = self.body(x.permute(0, 3, 1, 2)).permute(0, 2, 3, 1).float()
@@ -85,7 +99,7 @@ def data(paths, length):
 
 
 def train(args):
-    torch.manual_seed(2412)
+    torch.manual_seed(1127 if args.robust else 2412)
     torch.set_num_threads(3)
     paths = sorted(args.cache.glob('train-*.npz'))
     # Reject missing sources, stale split labels and the held-out player.
@@ -102,8 +116,8 @@ def train(args):
     print(torch.cuda.get_device_name(), len(paths), 'training files')
     length, batch, crop, weight = (120, 16, 12, .85) if args.wide else (80, 24, 6, .65)
     args.output.mkdir(parents=True, exist_ok=True)
-    x, y, starts = data(paths, length)
-    net = NoteNet(args.wide).cuda().to(memory_format=torch.channels_last)
+    x, y, starts = data(paths, length + (24 if args.robust else 0))
+    net = NoteNet(args.wide, args.robust).cuda().to(memory_format=torch.channels_last)
     opt = torch.optim.AdamW(net.parameters(), fused=True)
     schedule = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=.003, total_steps=args.steps,
                                                    pct_start=.08, div_factor=10)
@@ -111,7 +125,13 @@ def train(args):
     offsets = torch.arange(length, device='cuda')
     start = time.monotonic()
     for step in range(1, args.steps + 1):
-        ix = starts[torch.randint(len(starts), (batch, 1), device='cuda')] + offsets
+        origin = starts[torch.randint(len(starts), (batch, 1), device='cuda')]
+        if args.robust:
+            # Change tempo without changing pitch, applying the same warp to labels.
+            speed = torch.rand(batch, 1, device='cuda') * .36 + .82
+            ix = origin + (offsets * speed).round().long()
+        else:
+            ix = origin + offsets
         target = y[ix][:, crop:-crop]
         opt.zero_grad(set_to_none=True)
         with torch.autocast('cuda', dtype=torch.bfloat16):
@@ -138,6 +158,8 @@ if __name__ == '__main__':
     parser.add_argument('cache', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--wide', action='store_true')
+    parser.add_argument('--robust', action='store_true')
     args = parser.parse_args()
-    args.steps = 10500 if args.wide else 6500
+    args.wide |= args.robust
+    args.steps = 14000 if args.robust else (10500 if args.wide else 6500)
     train(args)

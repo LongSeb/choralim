@@ -561,8 +561,15 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
             return false;
         bool ringing = false;
         for (auto j = i; j-- > 0 && extra.onsetSec - predictions[j].onsetSec < 1.0;) {
-            if (paired[j] && samePitch(extra, predictions[j]) &&
-                predictions[j].offsetSec + tolerance >= extra.onsetSec) {
+            if (!paired[j] || predictions[j].offsetSec + tolerance < extra.onsetSec)
+                continue;
+            // A new pluck can also mask and reveal the octave of a ringing
+            // bass. Only treat it as decay if the entire partial series
+            // lacks an attack. A separately picked octave must survive.
+            const auto ratio = extra.pitchHz / predictions[j].pitchHz;
+            const bool ringingOctave = std::abs(ratio - 2.0) < 0.03 &&
+                                       attack.strength < 0.25 * attack.prior;
+            if (samePitch(extra, predictions[j]) || ringingOctave) {
                 ringing = true;
                 break;
             }
