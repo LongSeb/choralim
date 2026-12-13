@@ -185,8 +185,10 @@ private:
         if (fd < 0) return fail("Cannot open monitor shared memory.");
         owner_ = createNew;
         struct stat info {};
+        // Darwin reports a page-rounded allocation for POSIX shared memory.
+        // Map only our block and check its exact protocol size below.
         const bool valid = createNew ? ::ftruncate(fd, static_cast<off_t>(bytes)) == 0
-            : ::fstat(fd, &info) == 0 && info.st_size == static_cast<off_t>(bytes);
+            : ::fstat(fd, &info) == 0 && info.st_size >= static_cast<off_t>(bytes);
         void* view = valid ? ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
         ::close(fd);
         if (view == MAP_FAILED) return fail("Cannot map monitor shared memory.");

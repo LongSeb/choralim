@@ -71,7 +71,12 @@ struct Session {
                 return status;
             std::this_thread::sleep_for(5ms);
         }
-        throw std::runtime_error("No final status from the effect worker");
+        if (!worker.isRunning()) {
+            const auto output = worker.readAllProcessOutput();
+            throw std::runtime_error("Effect worker exited before acknowledging load (exit " +
+                                     std::to_string(worker.getExitCode()) + ") " + output.toStdString());
+        }
+        throw std::runtime_error("Timed out waiting for the effect worker to acknowledge load");
     }
 };
 

@@ -172,7 +172,9 @@ class EvaluatorTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(prefix="choralim bench ")
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # Match the evaluator's absolute paths, including macOS /var aliases
+        # and Windows runners that use short names in TEMP.
+        self.root = Path(temp.name).resolve()
         self.audio = self.root / "take.wav"
         self.manifest = self.root / "suite.json"
         self.cli = self.root / "fixture cli.py"

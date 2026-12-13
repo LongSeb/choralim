@@ -191,7 +191,13 @@ int main(int argc, char** argv)
 #endif
 {
     try {
+       #if JUCE_WINDOWS
         const juce::StringArray args(argv, argc);
+       #else
+        juce::StringArray args;
+        for (int i = 0; i < argc; ++i)
+            args.add(juce::String::fromUTF8(argv[i]));
+       #endif
         if (argc == 2 && args[1] == "--help") {
             std::cout << usage << '\n';
             return 0;
