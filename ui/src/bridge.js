@@ -207,6 +207,8 @@
       detectedHz: null,
       centsOffset: 0.0,
       lastPitchAt: 0,
+      unclearPitch: false,
+      pitchStatusSince: null,
 
       strings: buildInitialStringMap(defaultPreset, A4_DEFAULT_HZ),
       savedProfiles: []
@@ -971,6 +973,8 @@
       state.calibration.pitchValid = false;
       state.calibration.detectedHz = null;
       state.calibration.captureHint = "";
+      state.calibration.unclearPitch = false;
+      state.calibration.pitchStatusSince = null;
     }
     const isDaw = state.hostMode === "daw";
     const isNative = state.nativeConnected;
@@ -1659,7 +1663,8 @@
       const source = !state.nativeConnected ? "Example · " : chromatic ? "LIVE " : "LIVE " + nearest + " · ";
       dom.calMeasuredHz.textContent = source + cal.detectedHz.toFixed(2) + " Hz";
     } else {
-      dom.calMeasuredHz.textContent = chromatic ? (hasInput() ? "Listening" : "No input") : "";
+      const status = !hasInput() ? "No input" : cal.unclearPitch ? "No clear pitch" : "Listening";
+      dom.calMeasuredHz.textContent = chromatic ? status : "";
     }
 
     // Cents Hero + Colorblind-Safe Tuning Direction Triad
@@ -2641,6 +2646,27 @@
     return true;
   }
 
+  // A mic gate can alternate between room noise and silence many times a
+  // second. Debounce just the idle readout, never notes or capture guidance.
+  function updatePitchStatus(cal, liveTuner) {
+    if (!liveTuner || !hasInput() || cal.isRunning || cal.pitchValid || cal.captureHint) {
+      cal.unclearPitch = false;
+      cal.pitchStatusSince = null;
+      return;
+    }
+    const noisy = hasSignal(liveTuner.rmsDb);
+    if (noisy === cal.unclearPitch) {
+      cal.pitchStatusSince = null;
+      return;
+    }
+    const now = performance.now();
+    cal.pitchStatusSince ??= now;
+    if (now - cal.pitchStatusSince >= (noisy ? 750 : 1500)) {
+      cal.unclearPitch = noisy;
+      cal.pitchStatusSince = null;
+    }
+  }
+
   function applyCalibrationPayload(snapshot, command = false) {
     if (!snapshot || typeof snapshot !== "object") return;
     const cal = state.calibration;
@@ -2703,6 +2729,7 @@
     }
     const previousProgress = cal.captureProgress;
     const previousHint = cal.captureHint;
+    const wasUnclear = cal.unclearPitch;
     const previousPitch = cal.detectedHz;
     const previousCents = cal.centsOffset;
     const wasValid = cal.pitchValid;
@@ -2716,9 +2743,6 @@
       const hz = liveTuner.frequencyHz;
       cal.pitchValid = Boolean(hasInput() && liveTuner.valid && Number.isFinite(hz) && hz > 0 && cal.phase !== "noise_floor");
       cal.detectedHz = cal.pitchValid ? hz : null;
-      if (hasInput() && !cal.isRunning && !cal.pitchValid && !cal.captureHint && hasSignal(liveTuner.rmsDb)) {
-        cal.captureHint = "No clear pitch. Mute the other strings and let one note ring.";
-      }
       if (cal.pitchValid) {
         cal.lastPitchAt = performance.now();
         if (state.activeWorkspace === "calibrate") ensureTunerAnimationLoop();
@@ -2732,9 +2756,11 @@
       cal.pitchValid = false;
       cal.detectedHz = null;
     }
+    updatePitchStatus(cal, liveTuner);
     if (refreshProfile) {
       renderAllCalibration();
-    } else if (cal.captureHint !== previousHint || cal.captureProgress !== previousProgress || cal.detectedHz !== previousPitch ||
+    } else if (cal.unclearPitch !== wasUnclear || cal.captureHint !== previousHint ||
+        cal.captureProgress !== previousProgress || cal.detectedHz !== previousPitch ||
         cal.centsOffset !== previousCents || cal.pitchValid !== wasValid) {
       renderCalibrationTunerReadouts();
     }

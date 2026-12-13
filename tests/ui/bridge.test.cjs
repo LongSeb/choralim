@@ -109,7 +109,8 @@ for (const mode of ["standalone", "plugin"]) {
     calibration({ liveTuner: { valid: false, frequencyHz: 185, rmsDb: -21 } });
     assert.equal(id("calTargetTitle").textContent, "—");
     assert.equal(id("calCentsHero").textContent, "—");
-    assert.match(id("calRejectionText").textContent, /No clear pitch. Mute/);
+    assert.equal(id("calMeasuredHz").textContent, "Listening");
+    assert.equal(id("calRejectionLine").hidden, true);
     play(69, 0);
     assert.equal(id("calRejectionLine").hidden, true);
     id("calA4Control").dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowUp" }));
@@ -123,6 +124,45 @@ for (const mode of ["standalone", "plugin"]) {
     assert.equal(id("calTargetTitle").textContent, "—");
   });
 }
+
+test("mic gate chatter never opens a warning row beside Recalibrate All", async t => {
+  const { doc, id, calibration, telemetry } = await openStudio(t, "standalone", true);
+  let now = 0;
+  doc.defaultView.performance.now = () => now;
+  const strings = [64, 59, 55, 50, 45, 40].map((midiNote, i) => ({
+    midiNote, stringIndex: i + 1, calibrated: true, f0Hz: 440 * 2 ** ((midiNote - 69) / 12)
+  }));
+  calibration({ phase: "completed", active: false, activeProfileId: "acoustic",
+    profile: { stringCount: 6, fullyCalibrated: true, strings } });
+  const prompt = id("calPromptText").textContent;
+  const frame = (ms, rmsDb, expected) => {
+    now += ms;
+    calibration({ liveTuner: { valid: false, rmsDb } });
+    assert.equal(id("calMeasuredHz").textContent, expected);
+    assert.equal(id("calRejectionLine").hidden, true);
+    assert.equal(id("calPromptText").textContent, prompt);
+    assert.equal(id("calStartBtn").textContent, "Recalibrate All");
+  };
+  for (let i = 0; i < 20; ++i) frame(100, i % 2 ? -100 : -32, "Listening");
+  frame(100, -32, "Listening");
+  frame(749, -32, "Listening");
+  frame(1, -32, "No clear pitch");
+  frame(20, -100, "No clear pitch");
+  frame(800, -32, "No clear pitch");
+  frame(20, -100, "No clear pitch");
+  frame(1499, -100, "No clear pitch");
+  frame(1, -100, "Listening");
+  frame(10, -32, "Listening");
+  frame(750, -32, "No clear pitch");
+  calibration({ liveTuner: { valid: true, frequencyHz: 220 } });
+  assert.equal(id("calMeasuredHz").textContent, "LIVE 220.00 Hz");
+  frame(10, -32, "Listening");
+  frame(750, -32, "No clear pitch");
+  telemetry({ inputChannelActive: false });
+  assert.equal(id("calMeasuredHz").textContent, "No input");
+  telemetry({ inputChannelActive: true });
+  frame(10, -32, "Listening");
+});
 
 test("guided capture keeps exact targets, updates hints between plucks and returns to free tuning", async t => {
   const { doc, id, calibration, replies } = await openStudio(t, "plugin");

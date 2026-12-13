@@ -2571,7 +2571,9 @@ select {
 
 .cal-target-line.is-chromatic .cal-measured-hz {
   order: 1;
-  min-width: 13ch;
+  /* Reserve the same space for idle status and live frequency. */
+  min-width: 15ch;
+  white-space: nowrap;
   font-size: 14px;
 }
 
