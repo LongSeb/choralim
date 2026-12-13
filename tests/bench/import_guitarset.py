@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Prepare fixed, uncalibrated GuitarSet pickup-mix regression suites."""
+
+import argparse
+import json
+from pathlib import Path
+import tempfile
+import zipfile
+
+from eval_golden_wav import (SUITE_FORMAT, VERSION, inspect_wav, load_suite,
+                             midi_to_hz, sha256_file)
+
+# Choose performances by ID, before scoring. Each player contributes both parts
+# of one piece. The holdout uses different pieces and the same six players.
+PIECES = {
+    "development": ("00_BN1-129-Eb", "01_Funk1-114-Ab", "02_Jazz1-130-D",
+                    "03_Rock1-130-A", "04_SS1-100-C#", "05_BN1-147-Gb"),
+    "holdout": ("00_Jazz3-137-Eb", "01_Rock3-117-Bb", "02_SS3-84-Bb",
+                "03_BN3-119-G", "04_Funk3-112-C#", "05_Jazz3-150-C"),
+}
+OPEN_MIDI = (40, 45, 50, 55, 59, 64)
+
+
+def read_notes(jams, duration):
+    """Keep measured fractional pitch and map pickup channels from low to high."""
+    seen = set()
+    notes = []
+    for ann in jams["annotations"]:
+        if ann["namespace"] != "note_midi":
+            continue
+        channel = int(ann["annotation_metadata"]["data_source"])
+        if channel in seen or channel not in range(6):
+            raise ValueError("duplicate or invalid pickup channel")
+        seen.add(channel)
+        for row in ann["data"]:
+            pitch = row["value"]
+            end = row["time"] + row["duration"]
+            # JAMS rounds the file duration. Only correct sub-sample end error.
+            if end > duration + 1 / 44100:
+                raise ValueError("annotation extends beyond the recording")
+            notes.append({"onsetSec": row["time"], "offsetSec": min(end, duration),
+                          "pitchHz": midi_to_hz(pitch), "stringNumber": 6 - channel,
+                          "fret": round(pitch) - OPEN_MIDI[channel]})
+    if len(seen) != 6:
+        raise ValueError("expected six note_midi channels")
+    return sorted(notes, key=lambda n: (n["onsetSec"], n["stringNumber"]))
+
+
+def prepare(source, output, split):
+    if output.exists():
+        raise ValueError(f"choose a new output directory: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    suite = {"format": SUITE_FORMAT, "version": VERSION, "kind": "regression",
+             "name": f"GuitarSet 1.1.0 pickup mix ({split})", "cases": []}
+    with (zipfile.ZipFile(source / "annotation.zip") as annotations,
+          zipfile.ZipFile(source / "audio_mono-pickup_mix.zip") as mixes,
+          tempfile.TemporaryDirectory(dir=output.parent) as temp):
+        folder = Path(temp) / "suite"
+        folder.mkdir()
+        for piece in PIECES[split]:
+            for part in ("comp", "solo"):
+                take = f"{piece}_{part}"
+                jams = json.loads(annotations.read(take + ".jams"))
+                wav = folder / (take + "_mix.wav")
+                wav.write_bytes(mixes.read(wav.name))
+                duration = inspect_wav(wav, allow_silence=False)
+                if abs(duration - jams["file_metadata"]["duration"]) > 1 / 44100:
+                    raise ValueError(f"{take}: audio and JAMS durations disagree")
+                suite["cases"].append({"id": take, "preset": "e-standard",
+                                       "audio": wav.name, "audioSha256": sha256_file(wav),
+                                       "partition": part, "notes": read_notes(jams, duration)})
+        (folder / "suite.json").write_text(json.dumps(suite, indent=2) + "\n", encoding="utf-8")
+        load_suite(folder)
+        folder.rename(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True, help="folder with both GuitarSet archives")
+    parser.add_argument("--out", type=Path, required=True, help="new directory for WAVs and manifest")
+    parser.add_argument("--split", choices=PIECES, default="development")
+    args = parser.parse_args()
+    try:
+        prepare(args.source, args.out, args.split)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        parser.exit(2, f"{error}\n")
+    print(f"Prepared GuitarSet {args.split} at {args.out}")

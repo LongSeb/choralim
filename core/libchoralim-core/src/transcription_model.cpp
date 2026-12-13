@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <choralim/core/transcription_model.hpp>
+
+#ifdef CHORALIM_ENABLE_ONNX
+#if defined(CHORALIM_ONNX_DIRECTML) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+#include <onnxruntime_cxx_api.h>
+#include <onnxruntime_session_options_config_keys.h>
+#ifdef CHORALIM_ONNX_DIRECTML
+#include <dml_provider_factory.h>
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#endif
+
+#include <stdexcept>
+
+namespace choralim::core {
+
+#ifdef CHORALIM_ENABLE_ONNX
+namespace {
+
+constexpr int kStrings = 7;
+constexpr int kFrets = 25;
+constexpr int kFeatureChannels = 8;
+constexpr int kConditioningSize = 64;
+constexpr int kArticulations = 6;
+constexpr std::size_t kDynamicChunk = 128;
+constexpr std::size_t kContextFrames = 4;
+constexpr double kContourBaseMidi = 28.0;
+constexpr double kContourBinsPerSemitone = 3.0;
+constexpr double kA4Hz = 440.0;
+constexpr auto kFeaturesPerFrame = std::size_t{kFeatureChannels} * kVqtBins;
+constexpr std::array kInputNames{"features", "conditioning"};
+constexpr std::array kOutputNames{"contour", "onset", "frame", "offset", "velocity", "articulation"};
+constexpr auto kCpuProvider = "CPUExecutionProvider";
+static_assert(kFretSlots == kStrings * kFrets);
+
+struct HarmonicShift {
+    int bins;
+    float fraction;
+};
+
+const std::array<HarmonicShift, kFeatureChannels - 3> kHarmonicShifts = [] {
+    std::array<HarmonicShift, kFeatureChannels - 3> shifts{};
+    for (std::size_t i = 0; i < shifts.size(); ++i) {
+        const double offset = 36.0 * std::log2(static_cast<double>(i + 2));
+        const int bins = static_cast<int>(offset);
+        shifts[i] = {bins, static_cast<float>(offset - bins)};
+    }
+    return shifts;
+}();
+
+std::array<float, kConditioningSize> encodeProfile(const GuitarProfile& profile)
+{
+    const double pickup = profile.instrument.estimatedPickupRatioXpL0;
+    if (!std::isfinite(pickup) || pickup < 0.0 || pickup > 1.0)
+        throw std::invalid_argument("Invalid guitar profile pickup ratio for ONNX inference");
+
+    std::array<float, kConditioningSize> values{};
+    for (const auto& string : profile.strings) {
+        const auto start = static_cast<std::size_t>(string.stringIndex - 1) * 5;
+        values[start] = static_cast<float>(std::log2(string.f0Hz) - std::log2(kA4Hz));
+        values[start + 1] = static_cast<float>(std::log10(std::max(string.fletcherB0, 1.0e-8)));
+        values[start + 2] = static_cast<float>(string.midiNote) / 127.0f;
+        values[start + 3] = static_cast<float>(pickup);
+        values[start + 4] = static_cast<float>(profile.instrument.stringCount) / kStrings;
+    }
+    return values;
+}
+
+void packFeatures(std::span<const FeatureFrame> frames, std::size_t time, std::span<float> values)
+{
+    std::fill(values.begin(), values.end(), 0.0f);
+    for (std::size_t t = 0; t < frames.size(); ++t) {
+        const auto& feature = frames[t];
+        for (int bin = 0; bin < kVqtBins; ++bin) {
+            const auto index = [bin, t, time](std::size_t channel) {
+                return (channel * kVqtBins + static_cast<std::size_t>(bin)) * time + t;
+            };
+            const auto raw = feature.raw[bin];
+            const auto harmonic = feature.harmonic[bin];
+            const auto percussive = feature.percussive[bin];
+            if (!std::isfinite(raw) || !std::isfinite(harmonic) || !std::isfinite(percussive))
+                throw std::invalid_argument("ONNX inference expects finite VQT features");
+            values[index(0)] = raw;
+            values[index(1)] = harmonic;
+            values[index(2)] = percussive;
+            for (std::size_t h = 0; h < kHarmonicShifts.size(); ++h) {
+                const auto [bins, fraction] = kHarmonicShifts[h];
+                const auto shifted = bin + bins;
+                if (shifted < kVqtBins - 1) {
+                    values[index(h + 3)] = std::lerp(feature.harmonic[shifted],
+                                                     feature.harmonic[shifted + 1], fraction);
+                } else if (shifted == kVqtBins - 1 && fraction == 0.0f) {
+                    values[index(h + 3)] = feature.harmonic[shifted];
+                }
+            }
+        }
+    }
+}
+
+struct PositionEvidence {
+    std::size_t slot;
+    double hz;
+    float accumulated = 0.0f;
+};
+
+struct PitchTrack {
+    std::vector<PositionEvidence> positions;
+    std::size_t lastSlot = 0;
+    std::size_t length = 0;
+    double weightedPitch = 0.0;
+    double pitchWeight = 0.0;
+    bool priorAvailable = false;
+    bool startedWithOnset = false;
+    bool wasOnset = false;
+    bool wasSounding = false;
+    NoteObservation note;
+};
+
+struct ContourPitch {
+    double hz;
+    float strength;
+};
+
+ContourPitch contourNear(const ModelFrame& frame, double nominalHz)
+{
+    const auto midi = Tuning::hzToMidi(nominalHz, kA4Hz);
+    const auto center = (midi - kContourBaseMidi) * kContourBinsPerSemitone;
+    if (center < -1.5 || center > kContourBins - 1 + 1.5)
+        return {nominalHz, 0.0f};
+
+    const auto first = std::max(0, static_cast<int>(std::ceil(center - 1.5)));
+    const auto last = std::min(kContourBins - 1, static_cast<int>(std::floor(center + 1.5)));
+    auto strongest = first;
+    for (int bin = first + 1; bin <= last; ++bin) {
+        if (frame.contour[bin] > frame.contour[strongest])
+            strongest = bin;
+    }
+    const auto activation = frame.contour[strongest];
+    if (activation < 0.4f)
+        return {nominalHz, activation};
+
+    // Refine the strongest bin using its immediate neighbors within this pitch.
+    double weightedBin = strongest * static_cast<double>(activation);
+    double total = activation;
+    for (int bin = std::max(first, strongest - 1); bin <= std::min(last, strongest + 1); ++bin) {
+        if (bin == strongest)
+            continue;
+        const auto weight = std::max(0.0f, frame.contour[bin] - 0.4f);
+        weightedBin += bin * static_cast<double>(weight);
+        total += weight;
+    }
+    const auto pitch = kContourBaseMidi + (weightedBin / total) / kContourBinsPerSemitone;
+    return {Tuning::midiToHz(pitch, kA4Hz), activation};
+}
+
+class NoteDecoder {
+public:
+    explicit NoteDecoder(const GuitarProfile& profile)
+    {
+        // Equivalent positions for a pitch share one event and retain individual
+        // priors for the fretboard solver.
+        tracks_.resize(128 + kFrets - 1);
+        for (std::uint8_t s = 1; s <= profile.instrument.stringCount; ++s) {
+            const auto& string = *profile.findString(s);
+            for (int fret = 0; fret < kFrets; ++fret) {
+                const auto slot = static_cast<std::size_t>(s - 1) * kFrets + fret;
+                const auto hz = string.f0Hz * std::exp2(fret / 12.0);
+                if (!std::isfinite(hz))
+                    throw std::invalid_argument("Guitar profile produces a non-finite fretted pitch");
+                tracks_[string.midiNote + fret].positions.push_back({slot, hz});
+            }
+        }
+        std::erase_if(tracks_, [](const auto& track) { return track.positions.empty(); });
+    }
+
+    void consume(const ModelFrame& frame, double time)
+    {
+        for (auto& track : tracks_)
+            update(track, frame, time);
+    }
+
+    std::vector<NoteObservation> finish(double endTime)
+    {
+        for (auto& track : tracks_)
+            close(track, endTime);
+        std::ranges::sort(notes_, [](const auto& a, const auto& b) {
+            return std::tie(a.onsetSec, a.pitchHz, a.offsetSec) < std::tie(b.onsetSec, b.pitchHz, b.offsetSec);
+        });
+        return std::move(notes_);
+    }
+
+private:
+    void close(PitchTrack& track, double time)
+    {
+        if (track.length >= 2 || (track.length == 1 && track.startedWithOnset)) {
+            auto& note = track.note;
+            note.offsetSec = time;
+            note.pitchHz = track.weightedPitch / track.pitchWeight;
+            if (track.priorAvailable) {
+                note.fretPrior.emplace();
+                for (const auto& position : track.positions)
+                    (*note.fretPrior)[position.slot] = position.accumulated / static_cast<float>(track.length);
+            }
+            notes_.push_back(std::move(note));
+        }
+        track.length = 0;
+    }
+
+    void update(PitchTrack& track, const ModelFrame& frame, double time)
+    {
+        const auto* best = &track.positions.front();
+        float bestScore = 0.0f;
+        float onset = 0.0f;
+        float sustain = 0.0f;
+        for (const auto& position : track.positions) {
+            const auto slot = position.slot;
+            const auto score = std::max(frame.onset[slot], frame.frame[slot]);
+            if (score > bestScore) {
+                best = &position;
+                bestScore = score;
+            }
+            onset = std::max(onset, frame.onset[slot]);
+            sustain = std::max(sustain, frame.frame[slot]);
+        }
+
+        const auto contour = contourNear(frame, best->hz);
+        const bool onsetHigh = onset >= 0.55f;
+        const bool attack = onsetHigh && !track.wasOnset;
+        const bool sounding = sustain >= 0.55f || contour.strength >= 0.65f;
+        const bool sustaining = sustain >= 0.4f || contour.strength >= 0.4f || onsetHigh;
+        if (track.length != 0 && (attack || frame.offset[track.lastSlot] >= 0.55f || !sustaining))
+            close(track, time);
+
+        const bool start = attack || (sounding && !track.wasSounding && frame.offset[best->slot] < 0.55f);
+        if (track.length == 0 && start) {
+            track.note = {};
+            track.note.onsetSec = time;
+            track.note.legato = frame.articulation[0] < 0.5f &&
+                std::max(frame.articulation[1], frame.articulation[2]) >= 0.5f;
+            track.weightedPitch = 0.0;
+            track.pitchWeight = 0.0;
+            track.startedWithOnset = attack;
+            track.priorAvailable = false;
+            for (auto& position : track.positions)
+                position.accumulated = 0.0f;
+        }
+
+        if (track.length != 0 || start) {
+            // NoteObservation has one pitch. Anchor it near the attack so later
+            // pitch movement doesn't change the note's candidate fret positions.
+            if (track.length < 4) {
+                const double weight = std::max(0.1f, contour.strength);
+                track.weightedPitch += contour.hz * weight;
+                track.pitchWeight += weight;
+                track.note.velocity = std::max(track.note.velocity, static_cast<double>(frame.velocity));
+            }
+            if (bestScore >= 0.4f || track.length == 0)
+                track.lastSlot = best->slot;
+            track.priorAvailable |= bestScore >= 0.4f;
+            for (auto& position : track.positions) {
+                const auto slot = position.slot;
+                position.accumulated += std::max(frame.onset[slot], frame.frame[slot]);
+            }
+            ++track.length;
+        }
+        track.wasOnset = onsetHigh;
+        track.wasSounding = sounding;
+    }
+
+    std::vector<PitchTrack> tracks_;
+    std::vector<NoteObservation> notes_;
+};
+
+std::vector<std::int64_t> floatShape(const Ort::TypeInfo& info, const char* name)
+{
+    if (info.GetONNXType() != ONNX_TYPE_TENSOR)
+        throw std::runtime_error(std::string("Expected an ONNX tensor for '") + name + "'");
+    const auto tensor = info.GetTensorTypeAndShapeInfo();
+    if (tensor.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+        throw std::runtime_error(std::string("Expected a float32 ONNX tensor for '") + name + "'");
+    return tensor.GetShape();
+}
+
+// Only the time axis may be dynamic. The declared and concrete output shapes
+// are checked separately because a dynamic graph can return the wrong length.
+void checkShape(std::span<const std::int64_t> actual, std::span<const std::int64_t> expected,
+                const char* name, bool dynamicTime = false)
+{
+    if (actual.size() == expected.size()) {
+        bool matches = true;
+        for (std::size_t i = 0; i < expected.size(); ++i)
+            matches &= actual[i] == expected[i] || (i == 1 && dynamicTime && actual[i] == -1);
+        if (matches)
+            return;
+    }
+    throw std::runtime_error(std::string("Unexpected ONNX tensor shape for '") + name + "'");
+}
+
+std::vector<std::int64_t> namedShape(const Ort::Session& session, const char* name, bool input)
+{
+    Ort::AllocatorWithDefaultOptions allocator;
+    const auto count = input ? session.GetInputCount() : session.GetOutputCount();
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto actual = input ? session.GetInputNameAllocated(i, allocator)
+                                  : session.GetOutputNameAllocated(i, allocator);
+        if (std::string_view(actual.get()) == name)
+            return floatShape(input ? session.GetInputTypeInfo(i) : session.GetOutputTypeInfo(i), name);
+    }
+    throw std::runtime_error(std::string("Missing ONNX tensor '") + name + "'");
+}
+
+std::vector<std::int64_t> outputShape(std::size_t head, std::int64_t time)
+{
+    if (head >= 1 && head <= 3)
+        return {1, time, kStrings, kFrets};
+    const auto width = head == 0 ? kContourBins : (head == 4 ? 1 : kArticulations);
+    return {1, time, width};
+}
+
+std::int64_t checkContract(const Ort::Session& session)
+{
+    if (session.GetInputCount() != kInputNames.size() || session.GetOutputCount() != kOutputNames.size())
+        throw std::runtime_error("ChoralimNet-v1 expects exactly two inputs and six outputs");
+    const auto features = namedShape(session, kInputNames[0], true);
+    if (features.size() != 4 || features[3] == 0 || features[3] < -1)
+        throw std::runtime_error("Invalid time axis in ONNX 'features' tensor");
+    const auto time = features[3];
+    const std::array<std::int64_t, 4> featureShape{1, kFeatureChannels, kVqtBins, time};
+    const std::array<std::int64_t, 2> conditioningShape{1, kConditioningSize};
+    checkShape(features, featureShape, kInputNames[0]);
+    checkShape(namedShape(session, kInputNames[1], true), conditioningShape, kInputNames[1]);
+    for (std::size_t i = 0; i < kOutputNames.size(); ++i)
+        checkShape(namedShape(session, kOutputNames[i], false), outputShape(i, time), kOutputNames[i], true);
+    return time;
+}
+
+float logitToProbability(float logit)
+{
+    if (!std::isfinite(logit))
+        throw std::runtime_error("ONNX model produced a non-finite logit");
+    if (logit >= 0.0f)
+        return 1.0f / (1.0f + std::exp(-logit));
+    const auto value = std::exp(logit);
+    return value / (1.0f + value);
+}
+
+ModelFrame readModelFrame(const std::array<const float*, kOutputNames.size()>& data, std::size_t t)
+{
+    ModelFrame frame;
+    const auto decode = [t](const float* src, auto& dst) {
+        std::transform(src + t * dst.size(), src + (t + 1) * dst.size(), dst.begin(), logitToProbability);
+    };
+    decode(data[0], frame.contour);
+    decode(data[1], frame.onset);
+    decode(data[2], frame.frame);
+    decode(data[3], frame.offset);
+    frame.velocity = data[4][t];
+    if (!std::isfinite(frame.velocity) || frame.velocity < 0.0f || frame.velocity > 1.0f)
+        throw std::runtime_error("ONNX 'velocity' must be finite and in [0,1]");
+    decode(data[5], frame.articulation);
+    return frame;
+}
+
+std::vector<NoteObservation> runModel(Ort::Session& session, std::span<const FeatureFrame> frames,
+                                      const GuitarProfile& profile,
+                                      std::array<float, kConditioningSize> conditioning)
+{
+    const auto staticTime = checkContract(session);
+    if (frames.empty())
+        return {};
+    const auto chunkSize = staticTime > 0 ? static_cast<std::uint64_t>(staticTime) : kDynamicChunk;
+    std::vector<float> input;
+    if (chunkSize > input.max_size() / kFeaturesPerFrame)
+        throw std::runtime_error("ONNX model chunk size exceeds addressable memory");
+    const auto capacity = static_cast<std::size_t>(chunkSize);
+    const auto context = std::min(kContextFrames, (capacity - 1) / 4);
+    const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    const std::array<std::int64_t, 2> conditioningShape{1, kConditioningSize};
+    NoteDecoder decoder(profile);
+    for (std::size_t next = 0; next < frames.size();) {
+        const auto start = next - std::min(next, context);
+        const auto count = std::min(capacity, frames.size() - start);
+        const auto time = staticTime > 0 ? capacity : count;
+        const auto end = start + count;
+        const auto commitUntil = end == frames.size() ? end : end - context;
+        input.resize(time * kFeaturesPerFrame);
+        packFeatures(frames.subspan(start, count), time, input);
+        const std::array<std::int64_t, 4> featureShape{1, kFeatureChannels, kVqtBins,
+                                                       static_cast<std::int64_t>(time)};
+        std::array inputs{
+            Ort::Value::CreateTensor<float>(memory, input.data(), input.size(), featureShape.data(), featureShape.size()),
+            Ort::Value::CreateTensor<float>(memory, conditioning.data(), conditioning.size(),
+                                            conditioningShape.data(), conditioningShape.size())
+        };
+        auto outputs = session.Run(Ort::RunOptions{nullptr}, kInputNames.data(), inputs.data(), inputs.size(),
+                                   kOutputNames.data(), kOutputNames.size());
+        std::array<const float*, kOutputNames.size()> data{};
+        for (std::size_t h = 0; h < outputs.size(); ++h) {
+            checkShape(floatShape(outputs[h].GetTypeInfo(), kOutputNames[h]),
+                       outputShape(h, static_cast<std::int64_t>(time)), kOutputNames[h]);
+            data[h] = outputs[h].GetTensorData<float>();
+        }
+        for (; next < commitUntil; ++next) {
+            const auto seconds = static_cast<double>(frames[next].sample) / kAnalysisRate;
+            decoder.consume(readModelFrame(data, next - start), seconds);
+        }
+    }
+    const auto endTime = (static_cast<double>(frames.back().sample) + kAnalysisHop) / kAnalysisRate;
+    auto notes = decoder.finish(endTime);
+    // The velocity head is musical expression, not measured signal level.
+    // Estimate SNR from the observed fundamental so the solver can weight
+    // calibrated inharmonicity evidence on neural notes as well as DSP notes.
+    const double noiseFloor = std::max(2e-6, std::pow(10.0, profile.inputEnvironment.noiseFloorDbfs / 20.0));
+    constexpr double halfSemitone = 1.029302236643492; // 2^(1/24)
+    std::size_t first = 0;
+    for (auto& note : notes) {
+        const auto timeAt = [&](std::size_t i) {
+            return static_cast<double>(frames[i].sample) / kAnalysisRate;
+        };
+        while (first < frames.size() && timeAt(first) < note.onsetSec)
+            ++first;
+        const double until = std::min(note.offsetSec, note.onsetSec + 0.36);
+        double level = noiseFloor;
+        for (auto i = first; i < frames.size() && timeAt(i) < until; ++i) {
+            for (const auto& peak : frames[i].peaks)
+                if (peak.hz >= note.pitchHz / halfSemitone && peak.hz <= note.pitchHz * halfSemitone)
+                    level = std::max(level, peak.magnitude);
+        }
+        note.snrDb = 20.0 * std::log10(level / noiseFloor);
+    }
+    return notes;
+}
+
+std::string_view accelerator()
+{
+#if defined(__APPLE__)
+    constexpr std::string_view name = "CoreMLExecutionProvider";
+#elif defined(CHORALIM_ONNX_DIRECTML)
+    constexpr std::string_view name = "DmlExecutionProvider";
+#else
+    constexpr std::string_view name;
+#endif
+    const auto providers = Ort::GetAvailableProviders();
+    return std::ranges::find(providers, name) != providers.end() ? name : std::string_view{};
+}
+
+Ort::SessionOptions makeSessionOptions(bool accelerated)
+{
+    Ort::SessionOptions options;
+    options.SetExecutionMode(ORT_SEQUENTIAL).SetGraphOptimizationLevel(ORT_ENABLE_ALL);
+    if (accelerated) {
+        options.AddConfigEntry(kOrtSessionOptionsRecordEpGraphAssignmentInfo, "1");
+#if defined(__APPLE__)
+        options.AppendExecutionProvider("CoreML", {{"ModelFormat", "MLProgram"}});
+#elif defined(CHORALIM_ONNX_DIRECTML)
+        options.DisableMemPattern();
+        const void* api = nullptr;
+        Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi("DML", ORT_API_VERSION, &api));
+        if (!api)
+            throw Ort::Exception("DirectML provider API is unavailable", ORT_FAIL);
+        Ort::ThrowOnError(static_cast<const OrtDmlApi*>(api)->SessionOptionsAppendExecutionProvider_DML(options, 0));
+#endif
+    }
+    return options;
+}
+
+} // namespace
+#endif
+
+std::vector<NoteObservation> inferGuitarNotes(std::span<const FeatureFrame> frames,
+                                              const GuitarProfile& profile,
+                                              const std::filesystem::path& modelPath,
+                                              std::string& provider)
+{
+    provider.clear();
+#ifdef CHORALIM_ENABLE_ONNX
+    if (modelPath.empty())
+        throw std::invalid_argument("An ONNX model path is required for neural transcription");
+    std::string error;
+    if (!validateGuitarProfile(profile, &error))
+        throw std::invalid_argument(error);
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        if (frames[i].sample < 0 || (i > 0 && frames[i].sample - frames[i - 1].sample != kAnalysisHop))
+            throw std::invalid_argument("ONNX inference expects a nonnegative, hop-spaced feature timeline");
+    }
+    const auto conditioning = encodeProfile(profile);
+
+    try {
+        static const Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "Choralim");
+        const auto acceleratedProvider = accelerator();
+        std::string acceleratorError;
+        if (!acceleratedProvider.empty()) {
+            try {
+                Ort::Session session(env, modelPath.c_str(), makeSessionOptions(true));
+                auto notes = runModel(session, frames, profile, conditioning);
+                const auto assignments = session.GetEpGraphAssignmentInfo();
+                const auto usesAccelerator = std::ranges::any_of(assignments, [&](const auto& graph) {
+                    return graph.GetEpName() == acceleratedProvider;
+                });
+                provider = usesAccelerator ? acceleratedProvider : kCpuProvider;
+                return notes;
+            } catch (const Ort::Exception& e) {
+                acceleratorError = std::string(acceleratedProvider) + " failed: " + e.what();
+            }
+        }
+        try {
+            Ort::Session session(env, modelPath.c_str(), makeSessionOptions(false));
+            auto notes = runModel(session, frames, profile, conditioning);
+            provider = kCpuProvider;
+            return notes;
+        } catch (const Ort::Exception& e) {
+            if (acceleratorError.empty())
+                throw;
+            throw std::runtime_error(acceleratorError + "\nCPUExecutionProvider failed: " + e.what());
+        }
+    } catch (const Ort::Exception& e) {
+        throw std::runtime_error(std::string("ONNX Runtime inference failed: ") + e.what());
+    }
+#else
+    (void)frames;
+    (void)profile;
+    (void)modelPath;
+    throw std::runtime_error("ONNX inference is unavailable. Rebuild with CHORALIM_ENABLE_ONNX=ON.");
+#endif
+}
+
+} // namespace choralim::core

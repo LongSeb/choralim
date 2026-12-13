@@ -287,14 +287,16 @@ double measureAttackRiseMs(
     return std::clamp(riseMs, 0.1, 50.0);
 }
 
-double measureAttackHfRatioDb(
+} // namespace
+
+double CalibrationAnalyzer::analyzeAttackHfRatioDb(
     std::span<const float> samples,
-    std::size_t onsetIdx,
     double sampleRate)
 {
-    const std::size_t atkSamples = std::min(
-        samples.size() - onsetIdx,
-        static_cast<std::size_t>(std::round(0.015 * sampleRate)));
+    if (!std::isfinite(sampleRate) || sampleRate < 1000.0)
+        return -10.0;
+    const auto atkSamples = static_cast<std::size_t>(std::min(
+        static_cast<double>(samples.size()), std::round(0.015 * sampleRate)));
     if (atkSamples < 32)
         return -10.0;
 
@@ -303,7 +305,7 @@ double measureAttackHfRatioDb(
     const std::vector<double> win = makeHannWindow(atkSamples);
     std::vector<std::complex<double>> buf(fftSize, {0.0, 0.0});
     for (std::size_t i = 0; i < atkSamples; ++i)
-        buf[i] = {static_cast<double>(samples[onsetIdx + i]) * win[i], 0.0};
+        buf[i] = {static_cast<double>(samples[i]) * win[i], 0.0};
     fft.forward(buf);
 
     const double binHz = sampleRate / static_cast<double>(fftSize);
@@ -323,6 +325,8 @@ double measureAttackHfRatioDb(
     const double ratioDb = 10.0 * std::log10(std::max(eHigh, 1.0e-18) / std::max(eLow, 1.0e-18));
     return std::clamp(ratioDb, -60.0, 20.0);
 }
+
+namespace {
 
 void measurePartialDecays(
     std::span<const float> samples,
@@ -989,7 +993,7 @@ PluckAnalysisResult CalibrationAnalyzer::analyzePluck(
 
     // 9. Attack rise time, HF attack ratio, and per-partial decay rates.
     result.attackRiseMs = measureAttackRiseMs(samples, onsetIdx, sampleRate);
-    result.attackHfRatioDb = measureAttackHfRatioDb(samples, onsetIdx, sampleRate);
+    result.attackHfRatioDb = analyzeAttackHfRatioDb(samples.subspan(onsetIdx), sampleRate);
     measurePartialDecays(samples, onsetIdx, sampleRate, f0Hat, result.partials);
 
     // 10. Infer string winding construction ("wound" vs "plain").

@@ -236,6 +236,7 @@ jobs:
               -G Ninja
               -DCMAKE_BUILD_TYPE=Release
               -DCHORALIM_BUILD_TESTS=ON
+              -DCHORALIM_ENABLE_ONNX=ON
 
     steps:
       - name: Checkout repository (with submodules)
@@ -248,6 +249,11 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Set up Python for offline transcription tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Ensure Ninja is installed (macOS)
         if: ${{ runner.os == 'macOS' }}
@@ -270,17 +276,21 @@ jobs:
       - name: Build Choralim Standalone, Plugins & Catch2 Tests
         run: cmake --build build --parallel
 
-      - name: Run C++ / DSP Catch2 Unit & Real-Time Safety Tests
+      - name: Run Catch2, real-time safety, WAV decoding and benchmark tests
         run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Run Offline Golden-WAV Regression Gate (Choralim-Bench-Mini)
-        if: ${{ hashFiles('scripts/eval_golden_wav.py') != '' }}
+        if: ${{ hashFiles('tests/fixtures/golden/suite.json', 'tests/fixtures/golden/**/*.wav') != '' }}
         shell: bash
         run: |
-          python3 scripts/eval_golden_wav.py \
-            --cli build/choralim-cli \
-            --suite tests/fixtures/golden \
-            --baseline tests/fixtures/golden/baseline_metrics.json
+          cli=build/choralim-cli
+          if [[ "$RUNNER_OS" == "Windows" ]]; then cli="$cli.exe"; fi
+          suite=tests/fixtures/golden
+          baseline=()
+          if [[ -f "$suite/baseline_metrics.json" ]]; then
+            baseline=(--baseline "$suite/baseline_metrics.json")
+          fi
+          python tests/bench/eval_golden_wav.py --cli "$cli" --suite "$suite" "${baseline[@]}"
 
       - name: Validate AU / VST3 Plugin Compliance (auval & pluginval)
         if: ${{ runner.os == 'macOS' && hashFiles('build/plugin/ChoralimPlugin_artefacts/Release/VST3/Choralim.vst3') != '' }}

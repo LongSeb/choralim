@@ -9,6 +9,7 @@
 #pragma once
 
 #include "AudioEngine.h"
+#include "TakeSession.h"
 
 #include <choralim/shell/CalibrationBridge.h>
 
@@ -28,6 +29,7 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    bool hasTake() const noexcept { return take_.hasTake(); }
 
 private:
     class StudioWebView;
@@ -37,6 +39,7 @@ private:
 
     // shell::CalibrationHost
     core::CalibrationSession& calibrationSession() override { return engine_.getCalibrationSession(); }
+    bool canStartCalibration() const override;
     juce::String getActiveProfileId() const override { return activeProfileId_; }
     void setActiveProfileId(const juce::String& profileId) override;
     shell::CalibrationOptions getCalibrationOptions() const override { return calibrationOptions_; }
@@ -50,9 +53,13 @@ private:
     void emitStateIfVisible();
     void revealWebView();
     void saveSettings();
+    using ExportCallback = std::function<void(juce::var)>;
+    void exportTake(const juce::String& format, ExportCallback completion);
+    void finishExport(const juce::String& error, bool cancelled = false);
 
     std::unique_ptr<juce::PropertiesFile> settings_;
     AudioEngine engine_;
+    TakeSession take_ { engine_.takeTransport() };
     DeviceStatus deviceStatus_;
     juce::String theme_;
     juce::String audioError_;
@@ -62,6 +69,9 @@ private:
     // Declared before webView_: the browser's native-function lambdas reference the bridge.
     std::unique_ptr<shell::CalibrationBridge> calibrationBridge_;
     std::unique_ptr<StudioWebView> webView_;
+    std::unique_ptr<juce::FileChooser> exportChooser_;
+    ExportCallback exportCallback_;
+    std::future<juce::Result> exportJob_;
     bool pageLoaded_ = false;
     bool webViewRevealed_ = false;
     int timerTicks_ = 0;

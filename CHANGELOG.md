@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- The standalone recording preview captures up to two minutes of mono dry input. Stopping starts background transcription using the recording-time tuning. Playback and WAV export retain the original sound.
+- The tab editor supports fret changes, alternate fingerings, delete, undo, redo, ASCII copy and per-string MIDI export.
+- The M1.3 command-line tool analyzes mono guitar WAVs offline and returns timed notes with string, fret, confidence and alternate positions. It accepts saved calibration profiles or tuning presets.
+- The transcription engine supports optional ONNX Runtime inference. The default build uses the DSP detector. Trained weights are separate.
+- The benchmark evaluator checks onset F1, pitch F1 and string/fret accuracy against labeled takes.
 - The native app and DAW insert can calibrate six- and seven-string guitars from dry input. The guided session measures the noise floor, checks open-string plucks and offers a fretted verification pass at the 12th fret.
 - Local `*.choralim-profile.json` files store per-string pitch, inharmonicity, pickup and envelope measurements. The DAW insert can recall a calibrated profile from project state.
 - The standalone app has input channel, audio device, sample rate and buffer controls.
@@ -18,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Removed two invalid job conditions that prevented GitHub Actions from starting CI. The macOS Universal build now runs on macOS 15.
 
 ### Planned
-- Polyphonic transcription and tablature editing.
+- Project recall, punch-in, technique annotations, Guitar Pro and MusicXML export.
 - Out-of-process VST3/AU plugin host worker with automatic crash bypass and Plugin Delay Compensation (PDC).
 - RTSan verification and the `Choralim-Bench-Mini` golden-WAV CI gate.
 

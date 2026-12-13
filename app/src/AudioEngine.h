@@ -3,9 +3,11 @@
 // AudioEngine — owns the hardware audio device and the Dry DI split.
 //
 //   ADC ──► audioDeviceIOCallbackWithContext (RT thread)
-//             └─► choralim::core::DualPathRouter::processBlock
-//                   ├─► Tap A: lock-free SPSC ring ──► shell::TapAWorker (calibration worker)
-//                   └─► Tap B: direct monitor to output channels 0/1 (opt-in, default off)
+//             ├─► choralim::core::DualPathRouter::processBlock
+//             │     ├─► Tap A capture hook ──► TakeTransport::processCapture (bounded mono DI take)
+//             │     ├─► Tap A: lock-free SPSC ring ──► shell::TapAWorker (calibration worker)
+//             │     └─► Tap B: direct monitor to output channels 0/1 (opt-in, default off)
+//             └─► TakeTransport::processPlayback (additive mono mix to outputs 0/1 when playing)
 //
 // Threading contract
 //  * audioDeviceIOCallbackWithContext : RT audio thread. Zero allocations, locks, I/O, exceptions.
@@ -17,6 +19,8 @@
 // only the active channels, compacted, so the engine maps hardware index -> callback slot on the
 // message thread (and in audioDeviceAboutToStart) and publishes the slot through an atomic.
 #pragma once
+
+#include "TakeTransport.h"
 
 #include <choralim/core/audio_block_metadata.hpp>
 #include <choralim/core/calibration_session.hpp>
@@ -92,6 +96,10 @@ public:
     [[nodiscard]] core::CalibrationSession& getCalibrationSession() noexcept { return *calibrationSession_; }
     [[nodiscard]] const core::CalibrationSession& getCalibrationSession() const noexcept { return *calibrationSession_; }
 
+    // ---- Take transport -----------------------------------------------------------------------
+    [[nodiscard]] TakeTransport& takeTransport() noexcept { return *takeTransport_; }
+    [[nodiscard]] const TakeTransport& takeTransport() const noexcept { return *takeTransport_; }
+
     // ---- Telemetry ----------------------------------------------------------------------------
     [[nodiscard]] core::TelemetrySnapshot getTelemetrySnapshot() const noexcept;
     [[nodiscard]] std::uint64_t getTapAConsumedSamples() const noexcept;
@@ -133,13 +141,15 @@ private:
     void selectPreferredWindowsDeviceType();
     void ensureMultiChannelInputsOpen();
     /// Recomputes inputSlot_ from the device's active input channels.
-    void updateInputSlot(juce::AudioIODevice* device) noexcept;
+    void updateInputSlot(juce::AudioIODevice* device, bool notifyTransport = true) noexcept;
 
     juce::AudioDeviceManager deviceManager_;
-    // Heap-held: the router's cache-line-aligned rings would otherwise over-align (and pad)
-    // every class that embeds the engine. Allocated once, before any audio callback.
+    // Heap-held: the router's cache-line-aligned rings (and TakeTransport's padded atomics)
+    // would otherwise over-align (and pad) every class that embeds the engine. Allocated once,
+    // before any audio callback.
     std::unique_ptr<core::DualPathRouter> router_;
     std::unique_ptr<core::CalibrationSession> calibrationSession_;
+    std::unique_ptr<TakeTransport> takeTransport_;
 
     // Written on the message thread / audioDeviceAboutToStart, read on the RT & consumer threads.
     std::atomic<double> sampleRate_ { 48000.0 };

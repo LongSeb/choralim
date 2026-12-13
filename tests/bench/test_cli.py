@@ -1,0 +1,195 @@
+"""Black-box checks for WAV decoding, timing and error handling."""
+# SPDX-License-Identifier: Apache-2.0
+
+import array
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import wave
+
+cli = Path(sys.argv.pop(1)).resolve() if __name__ == "__main__" else None
+models = None
+if cli and sys.argv[1:2] == ["--models"]:
+    models = Path(sys.argv[2])
+    del sys.argv[1:3]
+
+
+def pluck(path, rate, channels=1):
+    pcm = array.array("h", [0]) * (rate // 5)
+    for i in range(rate * 3 // 5):
+        t = i / rate
+        phase = math.tau * 82.40689 * t
+        value = sum(math.sin(h * phase) / h for h in range(1, 7))
+        pcm.append(round(11000 * value * math.exp(-2 * t)))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    with wave.open(str(path), "wb") as out:
+        out.setparams((channels, 2, rate, 0, "NONE", ""))
+        out.writeframes(pcm.tobytes())
+
+
+@unittest.skipIf(cli is None, "Run via CTest or pass the CLI path to test_cli.py")
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.wav = Path(folder.name) / "Guitare électrique.wav"
+
+    def transcribe(self, *args, success=True):
+        proc = subprocess.run([cli, "transcribe", "--input", self.wav, *args],
+                              capture_output=True, timeout=30)
+        if success:
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, b"")
+        self.assertTrue(proc.stderr.strip())
+
+    def test_resampling_preserves_pitch_and_onset(self):
+        for rate in (44100, 48000, 96000, 192000):
+            with self.subTest(rate=rate):
+                pluck(self.wav, rate)
+                take = self.transcribe("--preset", "e-standard")
+                self.assertEqual(take["provider"], "dsp")
+                self.assertEqual(take["rejectedCandidates"], 0)
+                self.assertEqual(len(take["notes"]), 1, take)
+                note = take["notes"][0]
+                self.assertAlmostEqual(note["onsetSec"], 0.2, delta=0.05)
+                self.assertAlmostEqual(note["pitchHz"], 82.40689, delta=2)
+                self.assertEqual((note["stringNumber"], note["fret"]), (6, 0))
+                self.assertGreater(note["confidence"], 0)
+                self.assertLessEqual(note["confidence"], 1)
+                self.assertEqual(note["alternatives"], [])
+
+    def test_four_repeated_low_e_attacks_survive_resampling_and_fingering(self):
+        # Start each attack before the preceding decay has reached silence.
+        for rate, interval in ((44100, 0.125), (48000, 0.18), (96000, 0.25)):
+            with self.subTest(rate=rate, interval=interval):
+                pcm = array.array("h", [0]) * (rate // 5)
+                block = round(rate * interval)
+                for i in range(4 * block):
+                    t = (i % block) / rate
+                    signal = sum(math.sin(math.tau * 82.40689 * k * t) * math.exp(-(5 + k * 1.7) * t) / k
+                                 for k in range(1, 11))
+                    pcm.append(round(9500 * signal * min(1, t / 0.001)))
+                pcm.extend(array.array("h", [0]) * (rate // 5))
+                if sys.byteorder != "little":
+                    pcm.byteswap()
+                with wave.open(str(self.wav), "wb") as out:
+                    out.setparams((1, 2, rate, 0, "NONE", ""))
+                    out.writeframes(pcm.tobytes())
+                notes = self.transcribe()["notes"]
+                self.assertEqual(len(notes), 4)
+                for i, note in enumerate(notes):
+                    self.assertEqual((note["stringNumber"], note["fret"]), (6, 0))
+                    self.assertAlmostEqual(note["onsetSec"], 0.2 + interval * i, delta=0.05)
+
+    def test_synthetic_suite_through_evaluator(self):
+        bench = Path(__file__).parent
+        suite = self.wav.parent / "suite"
+        subprocess.run([sys.executable, "-B", bench / "generate_smoke.py", "--out", suite],
+                       check=True, timeout=30)
+        subprocess.run([sys.executable, "-B", bench / "eval_golden_wav.py",
+                        "--cli", cli, "--suite", suite], check=True, timeout=60)
+
+    def test_bright_24_bit_plucks_do_not_create_extra_notes(self):
+        rate = 96000
+        for pitch, stiffness in ((61.735, 0.00012), (110, 0.00009), (329.628, 0.00004)):
+            with self.subTest(pitch=pitch):
+                pcm = bytearray(3 * (rate // 5))
+                partials = [(math.tau * pitch * n * math.sqrt(1 + stiffness * n * n),
+                             math.sin(0.14 * math.pi * n) / n) for n in range(1, 13)]
+                for i in range(rate):
+                    t = i / rate
+                    level = (1 - math.exp(-1300 * t)) * math.exp(-1.8 * t)
+                    value = sum(gain * math.sin(w * t) for w, gain in partials)
+                    pcm.extend(round(3100000 * level * value).to_bytes(3, "little", signed=True))
+                with wave.open(str(self.wav), "wb") as out:
+                    out.setparams((1, 3, rate, 0, "NONE", ""))
+                    out.writeframes(pcm)
+                take = self.transcribe("--preset", "b-standard-7")
+                self.assertEqual(len(take["notes"]), 1, take)
+                self.assertAlmostEqual(take["notes"][0]["pitchHz"], pitch, delta=2)
+
+    def test_saved_profile_controls_fret_selection(self):
+        pluck(self.wav, 48000)
+        profile = self.wav.with_suffix(".choralim-profile.json")
+        strings = [
+            {"string_index": s, "midi_note": midi, "f0_hz": 440 * 2 ** ((midi - 69) / 12)}
+            for s, midi in enumerate([64, 59, 55, 50, 45, 38], 1)
+        ]
+        profile.write_text(json.dumps({"instrument": {"string_count": 6}, "strings": strings}),
+                           encoding="utf-8")
+        take = self.transcribe("--profile", profile)
+        self.assertEqual(len(take["notes"]), 1, take)
+        note = take["notes"][0]
+        self.assertEqual((note["stringNumber"], note["fret"]), (6, 2))
+
+    @unittest.skipUnless(models, "ONNX Runtime disabled")
+    def test_model_contract_through_cli(self):
+        # Contract graphs map a marker in VQT bin zero to E4. This tests
+        # tensor layout and the resulting JSON independently of learned weights.
+        marker = array.array("h", (round(29000 * math.sin(math.tau * 41.20344 * i / 48000))
+                                   for i in range(28800)))
+        if sys.byteorder != "little":
+            marker.byteswap()
+        with wave.open(str(self.wav), "wb") as out:
+            out.setparams((1, 2, 48000, 0, "NONE", ""))
+            out.writeframes(bytes(19200) + marker.tobytes() + bytes(19200))
+        for graph in ("static.onnx", "dynamic.onnx"):
+            take = self.transcribe("--model", models / graph)
+            self.assertIn(take["provider"], ("CPUExecutionProvider", "DmlExecutionProvider",
+                                             "CoreMLExecutionProvider"))
+            self.assertEqual(len(take["notes"]), 1, take)
+            note = take["notes"][0]
+            self.assertEqual((note["stringNumber"], note["fret"]), (1, 0))
+            self.assertAlmostEqual(note["onsetSec"], 0.2, delta=0.05)
+            self.assertAlmostEqual(note["offsetSec"], 0.8, delta=0.05)
+        for graph in ("invalid-layout.onnx", "invalid-length.onnx"):
+            self.assertTrue((models / graph).is_file())
+            self.transcribe("--model", models / graph, success=False)
+
+    def test_truncated_recordings_fail_instead_of_turning_into_silence(self):
+        for rate in (48000, 96000):
+            with self.subTest(rate=rate):
+                pluck(self.wav, rate)
+                original = self.wav.read_bytes()
+                self.wav.write_bytes(original[:-200])
+                self.transcribe(success=False)
+                # The outer header can be intact while the data size is wrong.
+                self.wav.write_bytes(original[:40] + struct.pack("<I", len(original)) + original[44:])
+                self.transcribe(success=False)
+
+    def test_rf64_data_length_and_odd_sized_metadata(self):
+        pluck(self.wav, 48000)
+        original = self.wav.read_bytes()
+        body = b"JUNK" + struct.pack("<I", 1) + bytes(2) + original[12:40] + bytes([255]) * 4 + original[44:]
+        sizes = struct.pack("<IQQQI", 28, 40 + len(body), len(original) - 44, (len(original) - 44) // 2, 0)
+        rf64 = b"RF64" + bytes([255]) * 4 + b"WAVEds64" + sizes + body
+        self.wav.write_bytes(rf64)
+        self.assertEqual(len(self.transcribe()["notes"]), 1)
+        self.wav.write_bytes(rf64[:-4])
+        self.transcribe(success=False)
+
+    def test_invalid_requests_do_not_produce_predictions(self):
+        self.transcribe(success=False)
+        self.wav.write_bytes(b"invalid")
+        self.transcribe(success=False)
+        pluck(self.wav, 48000, channels=2)
+        self.transcribe(success=False)
+        pluck(self.wav, 48000)
+        for args in (("--preset", "unknown"), ("--profile", self.wav),
+                     ("--model", self.wav.with_suffix(".onnx")),
+                     ("--preset", "e-standard", "--profile", self.wav),
+                     ("--input", self.wav), ("--preset",)):
+            with self.subTest(args=args):
+                self.transcribe(*args, success=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

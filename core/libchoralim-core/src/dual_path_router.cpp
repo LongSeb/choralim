@@ -131,7 +131,8 @@ void DualPathRouter::processBlock(const float* dryInput,
                                   float* monitorOutLeft,
                                   float* monitorOutRight,
                                   std::uint32_t numSamples,
-                                  const AudioBlockMetadata& metadata) noexcept CHORALIM_NONBLOCKING
+                                  const AudioBlockMetadata& metadata,
+                                  const TapACapture* capture) noexcept CHORALIM_NONBLOCKING
 {
     if (numSamples == 0)
         return;
@@ -217,7 +218,10 @@ void DualPathRouter::processBlock(const float* dryInput,
         }
 
         // 4. Tap A: lossless Dry DI to the analysis ring.
-        const std::size_t pushed = tapARing_.pushBatch(std::span<const float>(chunk.data(), n));
+        const std::span<const float> dry(chunk.data(), n);
+        if (capture != nullptr && capture->push != nullptr)
+            capture->push(capture->context, dry);
+        const std::size_t pushed = tapARing_.pushBatch(dry);
         droppedThisBlock += n - pushed;
 
         // 5. Tap B: monitor passthrough (or silence).

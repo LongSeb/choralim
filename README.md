@@ -8,7 +8,7 @@
 
 *An open-source guitar transcription studio in development for macOS and Windows.*
 
-[![Status](https://img.shields.io/badge/stage-M1.2%20calibration-FF8F45?style=flat-square&labelColor=0C0C0F)](CHANGELOG.md)
+[![Status](https://img.shields.io/badge/stage-recording%20preview-FF8F45?style=flat-square&labelColor=0C0C0F)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-F3F1EE?style=flat-square&labelColor=0C0C0F)](docs/architecture/DSP_AND_ML_ARCHITECTURE.md)
 [![Core license](https://img.shields.io/badge/core-Apache--2.0-4FDC8B?style=flat-square&labelColor=0C0C0F)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/longseb/choralim/ci.yml?style=flat-square&labelColor=0C0C0F&label=ci)](https://github.com/longseb/choralim/actions)
@@ -19,13 +19,13 @@
 
 ---
 
-## What works in Milestone 1.2
+## What works in the development build
 
 An E4 can be the open high E, the fifth fret of the B string, or the ninth fret of the G string. Each position has a different overtone pattern. Choralim measures those differences on your guitar and saves them in a local profile for the tuning and pickup you used.
 
 The standalone app monitors your input while a separate worker analyzes the dry signal. In a DAW, put the Choralim insert before your amp sim. It passes audio through unchanged and reports zero samples of latency.
 
-Automatic transcription, tablature editing and third-party amp hosting are on the [roadmap](docs/HANDOFF_T3_CODE.md). The [accuracy and latency targets](docs/qa/QA_AND_RELEASE_PLAN.md) still need validation on recorded guitars and audio hardware.
+The standalone app can record a short dry take and turn it into editable tablature. The command-line tool can transcribe existing WAVs. Check the [measured accuracy on recorded guitars](tests/bench/README.md#m13-dsp-regression-baselines) before relying on fingering suggestions. Third-party amp hosting remains on the [roadmap](docs/HANDOFF_T3_CODE.md).
 
 ### Build and test
 
@@ -46,6 +46,32 @@ Find the app under `build/<preset>/app/Choralim_artefacts/Release/` and the inse
 3. Start calibration and keep the strings quiet while the app measures the noise floor. Follow the prompts from the lowest string to the highest. Let each note ring, then mute it before the next pluck.
 4. If you enabled the optional 12th-fret pass, press the string down at fret 12 for those prompts. A natural harmonic leaves the speaking length unchanged and won't measure the fretted string.
 5. Save the profile under a name you can recognize when you switch guitars, tunings or pickups.
+
+### Record and correct a take in the standalone app
+
+1. Open **Record** and check the input and tuning. Press **Record**, play up to two minutes and choose **Stop & transcribe**. The app keeps the profile in use when recording began. The DSP analysis runs locally after capture stops.
+2. Use **Play** or drag the playhead to hear the original audio. Open **Tablature** and select a note. Underlined notes have less than 85% fingering confidence. Review the others too, especially repeated strums and dense chords.
+3. Type a fret from 0 to 24, choose an alternate position, or use **Alt+Up/Down** to move a pitch between strings. Undo and redo apply to the tab. The recorded sound stays unchanged.
+4. Use **Save WAV** to keep the mono dry take at the input sample rate. The recording includes input trim and the optional DC filter. **Export MIDI** saves the edited notes on separate channels for each string. The file uses 120 BPM as a time base to reproduce the original timing. **Copy ASCII tab** gives a compact view of chord positions without rhythmic notation.
+
+The app holds one take in memory. Save the files you need before discarding it or quitting. There is no project reload yet. The DAW insert continues to provide calibration and passthrough. Recording and editing require the standalone app.
+
+### Transcribe a dry recording from the command line
+
+The desktop and plug-in builds include `choralim-cli`. Give it a mono WAV at 44.1–192 kHz, up to ten minutes long. Use your saved profile to distinguish fingerings that sound the same. Without a profile, choose a tuning preset. The default is E Standard.
+
+```powershell
+build/windows-x64-release/choralim-cli.exe transcribe --input take.wav --profile guitar.choralim-profile.json
+build/windows-x64-release/choralim-cli.exe transcribe --input low-a.wav --preset drop-a-7
+```
+
+On macOS the executable is `build/macos-universal-release/choralim-cli`. Each run prints JSON containing the detector, note times in seconds, pitch in Hz, velocity, string, fret, confidence and up to three alternative positions. String 1 is the high string. Confidence describes the solver's choice among possible fingerings for a detected pitch. The field `rejectedCandidates` counts detections excluded because they could not fit a playable chord or the instrument's pitch range.
+
+With a tuning preset alone, the DSP detector favors lower fret positions. A saved calibration lets the solver compare the string measurements on your own instrument. For best results, use the profile for the pickup and tuning you recorded with.
+
+The default build uses DSP. For neural inference configure with `-DCHORALIM_ENABLE_ONNX=ON` and pass `--model /path/to/model.onnx` when transcribing. Windows builds fetch DirectML and ONNX Runtime. Apple Silicon builds can fetch the arm64 runtime. Intel and Universal macOS builds need a matching SDK supplied via `-DCHORALIM_ONNXRUNTIME_ROOT=/path/to/onnxruntime`. The engine can fall back to CPU inference. An unavailable or incompatible model causes the command to fail.
+
+The [model interface](core/libchoralim-core/include/choralim/core/transcription_model.hpp) describes the expected tensors. Trained weights and labeled recordings are external inputs. The tiny ONNX files under `tests/fixtures/onnx` exercise the interface using artificial signals. See the [offline evaluator](tests/bench/README.md) for the test format and release thresholds.
 
 ### Check recorded guitar inputs
 

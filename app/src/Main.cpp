@@ -72,7 +72,28 @@ public:
 
     void shutdown() override { mainWindow_.reset(); }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        if (confirmingQuit_)
+            return;
+        const auto* studio = mainWindow_ != nullptr
+                           ? dynamic_cast<MainComponent*>(mainWindow_->getContentComponent()) : nullptr;
+        if (studio == nullptr || !studio->hasTake()) {
+            quit();
+            return;
+        }
+        confirmingQuit_ = true;
+        juce::NativeMessageBox::showAsync(juce::MessageBoxOptions()
+            .withAssociatedComponent(mainWindow_.get())
+            .withTitle("Discard this take?")
+            .withMessage("Closing Choralim discards this take and its edits. Save your WAV and MIDI files first if you want to keep them.")
+            .withButton("Keep working")
+            .withButton("Discard and quit"), [this](int button) {
+                confirmingQuit_ = false;
+                if (button == 1)
+                    quit();
+            });
+    }
 
     void anotherInstanceStarted(const juce::String& /*commandLine*/) override
     {
@@ -82,6 +103,7 @@ public:
 
 private:
     std::unique_ptr<MainWindow> mainWindow_;
+    bool confirmingQuit_ = false;
 };
 
 } // namespace choralim::app

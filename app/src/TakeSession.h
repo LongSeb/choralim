@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "TakeExport.h"
+
+#include <choralim/core/calibration_session.hpp>
+#include <choralim/core/tab_document.hpp>
+#include <juce_core/juce_core.h>
+
+#include <future>
+#include <optional>
+#include <vector>
+
+namespace choralim::app {
+
+class TakeTransport;
+
+// Message thread. A take freezes its recording-time tuning. The analysis task
+// owns independent copies and cannot reach the audio device, browser or session.
+class TakeSession {
+public:
+    explicit TakeSession(TakeTransport& transport) : transport_(transport) {}
+    juce::var command(const juce::var& request, const core::CalibrationSnapshot& calibration,
+                      double inputRate, bool outputAvailable);
+    juce::var state(bool full = true) const;
+    /// Advance completed recordings and asynchronous jobs even when the WebView is hidden.
+    /// Returns a lightweight event while the playhead moves, or a new document on change.
+    juce::var tick(bool visible = true);
+    bool recording() const noexcept { return phase_ == Phase::recording; }
+    bool hasTake() const noexcept { return phase_ != Phase::empty; }
+    bool playing() const;
+    TakeExport snapshotForExport(const juce::String& format) const;
+
+private:
+    enum class Phase { empty, recording, transcribing, ready, error };
+    struct Result {
+        core::TabDocument tab;
+        std::vector<float> waveform;
+    };
+    static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile);
+    void transcribe();
+    void advance();
+    void apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
+               double inputRate, bool outputAvailable);
+    juce::var notePayload(const core::TabNote& note) const;
+
+    TakeTransport& transport_;
+    Phase phase_ = Phase::empty;
+    core::GuitarProfile profile_;
+    std::future<Result> pending_;
+    std::optional<Result> result_;
+    juce::String error_;
+    int revision_ = 0;
+    int publishedRevision_ = 0;
+    bool wasPlaying_ = false;
+};
+
+} // namespace choralim::app

@@ -717,6 +717,36 @@ TEST_CASE("RTAllocGuard only flags allocations on the guarded thread", "[rt][all
     CHECK(count == 0);
 }
 
+TEST_CASE("A take receives the exact conditioned Tap A stream even when the analysis ring fills",
+          "[rt][router][take]")
+{
+    auto router = makeRouter(true);
+    router->setMonitorPassthroughEnabled(false);
+    router->setInputTrimDb(-4.5f);
+    const auto input = makeProgramMaterial(cc::DualPathRouter::kTapARingCapacity + 39);
+    std::vector<float> copy(input.size()), popped(input.size()), muted(input.size());
+    std::span<float> remaining(copy);
+    const cc::TapACapture capture{&remaining, [](void* context, std::span<const float> block) noexcept {
+        auto& dst = *static_cast<std::span<float>*>(context);
+        std::copy(block.begin(), block.end(), dst.begin());
+        dst = dst.subspan(block.size());
+    }};
+    {
+        const cc::RTAllocGuard guard;
+        cc::resetRealTimeAllocationCount();
+        router->processBlock(input.data(), muted.data(), nullptr,
+                             static_cast<std::uint32_t>(input.size()), {}, &capture);
+    }
+    CHECK(cc::getRealTimeAllocationCount() == 0);
+    CHECK(remaining.empty());
+    CHECK(copy != input);
+    CHECK(std::ranges::all_of(muted, [](float value) { return value == 0.0f; }));
+    const auto read = router->popTapASamples(popped);
+    REQUIRE(read == cc::DualPathRouter::kTapARingCapacity);
+    CHECK(std::equal(popped.begin(), popped.begin() + static_cast<std::ptrdiff_t>(read), copy.begin()));
+    CHECK(router->getTelemetrySnapshot().tapADroppedSamples == 39);
+}
+
 TEST_CASE("STRICT: DualPathRouter::processBlock performs zero heap allocations over 1,000 blocks",
           "[rt][alloc][router]")
 {

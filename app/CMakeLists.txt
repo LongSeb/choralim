@@ -48,11 +48,15 @@ target_sources(Choralim
         src/Main.cpp
         src/AudioEngine.h
         src/AudioEngine.cpp
+        src/TakeTransport.h
+        src/TakeSession.h
+        src/TakeSession.cpp
         src/MainComponent.h
         src/MainComponent.cpp
         ${CHORALIM_SHELL_SHARED_HEADERS})
 
 target_include_directories(Choralim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CHORALIM_SHELL_SHARED_DIR})
+choralim_stage_onnx_runtime(Choralim)
 
 target_compile_definitions(Choralim
     PRIVATE

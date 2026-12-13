@@ -621,7 +621,18 @@ public:
                                     completion(configure(args.size() > 0 ? args[0] : juce::var {}));
                                 })
             .withNativeFunction("startCalibration",
-                                sessionCall([](core::CalibrationSession& s, const Args&) { s.startSession(); }, true))
+                                [this](const Args&, Completion completion) {
+                                    if (!host_.canStartCalibration()) {
+                                        auto response = createStatePayload(true);
+                                        response.getDynamicObject()->setProperty("statusMessage",
+                                            "Stop recording or playback before calibrating.");
+                                        completion(response);
+                                        return;
+                                    }
+                                    host_.calibrationSession().startSession();
+                                    notifyStateChanged();
+                                    completion(createStatePayload(true));
+                                })
             .withNativeFunction("cancelCalibration",
                                 sessionCall([](core::CalibrationSession& s, const Args&) { s.cancelSession(); }, true))
             .withNativeFunction("skipNoiseFloor",

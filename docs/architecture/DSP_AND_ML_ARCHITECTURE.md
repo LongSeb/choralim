@@ -273,6 +273,8 @@ Choralim runs a **Dual-Pass Architecture** sharing one unified feature and model
 - **Live Streaming Mode**: Causal/low-lookahead inference + fixed-lag Viterbi beam search (`~90 ms` end-to-end audio-to-screen latency) for real-time scrolling tablature while jamming.
 - **Offline Refinement Pass**: Triggered automatically when the player hits Stop (or on imported audio). Runs full bidirectional context + global Viterbi decoding + phrase-level beat quantization in `< 0.15×` real-time (a 3-minute take refines in `< 20 seconds` locally with zero cloud upload).
 
+The first M1.3 integration runs [offline transcription](../../core/libchoralim-core/include/choralim/core/transcription.hpp) on mono 48 kHz audio. It accepts a calibrated profile or a tuning preset. With no model selected it uses DSP to propose notes. The CLI keeps file access, resampling, analysis and decoding outside the audio callback. The live display and latency figures in this section are design targets.
+
 ### 4.1 Stage 1: Real-Time Polyphonic Front-End (DSP)
 
 Because neural pitch estimation and Fletcher inharmonicity measurement have conflicting time-frequency trade-offs, Stage 1 runs **two synchronized spectral branches** at `48 kHz` (`hop = 256 samples = 5.33 ms`):
@@ -303,7 +305,7 @@ A compact, hardware-friendly **FiLM-Conditioned Harmonic-Stacking Conv-Conformer
 
 #### On-Device Inference Runtime
 - **Training**: PyTorch 2.x (FP32/BF16 AMP) → exported via `torch.onnx.export` (Opset 17, static chunk shapes for ANE/GPU kernel caching) → FP16 weights + optional INT8 calibration.
-- **Deployment**: Embedded **ONNX Runtime C++ (`v1.18+`)**:
+- **Deployment** requires **ONNX Runtime C++ 1.24+** for execution provider reporting. The [model interface](../../core/libchoralim-core/include/choralim/core/transcription_model.hpp) defines the tensor layout and normalization for M1.3.
   - **macOS**: `CoreMLExecutionProvider` (dispatches Conv/Conformer ops to Apple Silicon Neural Engine / Metal GPU).
   - **Windows**: `DmlExecutionProvider` (DirectML over DX12 across NVIDIA, AMD, Intel GPUs) with automatic runtime benchmark on first launch; falls back to `CPUExecutionProvider` (`MLAS` AVX2/AVX-512) if GPU driver lacks FP16 DirectML efficiency.
 - **Zero Cloud, 100% Private**: No audio ever leaves the user's machine; works offline on stage, in rehearsal rooms, or in NDA studio sessions.

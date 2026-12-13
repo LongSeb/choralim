@@ -79,6 +79,7 @@
             title="Record &amp; Transcribe (Ctrl+3 / Cmd+3)">
             <span class="ws-tab-index mono">03</span>
             <span class="ws-tab-label">Record</span>
+            <span id="takeLive" class="mono" hidden>REC</span>
           </button>
 
           <button
@@ -849,15 +850,68 @@
         <div class="workspace-subbar">
           <div class="subbar-left">
             <h1 class="subbar-title">Record &amp; Transcribe</h1>
+            <span id="takeSource" class="subbar-desc mono" hidden></span>
           </div>
+          <button type="button" class="btn-hairline is-muted" id="takeInput" hidden>Check input</button>
         </div>
 
-        <div class="readiness-stage">
+        <div class="readiness-stage" id="recordUnavailable">
           <div class="waveform-canvas-empty">
             <div class="empty-stage-inline">
               <h2 class="empty-stage-title">Recording is unavailable in this build.</h2>
               <button class="btn-hairline" id="checkInputBtn" type="button">Check input</button>
             </div>
+          </div>
+        </div>
+
+        <!-- A single transport follows the take into the editor. -->
+        <div id="takeTransport" hidden>
+          <div class="take-controls">
+            <span class="take-label mono">Dry DI</span>
+            <button class="btn-hairline" id="takeStart" type="button" title="Return to start (Home)"
+              aria-label="Return to start" aria-keyshortcuts="Home" hidden>
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="currentColor">
+                <path d="M1 1h1.5v10H1zM11 1v10L4 6z"/>
+              </svg>
+            </button>
+            <button class="btn-hairline" id="takePlay" type="button" aria-keyshortcuts="Space" hidden>
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="currentColor">
+                <path id="takePlayIcon" d="M2 1v10l9-5z"/>
+              </svg>
+              <span id="takePlayText">Play</span>
+            </button>
+            <div class="take-clock mono">
+              <span id="takePosition">00:00.00</span>
+              <span id="takeLimit"></span>
+            </div>
+            <span class="take-phase mono" id="takePhase" role="status"></span>
+            <button class="btn-hairline" id="takeWav" type="button" hidden>Save WAV</button>
+            <button class="btn-hairline" id="takeClear" type="button" hidden>Discard take</button>
+          </div>
+          <div class="take-lane">
+            <svg class="take-wave" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              <path id="takeEnvelope"/>
+              <path id="takeOnsets"/>
+            </svg>
+            <div class="take-playhead" id="takeHead" aria-hidden="true"></div>
+            <input type="range" min="0" max="120" value="0" step="0.01" id="takeSeek" aria-label="Playback position" disabled>
+            <div id="takePrompt" class="empty-stage-inline">
+              <h2 id="takeTitle" class="empty-stage-title"></h2>
+              <p id="takeHint" class="empty-stage-copy"></p>
+              <button type="button" class="btn-primary-accent" id="takeRecord" aria-keyshortcuts="R">
+                <span id="takeRecordText">Record</span><kbd>R</kbd>
+              </button>
+              <button type="button" class="btn-hairline" id="takeSetup" hidden>Open Calibrate</button>
+              <button type="button" class="btn-hairline" id="takeRetry" hidden>Retry transcription</button>
+            </div>
+          </div>
+          <div class="take-notice" id="takeNotice" hidden>
+            <span id="takeError" role="alert"></span>
+            <button type="button" id="takeRefresh" class="btn-hairline" hidden>Refresh take</button>
+          </div>
+          <div class="take-footer">
+            <span>Closing Choralim clears this take. Save the audio and tab separately to keep them.</span>
+            <button class="btn-primary-accent" id="takeOpen" type="button" hidden>Open tablature</button>
           </div>
         </div>
       </section>
@@ -873,13 +927,20 @@
         hidden>
         <div class="workspace-subbar">
           <div class="subbar-left">
-            <h1 class="subbar-title">Tab preview</h1>
+            <h1 class="subbar-title" id="tabTitle">Tab preview</h1>
             <span class="subbar-sep" aria-hidden="true"></span>
             <span class="subbar-desc" id="tabTuningChip">6-STR &middot; E STANDARD</span>
           </div>
+          <div class="subbar-right" id="tabTools" hidden>
+            <button type="button" class="btn-hairline is-muted" id="tabReview" title="Review previous or next underlined note ([ / ])" hidden></button>
+            <button type="button" class="btn-hairline" id="tabUndo" aria-keyshortcuts="Control+z Meta+z">Undo</button>
+            <button type="button" class="btn-hairline" id="tabRedo" aria-keyshortcuts="Control+y Meta+Shift+z">Redo</button>
+            <button type="button" class="btn-hairline" id="tabMidi">Save MIDI</button>
+            <button type="button" class="btn-primary-accent" id="tabCopy">Copy ASCII tab</button>
+          </div>
         </div>
 
-        <div class="readiness-stage">
+        <div class="readiness-stage" id="tabPreview">
           <div class="tablature-engraving-stage">
             <div class="tab-measure-headers mono" aria-hidden="true">
               <span></span>
@@ -896,13 +957,56 @@
             </div>
 
             <div class="tab-empty-caption">
-              <span class="empty-stage-copy">Lines follow the tuning in Calibrate.</span>
+              <span class="empty-stage-copy" id="tabCaption">Lines follow the tuning in Calibrate.</span>
+              <button type="button" class="btn-hairline" id="tabRecord" hidden>Go to Record</button>
             </div>
+          </div>
+        </div>
+        <div id="tabEditor" hidden>
+          <div class="score-stage">
+            <div id="scoreScroll">
+              <div id="scoreLabels" class="mono" aria-hidden="true"></div>
+              <div id="scoreTrack">
+                <div id="scoreRuler" class="mono" aria-hidden="true"></div>
+                <div id="scoreNotes" class="mono" role="group" aria-label="Tablature notes" aria-describedby="tabKeys"></div>
+                <div id="scoreHead" class="take-playhead" aria-hidden="true"></div>
+              </div>
+            </div>
+            <p id="scoreEmpty" class="empty-stage-copy" hidden>No notes in this take.</p>
+          </div>
+          <div id="tabInspector" hidden>
+            <div class="tab-selection">
+              <strong id="tabPitch" class="mono"></strong>
+              <span id="tabTime" class="mono"></span>
+              <label for="tabFret" class="mono" id="tabString"></label>
+              <input type="text" inputmode="numeric" class="mono" maxlength="2" id="tabFret" aria-label="Fret, 0 to 24">
+              <button type="button" class="btn-hairline is-muted" id="tabDelete">Delete note</button>
+            </div>
+            <div class="tab-voicing">
+              <span id="tabMove">Move to</span>
+              <div id="tabAlternatives" role="group" aria-label="Same pitch on other strings"></div>
+            </div>
+            <div id="tabKeys" class="mono">← → Select &nbsp; 0–24 Fret &nbsp; Alt + ↑ ↓ Change string &nbsp; Space Play / pause</div>
           </div>
         </div>
       </section>
 
     </main>
+
+    <dialog class="take-dialog" id="takeConfirm" aria-labelledby="discardTitle" aria-describedby="discardText">
+      <h2 class="empty-stage-title" id="discardTitle">Discard this take?</h2>
+      <p id="discardText">The recording and all tab edits will be lost. This cannot be undone.</p>
+      <div>
+        <button type="button" class="btn-hairline" id="keepTake" autofocus>Keep take</button>
+        <button type="button" class="btn-hairline" id="discardTake">Discard take</button>
+      </div>
+    </dialog>
+    <dialog class="take-dialog" id="tabTextDialog" aria-labelledby="copyTitle">
+      <h2 class="empty-stage-title" id="copyTitle">Copy ASCII tab</h2>
+      <p>Clipboard access is unavailable. Press Ctrl+C or ⌘C to copy the selected tab.</p>
+      <textarea id="tabText" class="mono" readonly wrap="off" aria-label="ASCII tablature"></textarea>
+      <div><button type="button" class="btn-hairline" id="tabTextClose">Close</button></div>
+    </dialog>
 
     <div class="sr-only" id="studioAnnouncer" aria-live="polite" aria-atomic="true"></div>
   </div>

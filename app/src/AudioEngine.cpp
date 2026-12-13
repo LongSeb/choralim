@@ -30,11 +30,14 @@ void clearChannel(float* channel, int numSamples) noexcept
 AudioEngine::AudioEngine()
     : router_(std::make_unique<core::DualPathRouter>()),
       calibrationSession_(std::make_unique<core::CalibrationSession>()),
+      takeTransport_(std::make_unique<TakeTransport>()),
       worker_(std::make_unique<shell::TapAWorker>("Choralim Calibration Worker",
                                                   *router_,
                                                   *calibrationSession_,
                                                   sampleRate_))
 {
+    // Device is not open until start() succeeds and audioDeviceAboutToStart() runs.
+    takeTransport_->onDeviceStopped();
     // Tap B direct monitoring is opt-in (see header).
     router_->setMonitorPassthroughEnabled(false);
 }
@@ -80,6 +83,9 @@ void AudioEngine::stop()
     }
 
     deviceManager_.closeAudioDevice();
+
+    if (takeTransport_ != nullptr)
+        takeTransport_->onDeviceStopped();
 
     if (worker_ != nullptr)
         worker_->stop();
@@ -140,10 +146,12 @@ void AudioEngine::ensureMultiChannelInputsOpen()
     }
 }
 
-void AudioEngine::updateInputSlot(juce::AudioIODevice* device) noexcept
+void AudioEngine::updateInputSlot(juce::AudioIODevice* device, bool notifyTransport) noexcept
 {
     if (device == nullptr) {
         inputSlot_.store(-1, std::memory_order_relaxed);
+        if (notifyTransport && takeTransport_ != nullptr)
+            takeTransport_->setInputConnected(false);
         return;
     }
 
@@ -152,6 +160,8 @@ void AudioEngine::updateInputSlot(juce::AudioIODevice* device) noexcept
     const int selected = inputChannelIndex_.load(std::memory_order_relaxed);
     if (!active[selected]) {
         inputSlot_.store(-1, std::memory_order_relaxed);
+        if (notifyTransport && takeTransport_ != nullptr)
+            takeTransport_->setInputConnected(false);
         return;
     }
 
@@ -161,6 +171,8 @@ void AudioEngine::updateInputSlot(juce::AudioIODevice* device) noexcept
             ++slot;
     }
     inputSlot_.store(slot, std::memory_order_relaxed);
+    if (notifyTransport && takeTransport_ != nullptr)
+        takeTransport_->setInputConnected(true);
 }
 
 //==============================================================================================
@@ -462,19 +474,48 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     const int slot = inputSlot_.load(std::memory_order_relaxed);
     if (inputChannelData != nullptr && slot >= 0 && slot < numInputChannels)
         dryInput = inputChannelData[slot];
+    const bool inputConnected = (dryInput != nullptr);
 
     float* monitorLeft =
         (outputChannelData != nullptr && numOutputChannels > 0) ? outputChannelData[0] : nullptr;
     float* monitorRight =
         (outputChannelData != nullptr && numOutputChannels > 1) ? outputChannelData[1] : nullptr;
 
+    const double currentSampleRate = sampleRate_.load(std::memory_order_relaxed);
+
     core::AudioBlockMetadata metadata; // trivially copyable, stack only
-    metadata.sampleRate = sampleRate_.load(std::memory_order_relaxed);
+    metadata.sampleRate = currentSampleRate;
     metadata.numSamples = static_cast<std::uint32_t>(numSamples);
+
+    struct TakeCaptureContext {
+        TakeTransport* transport;
+        double sampleRate;
+        bool inputConnected;
+    };
+
+    TakeCaptureContext captureCtx { takeTransport_.get(), currentSampleRate, inputConnected };
+    const core::TapACapture tapACapture {
+        &captureCtx,
+        [](void* ctx, std::span<const float> chunk) noexcept {
+            const auto* c = static_cast<const TakeCaptureContext*>(ctx);
+            c->transport->processCapture(chunk.data(), chunk.size(), c->sampleRate, c->inputConnected);
+        }
+    };
 
     // A null dryInput is treated as digital silence by the router, so Tap A timing stays
     // continuous and the monitor outputs are always fully written.
-    router_->processBlock(dryInput, monitorLeft, monitorRight, static_cast<std::uint32_t>(numSamples), metadata);
+    router_->processBlock(dryInput,
+                          monitorLeft,
+                          monitorRight,
+                          static_cast<std::uint32_t>(numSamples),
+                          metadata,
+                          &tapACapture);
+
+    // Mix recorded take playback additively onto outputs 0/1 (preserving monitor passthrough).
+    takeTransport_->processPlayback(monitorLeft,
+                                    monitorRight,
+                                    static_cast<std::size_t>(numSamples),
+                                    currentSampleRate);
 
     if (outputChannelData != nullptr) {
         for (int channel = 2; channel < numOutputChannels; ++channel)
@@ -505,18 +546,33 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
         calibrationSession_->cancelSession();
     calibrationSession_->setSampleRate(sampleRate);
 
-    updateInputSlot(device);
+    updateInputSlot(device, false /* notifyTransport */);
+    if (takeTransport_ != nullptr) {
+        if (device != nullptr) {
+            takeTransport_->onDeviceAboutToStart(sampleRate,
+                                                 inputSlot_.load(std::memory_order_relaxed) >= 0);
+        } else {
+            takeTransport_->onDeviceStopped();
+        }
+    }
+
     worker_->start(juce::Thread::Priority::high);
 }
 
 void AudioEngine::audioDeviceStopped()
 {
+    if (takeTransport_ != nullptr)
+        takeTransport_->onDeviceStopped();
+
     // The worker keeps idling so already-queued Tap A samples are still drained; it is parked
     // again in audioDeviceAboutToStart() before the router is re-prepared.
 }
 
 void AudioEngine::audioDeviceError(const juce::String& errorMessage)
 {
+    if (takeTransport_ != nullptr)
+        takeTransport_->onDeviceError();
+
     DBG("Choralim audio device error: " << errorMessage);
     juce::ignoreUnused(errorMessage);
 }

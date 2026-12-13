@@ -23,6 +23,7 @@ public:
     virtual ~CalibrationHost() = default;
 
     virtual core::CalibrationSession& calibrationSession() = 0;
+    virtual bool canStartCalibration() const { return true; }
 
     /// Id of the saved profile currently loaded into the session ("" = unsaved session).
     virtual juce::String getActiveProfileId() const = 0;

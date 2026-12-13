@@ -83,6 +83,16 @@ add_subdirectory(core/libchoralim-core)
 
 if(CHORALIM_BUILD_APP OR CHORALIM_BUILD_PLUGIN)
     add_subdirectory(ui)        # provides ChoralimWebUI
+
+    # Keep WAV decoding and resampling out of the portable DSP library.
+    juce_add_console_app(choralim-cli PRODUCT_NAME "choralim-cli")
+    target_sources(choralim-cli PRIVATE app/cli/main.cpp)
+    set_target_properties(choralim-cli PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    target_link_libraries(choralim-cli PRIVATE choralim::core juce::juce_audio_formats)
+    target_compile_definitions(choralim-cli PRIVATE
+        JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0)
+    choralim_apply_rt_sanitizer(choralim-cli)
+    choralim_stage_onnx_runtime(choralim-cli)
 endif()
 
 if(CHORALIM_BUILD_APP)
@@ -116,6 +126,7 @@ message(STATUS "  DAW plugin ............ ${CHORALIM_BUILD_PLUGIN}")
 message(STATUS "  Plugin host/scanner ... ${CHORALIM_BUILD_HOST}")
 message(STATUS "  ASIO .................. ${CHORALIM_ENABLE_ASIO}")
 message(STATUS "  RTSan ................. ${CHORALIM_ENABLE_RTSAN}")
+message(STATUS "  ONNX Runtime .......... ${CHORALIM_ENABLE_ONNX}")
 if(WIN32)
     message(STATUS "  WebView2 (static) ..... ${CHORALIM_HAS_WEBVIEW2}")
 endif()

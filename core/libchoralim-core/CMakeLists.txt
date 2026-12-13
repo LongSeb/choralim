@@ -27,8 +27,17 @@ add_library(choralim-core STATIC
     src/guitar_profile.cpp
     src/calibration_analyzer.cpp
     src/calibration_session.cpp
+    src/transcription.cpp
+    src/transcription_dsp.cpp
+    src/transcription_model.cpp
+    src/fretboard_solver.cpp
+    src/tab_document.cpp
+    src/midi_export.cpp
 )
 add_library(choralim::core ALIAS choralim-core)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/OnnxRuntime.cmake")
+choralim_configure_onnx(choralim-core)
 
 target_include_directories(choralim-core
     PUBLIC

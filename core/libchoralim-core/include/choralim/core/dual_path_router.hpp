@@ -45,6 +45,14 @@ struct TelemetrySnapshot {
 #  pragma warning(disable : 4324) // structure was padded due to alignment specifier (intended)
 #endif
 
+/// Optional synchronous observer of conditioned dry samples, independent of
+/// analysis ring capacity. The callback must be real-time safe. Neither the
+/// context nor the span is retained after the call.
+struct TapACapture {
+    void* context = nullptr;
+    void (*push)(void*, std::span<const float>) noexcept = nullptr;
+};
+
 class DualPathRouter {
 public:
     static constexpr std::size_t kTapARingCapacity = 65536;
@@ -91,7 +99,8 @@ public:
                       float* monitorOutLeft,
                       float* monitorOutRight,
                       std::uint32_t numSamples,
-                      const AudioBlockMetadata& metadata) noexcept CHORALIM_NONBLOCKING;
+                      const AudioBlockMetadata& metadata,
+                      const TapACapture* capture = nullptr) noexcept CHORALIM_NONBLOCKING;
 
     // ---- Analysis-consumer side ---------------------------------------------
 

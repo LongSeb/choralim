@@ -70,9 +70,9 @@ When spawning or resuming delegated agents, use these models unless the owner sa
 
 | Role | Provider / Model |
 | :--- | :--- |
-| Raw coding (C++ core, JUCE app/plugin, tests, build/CI) | Claude `claude-opus-5-5` until Gemini 4 Neon is available after its session reset, then `gemini-4-neon` |
+| Raw coding (C++ core, JUCE app/plugin, tests, build/CI) | Gemini 4 Neon on `antigravity` / `gemini-4-neon` with `thought_level: high` |
 | UI/UX, brand craft, and customer-facing polish (**permanent**) | Codex — `gpt-6.3-astra` |
 | Anti-slop reviewer for everything customer-facing (`docs/` site, `prototype/`, `ui/`) | Codex — `gpt-6.3-astra` |
 | Director / orchestrator | Codex — `gpt-6.3-astra` |
 
-After confirming the reset, switch Opus 5.5 engineering threads to `antigravity` / `gemini-4-neon` with high effort. If both engineering providers exhaust their credits, use `codex_2` / `gpt-6.2-sol` with high effort for non-Astra assignments. Preserve work on disk when resuming. Keep every existing `gpt-6.3-astra` assignment on Astra throughout.
+If Neon is quota-limited, use `claudeAgent` / `claude-opus-5-5` while it has credits. If both engineering providers exhaust their credits, use `codex_2` / `gpt-6.2-sol` with high effort for non-Astra assignments. Return engineering assignments to Neon once a successful run confirms availability. Let active work finish before changing its model and preserve work on disk when resuming. Keep every existing `gpt-6.3-astra` assignment on Astra throughout.

@@ -10,7 +10,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Run the embedded UI with JUCE's asynchronous invoke/complete protocol. The
 // host replies use the field names emitted by the native app and insert.
-async function openStudio(t, mode, manualFrames = false) {
+async function openStudio(t, mode, manualFrames = false, take) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", error => errors.push(error.message));
@@ -23,10 +23,12 @@ async function openStudio(t, mode, manualFrames = false) {
   });
   // These tests check controls and text. jsdom has no canvas renderer.
   window.HTMLCanvasElement.prototype.getContext = () => null;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () { this.open = false; };
   const calls = [];
   const listeners = new Map();
   const replies = {
-    getInitialState: { mode, deviceOpen: true, theme: "royal-purple", sampleRate: 48000, bufferSize: 128 },
+    getInitialState: { mode, deviceOpen: true, theme: "royal-purple", sampleRate: 48000, bufferSize: 128, take },
     getAudioDevices: {
       mode, deviceTypes: ["WASAPI"], currentDeviceType: "WASAPI",
       inputDevices: ["Guitar"], currentInputDevice: "Guitar",
@@ -70,7 +72,7 @@ async function openStudio(t, mode, manualFrames = false) {
   await settle();
   const doc = window.document;
   return { doc, finishPluck, id: key => doc.getElementById(key), calls, replies, calibration: listeners.get("calibration"),
-    telemetry: listeners.get("telemetry"), state: listeners.get("state") };
+    telemetry: listeners.get("telemetry"), state: listeners.get("state"), takeEvent: listeners.get("take") };
 }
 
 test("a seven-string session uses native tuner and profile data", async t => {
@@ -446,4 +448,241 @@ test("preview saves keep pickups and custom targets distinct and report denied s
   assert.equal(id("calSaveFeedback").classList.contains("is-good"), false);
   assert.equal(JSON.parse(localStorage.getItem("choralim.preview.profiles")).length, 3);
   assert.equal(picker.options.length, 5);
+});
+
+function takeState(overrides = {}) {
+  return {
+    phase: "empty", revision: 0, playing: false, durationSec: 0, positionSec: 0,
+    error: "", canUndo: false, canRedo: false, strings: [], notes: [], waveform: [], ascii: "",
+    ...overrides
+  };
+}
+
+function readyTake(overrides = {}) {
+  return takeState({
+    phase: "ready", revision: 4, durationSec: 3.5, waveform: [0.05, 0.8, 0.1],
+    strings: [33, 40, 45, 50, 55, 59, 64].map((midiNote, i) => ({ midiNote, stringNumber: 7 - i })),
+    notes: [
+      { id: 7, onsetSec: 0.3, offsetSec: 0.7, stringNumber: 2, fret: 5, confidence: 0.85, edited: false,
+        alternatives: [{ stringNumber: 3, fret: 9, confidence: 0.1 }] },
+      { id: 9, onsetSec: 1.3, offsetSec: 1.6, stringNumber: 3, fret: 9, confidence: 0.84, edited: false,
+        alternatives: [{ stringNumber: 1, fret: 0, confidence: 0.12 }] },
+      { id: 10, onsetSec: 1.3, offsetSec: 1.6, stringNumber: 2, fret: 6, confidence: 0.15, edited: true,
+        alternatives: [] }
+    ],
+    ascii: "1|-------|\n2|-5--6--|\n3|----9--|\n", ...overrides
+  });
+}
+
+function keyDown(element, key, modifiers = {}) {
+  element.dispatchEvent(new element.ownerDocument.defaultView.KeyboardEvent("keydown",
+    { key, bubbles: true, cancelable: true, ...modifiers }));
+}
+
+function lastRequest(calls) {
+  return JSON.parse(JSON.stringify(calls.filter(c => c.name === "takeCommand").at(-1).params[0]));
+}
+
+test("the browser, plug-in and older standalone hosts expose no take shortcuts", async t => {
+  for (const mode of ["preview", "plugin", "standalone"]) {
+    const { id, calls, doc } = await openStudio(t, mode, false, mode === "plugin" ? readyTake() : undefined);
+    id("tab-record").click();
+    keyDown(doc.body, "r");
+    assert.equal(id("takeTransport").hidden, true);
+    assert.equal(id("tabTools").hidden, true);
+    assert.equal(id("recordUnavailable").hidden, false);
+    assert.equal(calls.some(c => c.name === "takeCommand"), false);
+  }
+});
+
+test("recording follows host input, elapsed audio, automatic transcription and explicit discard", async t => {
+  const { id, calls, replies, takeEvent, telemetry, doc } = await openStudio(t, "standalone", false, takeState());
+  id("tab-record").click();
+  telemetry({ inputChannelActive: false });
+  assert.ok(id("takeRecord").disabled);
+  telemetry({ inputChannelActive: true });
+  replies.takeCommand = takeState({ phase: "recording", revision: 1 });
+  keyDown(doc.body, "r");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "record" });
+  assert.equal(id("takeLive").hidden, false);
+  assert.ok(id("calStartBtn").disabled);
+  takeEvent({ revision: 1, durationSec: 11.27 });
+  assert.equal(id("takePosition").textContent, "00:11.27");
+  assert.equal(id("takeLimit").textContent, "/ 02:00.00");
+  replies.takeCommand = takeState({ phase: "transcribing", revision: 2, durationSec: 11.27 });
+  id("takeRecord").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "stop" });
+  assert.equal(id("takePhase").textContent, "Transcribing");
+  assert.ok(id("takeClear").hidden);
+  takeEvent(readyTake());
+  assert.equal(id("takeOpen").hidden, false);
+  keyDown(doc.body, "r");
+  id("takeClear").click();
+  assert.ok(id("takeConfirm").open);
+  id("keepTake").click();
+  assert.deepEqual(lastRequest(calls), { action: "stop" });
+  id("takeClear").click();
+  replies.takeCommand = takeState({ revision: 5 });
+  id("discardTake").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "clear" });
+  assert.equal(id("takeRecord").hidden, false);
+  assert.equal(id("takeEnvelope").getAttribute("d"), "");
+});
+
+test("partial transport events keep the score, tuning, selection and scrub position intact", async t => {
+  const { id, doc, calls, replies, takeEvent } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const note = id("scoreNotes").querySelector("button");
+  assert.equal(id("scoreLabels").children.length, 7);
+  assert.match(id("tabTuningChip").textContent, /A1 E2 A2/);
+  assert.ok(id("takeEnvelope").getAttribute("d").length);
+  replies.takeCommand = readyTake({ playing: true, revision: 5 });
+  keyDown(note, " ");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "play" });
+  takeEvent({ revision: 5, playing: true, positionSec: 1.75 });
+  assert.equal(id("takePosition").textContent, "00:01.75");
+  assert.equal(id("scoreHead").style.left, "50%");
+  const seek = id("takeSeek");
+  seek.value = 2;
+  seek.dispatchEvent(new doc.defaultView.Event("input"));
+  takeEvent({ revision: 5, playing: true, positionSec: 1.8 });
+  assert.equal(seek.value, "2");
+  replies.takeCommand = readyTake({ revision: 6, playing: true, positionSec: 2 });
+  change(seek, 2);
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "seek", seconds: 2 });
+  replies.takeCommand = readyTake({ revision: 7, positionSec: 2 });
+  id("takePlay").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "pause" });
+  takeEvent({ revision: 6, playing: true, positionSec: 2.6 });
+  assert.equal(id("takePlayText").textContent, "Play");
+  assert.equal(note, id("scoreNotes").querySelector("button"));
+  doc.defaultView.ChoralimUI.setTheme("obsidian-amber");
+  assert.equal(doc.documentElement.dataset.theme, "obsidian-amber");
+  assert.equal(note, id("scoreNotes").querySelector("button"));
+});
+
+test("timed notes use the recorded tuning, skip occupied strings and only flag unedited guesses below 85%", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const buttons = id("scoreNotes").querySelectorAll("button");
+  assert.deepEqual(Array.from(buttons, b => b.classList.contains("uncertain")), [false, true, false]);
+  assert.equal(id("tabPitch").textContent, "E4");
+  replies.takeCommand = readyTake({ revision: 5, positionSec: 1.3 });
+  keyDown(buttons[0], "]");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "seek", seconds: 1.3 });
+  assert.equal(doc.activeElement, buttons[1]);
+  assert.doesNotMatch(id("tabAlternatives").textContent, /String 2/);
+  const notes = readyTake().notes;
+  notes[1] = { ...notes[1], stringNumber: 1, fret: 0, edited: true };
+  replies.takeCommand = readyTake({ notes, canUndo: true, revision: 6 });
+  keyDown(buttons[1], "ArrowUp", { altKey: true });
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 9, stringNumber: 1, fret: 0 });
+  assert.equal(id("tabReview").hidden, true);
+  assert.equal(id("tabPitch").textContent, "E4");
+  assert.equal(doc.activeElement.textContent, "0");
+  replies.takeCommand = readyTake({ revision: 7 });
+  id("tabAlternatives").querySelector("button").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 9, stringNumber: 3, fret: 9 });
+});
+
+test("two-digit fret entry is one native edit, and undo, redo and deletion use returned history", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const notes = readyTake().notes;
+  notes[0].fret = 24;
+  notes[0].edited = true;
+  const edited = readyTake({ revision: 5, canUndo: true, notes });
+  replies.takeCommand = edited;
+  keyDown(doc.body, "2");
+  keyDown(doc.body, "4");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 7, stringNumber: 2, fret: 24 });
+  assert.equal(id("tabFret").value, "24");
+  keyDown(doc.body, "2");
+  keyDown(doc.body, "5");
+  keyDown(id("tabFret"), "Delete");
+  assert.equal(calls.filter(c => c.name === "takeCommand").length, 1);
+  replies.takeCommand = readyTake({ revision: 6, canRedo: true });
+  keyDown(doc.body, "z", { metaKey: true });
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "undo" });
+  assert.equal(id("tabFret").value, "5");
+  replies.takeCommand = { ...edited, revision: 7 };
+  keyDown(doc.body, "y", { ctrlKey: true });
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "redo" });
+  replies.takeCommand = { ...edited, notes: notes.slice(1), revision: 8 };
+  keyDown(doc.body, "Delete");
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "delete", id: 7 });
+  assert.equal(id("scoreNotes").querySelectorAll("button").length, 2);
+});
+
+test("save picker cancellation is silent, failed audio is recoverable, and exports use native data", async t => {
+  const error = takeState({ phase: "error", error: "Cannot transcribe.", durationSec: 2 });
+  const { id, doc, calls, replies, takeEvent } = await openStudio(t, "standalone", false, error);
+  id("tab-record").click();
+  assert.equal(id("takeWav").hidden, false);
+  assert.ok(id("tabMidi").disabled);
+  replies.exportTake = { ok: false, cancelled: true, error: "" };
+  id("takeWav").click();
+  await settle();
+  assert.equal(calls.at(-1).params[0].format, "wav");
+  assert.equal(id("takeError").textContent, error.error);
+  replies.takeCommand = takeState({ phase: "transcribing", revision: 1 });
+  id("takeRetry").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "retry" });
+  takeEvent(readyTake());
+  id("takeOpen").click();
+  replies.exportTake = { ok: false, cancelled: false, error: "Disk full." };
+  id("tabMidi").click();
+  await settle();
+  assert.equal(calls.at(-1).name, "exportTake");
+  assert.equal(calls.at(-1).params[0].format, "midi");
+  assert.equal(id("takeError").textContent, "Disk full.");
+  const navigator = doc.defaultView.navigator;
+  let copied;
+  navigator.clipboard = { writeText: async text => { copied = text; } };
+  id("tabCopy").click();
+  await settle();
+  assert.equal(copied, readyTake().ascii);
+  delete navigator.clipboard;
+  id("tabCopy").click();
+  await settle();
+  assert.ok(id("tabTextDialog").open);
+  assert.equal(id("tabText").value, copied);
+  takeEvent(readyTake({ revision: 5, notes: [], ascii: "" }));
+  assert.ok(id("tabMidi").disabled);
+  assert.ok(id("tabCopy").disabled);
+  assert.equal(id("takeWav").hidden, false);
+});
+
+test("a quick note selection followed by typing queues the edit and restores the score after hiding", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, readyTake());
+  id("tab-tablature").click();
+  const note = id("scoreNotes").querySelectorAll("button")[1];
+  replies.takeCommand = readyTake({ revision: 5, positionSec: 1.3 });
+  note.click();
+  keyDown(note, "0");
+  await settle();
+  const requests = calls.filter(c => c.name === "takeCommand");
+  assert.deepEqual(requests.map(c => c.params[0].action), ["seek", "edit"]);
+  assert.deepEqual(lastRequest(calls), { action: "edit", id: 9, stringNumber: 3, fret: 0 });
+  // The mock didn't accept the edit. Keep the native value on screen.
+  assert.equal(id("tabFret").value, "9");
+  replies.takeCommand = readyTake({ revision: 6, notes: [], ascii: "" });
+  doc.dispatchEvent(new doc.defaultView.Event("visibilitychange"));
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "get" });
+  assert.equal(id("scoreEmpty").hidden, false);
 });

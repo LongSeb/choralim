@@ -1,5 +1,5 @@
 /* ==========================================================================
-   CHORALIM STUDIO — JUCE 8 NATIVE BRIDGE & STUDIO UI CONTROLLER (M1.2)
+   CHORALIM STUDIO — JUCE 8 NATIVE BRIDGE & STUDIO UI CONTROLLER
    SPDX-License-Identifier: Apache-2.0
 
    Vanilla ES2020 · Zero external dependencies · Runs identically inside:
@@ -296,7 +296,8 @@
       const timeoutMs = name === "setAudioConfig" || name === "getAudioDevices" ? 7000 : 4500;
       const resultId = this.nextPromiseId++;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
+        // A native save picker may stay open until the player returns.
+        const timer = name === "exportTake" ? null : setTimeout(() => {
           if (this.pendingPromises.has(resultId)) {
             this.pendingPromises.delete(resultId);
             reject(new Error("Native function timed out: " + name));
@@ -403,6 +404,7 @@
   }
 
   const bridge = new JuceNativeBridge();
+  let takeStudio = null; // Only installed when the standalone host advertises take support.
 
   /* ------------------------------------------------------------------------
      DOM CACHE
@@ -863,6 +865,7 @@
     });
 
     renderCalibrationStatusDot();
+    takeStudio?.refresh();
 
     if (state.activeWorkspace === "calibrate") {
       ensureTunerAnimationLoop();
@@ -958,6 +961,7 @@
   }
 
   function renderHostAndRuntimeMode() {
+    takeStudio?.refresh();
     if (state.nativeConnected && !hasInput()) {
       state.calibration.pitchValid = false;
       state.calibration.detectedHz = null;
@@ -1235,7 +1239,7 @@
     dom.ioPopoverTrigger.setAttribute("aria-expanded", String(io.open));
     if (!io.open) return;
     const busy = io.loading || io.applying;
-    const capturing = state.calibration.isRunning;
+    const capturing = state.calibration.isRunning || takeStudio?.active();
     const errMsg = io.error || (!isDaw && state.nativeConnected && !state.deviceOpen ? state.audioError : "");
     dom.ioErrorBanner.hidden = !errMsg;
     if (dom.ioErrorText.textContent !== errMsg) dom.ioErrorText.textContent = errMsg;
@@ -1271,6 +1275,7 @@
     dom.ioApplyBtn.textContent = io.applying ? "Applying…" : changingDevice ? "Apply Device" : "Apply Audio I/O";
     dom.ioRefreshBtn.disabled = unavailable || busy;
     dom.ioHint.textContent = unavailable ? "Device settings are available in the desktop app." :
+      takeStudio?.active() ? "Stop recording or playback before changing audio settings." :
       capturing ? "Stop calibration before changing audio settings." :
       io.loading ? "Reading audio devices…" :
       changingDevice ? "Apply the device to see its channels, sample rates and buffer sizes." :
@@ -1338,7 +1343,7 @@
 
   async function submitAudioConfig() {
     const io = state.audioIo;
-    if (io.loading || io.applying || !state.nativeConnected || state.calibration.isRunning) return;
+    if (io.loading || io.applying || !state.nativeConnected || state.calibration.isRunning || takeStudio?.active()) return;
     const isDaw = state.hostMode === "daw";
     const changingDevice = !isDaw && (io.selectedDriver !== io.currentDriver ||
       io.selectedInputDevice !== io.currentInput || io.selectedOutputDevice !== io.currentOutput);
@@ -1351,6 +1356,7 @@
       bufferSize: changingDevice ? 0 : io.selectedBufferSize
     });
     io.applying = true;
+    takeStudio?.refresh();
     io.error = "";
     renderAudioIoPopover();
     renderCalibrationTunerReadouts();
@@ -1369,6 +1375,7 @@
       io.error = error.message;
     } finally {
       io.applying = false;
+      takeStudio?.refresh();
       renderAudioIoPopover();
       renderCalibrationTunerReadouts();
       if (io.open && changingDevice && !io.error) dom.ioInputChannelSelect.focus();
@@ -1742,7 +1749,7 @@
     dom.calDiscardBtn.disabled = cal.busy;
     dom.calStartBtn.hidden = cal.isRunning;
     dom.calStartBtn.textContent = state.calibrated ? "Recalibrate All" : "Start Calibration";
-    dom.calStartBtn.disabled = cal.busy || offline || state.audioIo.applying;
+    dom.calStartBtn.disabled = cal.busy || offline || state.audioIo.applying || Boolean(takeStudio?.active());
     dom.calSkipNoiseBtn.hidden = !measuringNoise;
     dom.calRetryStringBtn.hidden = !capturing;
     dom.calCancelBtn.hidden = !cal.isRunning;
@@ -1892,6 +1899,7 @@
     renderCalibrationRailAndFooter();
     renderHarmonicTelemetryHeader();
     renderHarmonicCanvas();
+    takeStudio?.refresh();
   }
 
   /* ------------------------------------------------------------------------
@@ -3020,6 +3028,7 @@
     if (payload.calibration && typeof payload.calibration === "object") {
       applyCalibrationPayload(payload.calibration);
     }
+    if (payload.take) takeStudio?.update(payload.take);
 
     const parsedMode = parseHostMode(payload);
     if (parsedMode) {
@@ -3160,8 +3169,478 @@
   }
 
   /* ------------------------------------------------------------------------
-     INTERACTIVE CONTROLS WIRING
+     STANDALONE DRY TAKE & TIMED TABLATURE
      ------------------------------------------------------------------------ */
+  function takeTime(seconds) {
+    const ticks = Math.round(Math.max(0, seconds) * 100);
+    const two = n => String(n).padStart(2, "0");
+    return two(Math.floor(ticks / 6000)) + ":" + two(Math.floor(ticks / 100) % 60) + "." + two(ticks % 100);
+  }
+
+  function createTakeStudio(initial) {
+    const byId = id => document.getElementById(id);
+    const transport = byId("takeTransport");
+    const seek = byId("takeSeek");
+    const scroll = byId("scoreScroll");
+    const track = byId("scoreTrack");
+    const staff = byId("scoreNotes");
+    const alternatives = byId("tabAlternatives");
+    const fretField = byId("tabFret");
+    const confirm = byId("takeConfirm");
+    const textDialog = byId("tabTextDialog");
+    const maxSeconds = 120;
+    let take = initial;
+    let notes = [];
+    let strings = [];
+    let selected = null;
+    let scrubbing = false;
+    let fault = "";
+    const requests = [];
+    let exporting = false;
+    let exportMessage = "";
+    let scoreKey = "";
+    let digitTimer = 0;
+    let copyTimer = 0;
+    const active = () => take.phase === "recording" || take.playing;
+    const ready = () => take.phase === "ready";
+    const uncertain = note => !note.edited && note.confidence < 0.85;
+    const pitch = note => strings[note.stringNumber - 1].midiNote + note.fret;
+    const position = note => "String " + note.stringNumber + ", fret " + note.fret;
+    const percent = seconds => clamp(seconds / (take.durationSec || 1), 0, 1) * 100 + "%";
+    const label = note => (uncertain(note) ? "Uncertain voicing. " : "") +
+      midiToNoteName(pitch(note)) + ", " + position(note) + " at " + takeTime(note.onsetSec);
+
+    byId("takeInput").hidden = byId("takeSource").hidden = false;
+    byId("recordUnavailable").hidden = true;
+    byId("tabRecord").hidden = transport.hidden = false;
+    byId("tabTitle").textContent = "Tablature";
+
+    // Serialize fast key sequences. A seek issued by selecting a note must
+    // not swallow the first fret edit while the host is answering.
+    async function command(action, fields = {}) {
+      const request = { action, ...fields };
+      if (action === "seek" && requests.length > 1 && requests[requests.length - 1].action === "seek") {
+        requests[requests.length - 1] = request;
+        return;
+      }
+      requests.push(request);
+      if (requests.length > 1) return;
+      while (requests.length) {
+        try {
+          const result = await bridge.invoke("takeCommand", requests[0]);
+          if (!result?.phase) throw new Error("Missing take state");
+          fault = "";
+          update(result, true);
+          requests.shift();
+        } catch {
+          requests.length = 0;
+          fault = "No take response. Refresh to check the recording before continuing.";
+          refresh();
+        }
+      }
+    }
+
+    function update(delta, fromCommand = false) {
+      if (!delta || delta.revision < take.revision) return;
+      const previous = take;
+      take = { ...take, ...delta };
+      const changed = previous.revision !== take.revision || previous.phase !== take.phase;
+      if (changed) {
+        exportMessage = "";
+        buildScore();
+      }
+      if (changed || fromCommand || previous.playing !== take.playing || previous.error !== take.error ||
+          previous.canUndo !== take.canUndo || previous.canRedo !== take.canRedo) {
+        refresh();
+        renderCalibrationTunerReadouts();
+        if (state.audioIo.open) renderAudioIoPopover();
+      } else if (!scrubbing) moveHeads();
+    }
+
+    function moveHeads() {
+      const recording = take.phase === "recording";
+      const seconds = scrubbing ? Number(seek.value) : recording ? take.durationSec : take.positionSec;
+      const time = takeTime(seconds);
+      byId("takePosition").textContent = time;
+      if (!scrubbing) seek.value = seconds;
+      seek.setAttribute("aria-valuetext", time);
+      byId("takeHead").style.left = recording ? seconds / maxSeconds * 100 + "%" : percent(seconds);
+      if (!ready()) return;
+      byId("scoreHead").style.left = percent(seconds);
+      if (state.activeWorkspace !== "tablature") return;
+      const x = track.offsetWidth * seconds / (take.durationSec || 1);
+      const width = scroll.clientWidth - byId("scoreLabels").offsetWidth;
+      if (x < scroll.scrollLeft || x > scroll.scrollLeft + width - 12) {
+        scroll.scrollLeft = Math.max(0, x - width / 5);
+      }
+    }
+
+    function refresh() {
+      const empty = take.phase === "empty";
+      const recording = take.phase === "recording";
+      const failed = take.phase === "error";
+      const editing = ready() && state.activeWorkspace === "tablature";
+      const setup = state.calibration;
+      const busy = setup.busy || setup.isRunning || state.audioIo.applying;
+      const summary = buildTuningSummaryStrings();
+      const tuning = !empty && strings.length ? [...strings].reverse().map(s => midiToNoteName(s.midiNote)).join(" ") :
+        summary.notesText;
+      const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
+      if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
+      dom.tabTuningChip.textContent = tuning;
+      byId("takeSource").textContent = [empty || recording ? (hasInput() ? state.channelLabel || "Input" : "No input") :
+        "Take tuning", tuning].join(" · ");
+      byId("tabPreview").hidden = ready();
+      byId("tabTools").hidden = byId("tabEditor").hidden = !ready();
+      byId("tabCaption").textContent = empty ? "Record a dry take to create tablature." :
+        recording ? "Recording. Stop the take to transcribe it." :
+        failed ? "Open Record to check the take." : "Transcribing the recording…";
+      transport.dataset.phase = take.phase;
+      byId("takeLive").hidden = !recording;
+      const phaseLabel = empty ? "No take" : recording ? "Recording" : failed ? "Take error" :
+        !ready() ? "Transcribing" : take.playing ? "Playing" :
+          notes.length + (notes.length === 1 ? " note" : " notes");
+      if (byId("takePhase").textContent !== phaseLabel) byId("takePhase").textContent = phaseLabel;
+      byId("takePrompt").hidden = ready();
+      byId("takeTitle").textContent = empty ? "Record a dry take" : recording ? "Recording dry input" :
+        failed ? "Take interrupted" : "Transcribing your take";
+      byId("takeHint").textContent = empty ?
+        (!hasInput() ? "Check your input in Signal or open Audio I/O." :
+          busy ? "Finish calibration and audio setup before recording." :
+          setup.draft ? "Start calibration or discard the draft setup in Calibrate first." :
+          "Play up to two minutes. Transcription starts when you stop.") :
+        recording ? "Stops automatically at two minutes." :
+        failed ? "" : "You can keep this view open or switch to Tablature.";
+      byId("takeSetup").hidden = !empty || !(setup.draft || setup.isRunning);
+      byId("takeRecord").hidden = !empty && !recording;
+      byId("takeRecord").disabled = empty && (busy || setup.draft || !hasInput());
+      byId("takeRecordText").textContent = recording ? "Stop & transcribe" : "Record";
+      byId("takeRetry").hidden = !failed || !take.durationSec;
+      byId("takeClear").hidden = !ready() && !failed;
+      byId("takeClear").disabled = take.playing;
+      byId("takeStart").hidden = byId("takePlay").hidden = !ready();
+      byId("takePlay").disabled = !take.playing && (busy || !state.deviceOpen || !take.durationSec);
+      byId("takePlayText").textContent = take.playing ? "Pause" : "Play";
+      byId("takePlayIcon").setAttribute("d", take.playing ? "M2 1h3v10H2zM7 1h3v10H7z" : "M2 1v10l9-5z");
+      byId("takeOpen").hidden = !ready() || editing;
+      byId("takeLimit").textContent = "/ " + takeTime(empty || recording ? maxSeconds : take.durationSec);
+      byId("takeHead").hidden = !ready() && !recording;
+      seek.disabled = !ready() || !take.durationSec;
+      seek.max = empty || recording ? maxSeconds : take.durationSec;
+      byId("tabUndo").disabled = !take.canUndo;
+      byId("tabRedo").disabled = !take.canRedo;
+      byId("tabCopy").disabled = !take.ascii;
+      byId("takeWav").hidden = !(ready() || failed) || !take.durationSec;
+      byId("takeWav").disabled = exporting;
+      byId("tabMidi").disabled = exporting || !notes.length;
+      const message = fault || take.error || (ready() && !state.deviceOpen ? "Open Audio I/O to enable playback." : "");
+      byId("takeNotice").hidden = !message && !exportMessage;
+      const errorText = [message, exportMessage].filter(Boolean).join(" ");
+      if (byId("takeError").textContent !== errorText) byId("takeError").textContent = errorText;
+      byId("takeRefresh").hidden = !fault;
+      if (!scrubbing) moveHeads();
+    }
+
+    function buildScore() {
+      // Play, pause and seek also advance the native revision.
+      const key = JSON.stringify([take.phase, take.strings, take.notes, take.waveform]);
+      if (key === scoreKey) return;
+      scoreKey = key;
+      cancelDigits();
+      const focusNote = staff.contains(document.activeElement) || alternatives.contains(document.activeElement);
+      const index = notes.indexOf(selected);
+      strings = [...take.strings].sort((a, b) => a.stringNumber - b.stringNumber);
+      notes = ready() ? [...take.notes].sort((a, b) => a.onsetSec - b.onsetSec) : [];
+      selected = notes.find(n => n.id === selected?.id) || notes[clamp(index, 0, notes.length - 1)] || null;
+      byId("takeEnvelope").setAttribute("d", take.waveform.map((peak, i, peaks) => {
+        const x = i * 1000 / peaks.length;
+        const y = 47 * clamp(peak, 0, 1);
+        return "M" + x + "," + (50 - y) + "h" + (1000 / peaks.length) + "v" + (2 * y) + "H" + x + "z";
+      }).join(""));
+      byId("takeOnsets").setAttribute("d", notes.map(n => "M" + (1000 * n.onsetSec / take.durationSec) + ",94v6").join(""));
+      staff.replaceChildren();
+      byId("scoreLabels").replaceChildren();
+      byId("scoreRuler").replaceChildren();
+      if (!ready()) {
+        scroll.scrollLeft = 0;
+        return;
+      }
+
+      // Preserve proportional timing, expanding dense runs so two-digit frets
+      // stay selectable. Simultaneous notes share an x coordinate.
+      let scale = 190;
+      const last = new Map();
+      for (const note of notes) {
+        const gap = note.onsetSec - last.get(note.stringNumber);
+        if (gap > 0) scale = Math.max(scale, 32 / gap);
+        last.set(note.stringNumber, note.onsetSec);
+      }
+      track.style.minWidth = Math.ceil(take.durationSec * Math.min(scale, 1600)) + "px";
+      for (const string of strings) {
+        const row = document.createElement("div");
+        row.textContent = midiToNoteName(string.midiNote);
+        byId("scoreLabels").append(row);
+        staff.append(document.createElement("div"));
+      }
+      for (let second = 0; second < take.durationSec; second++) {
+        const mark = document.createElement("span");
+        mark.style.left = percent(second);
+        mark.textContent = takeTime(second).slice(0, 5);
+        byId("scoreRuler").append(mark);
+      }
+      for (const note of notes) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = note.fret;
+        button.classList.toggle("uncertain", uncertain(note));
+        button.setAttribute("aria-label", label(note));
+        button.setAttribute("aria-pressed", String(note === selected));
+        button.tabIndex = note === selected ? 0 : -1;
+        button.style.left = percent(note.onsetSec);
+        button.style.top = (note.stringNumber - 0.5) / strings.length * 100 + "%";
+        button.addEventListener("click", () => selectNote(note));
+        staff.append(button);
+      }
+      const count = notes.filter(uncertain).length;
+      byId("tabReview").hidden = !count;
+      byId("tabReview").textContent = "Review underlined (" + count + ")";
+      byId("scoreEmpty").hidden = !!notes.length;
+      inspectNote();
+      if (focusNote) (staff.querySelector('[aria-pressed="true"]') || byId("tabUndo")).focus({ preventScroll: true });
+    }
+
+    function voicings() {
+      // The native solver ranks alternatives for the original pitch. After
+      // typing a different fret, recalculate from the recorded open strings.
+      const midi = pitch(selected);
+      const options = [];
+      const occupied = new Set(notes.filter(n => Math.abs(n.onsetSec - selected.onsetSec) <= 0.05)
+        .map(n => n.stringNumber));
+      for (const { stringNumber } of [...selected.alternatives, ...strings]) {
+        if (occupied.has(stringNumber)) continue;
+        const fret = midi - strings[stringNumber - 1].midiNote;
+        if (fret < 0 || fret > 24) continue;
+        occupied.add(stringNumber);
+        options.push({ stringNumber, fret });
+      }
+      return options;
+    }
+
+    function inspectNote() {
+      byId("tabInspector").hidden = !selected;
+      if (!selected) return;
+      byId("tabPitch").textContent = midiToNoteName(pitch(selected));
+      byId("tabTime").textContent = takeTime(selected.onsetSec) + " – " + takeTime(selected.offsetSec);
+      byId("tabString").textContent = "String " + selected.stringNumber + " · Fret";
+      fretField.value = selected.fret;
+      alternatives.replaceChildren();
+      const options = voicings();
+      byId("tabMove").textContent = options.length ? "Move to" : "No other string available for this pitch.";
+      for (const option of options) {
+        const button = document.createElement("button");
+        button.className = "btn-hairline mono";
+        button.type = "button";
+        button.textContent = position(option);
+        button.setAttribute("aria-label", "Move to " + position(option));
+        button.addEventListener("click", () => edit(option));
+        alternatives.append(button);
+      }
+    }
+
+    function selectNote(note) {
+      if (!note) return;
+      if (digitTimer) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
+      const previous = staff.querySelector('[aria-pressed="true"]');
+      if (previous) {
+        previous.setAttribute("aria-pressed", "false");
+        previous.tabIndex = -1;
+      }
+      selected = note;
+      const button = staff.querySelectorAll("button")[notes.indexOf(note)];
+      button.setAttribute("aria-pressed", "true");
+      button.tabIndex = 0;
+      button.focus({ preventScroll: true });
+      button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      inspectNote();
+      announce(label(note));
+      if (!take.playing) command("seek", { seconds: note.onsetSec });
+    }
+
+    function review(direction) {
+      const start = notes.indexOf(selected);
+      for (let i = 1; i <= notes.length; i++) {
+        const next = notes[(start + direction * i + notes.length) % notes.length];
+        if (uncertain(next)) return selectNote(next);
+      }
+      announce("No underlined notes.");
+    }
+
+    function cancelDigits() {
+      clearTimeout(digitTimer);
+      digitTimer = 0;
+      if (selected) fretField.value = selected.fret;
+    }
+
+    function edit({ stringNumber, fret }) {
+      cancelDigits();
+      if (!Number.isInteger(fret) || fret < 0 || fret > 24) {
+        announce("Enter a fret from 0 to 24.");
+        return;
+      }
+      command("edit", { id: selected.id, stringNumber, fret });
+    }
+
+    function typeDigit(key) {
+      const value = digitTimer ? fretField.value + key : key;
+      cancelDigits();
+      fretField.value = value;
+      const commit = () => edit({ stringNumber: selected.stringNumber, fret: Number(value) });
+      if (value === "1" || value === "2") digitTimer = setTimeout(commit, 350);
+      else commit();
+    }
+
+    async function save(format) {
+      if (exporting) return;
+      exporting = true;
+      exportMessage = "";
+      refresh();
+      try {
+        const result = await bridge.invoke("exportTake", { format });
+        if (result?.cancelled) return;
+        if (!result?.ok) throw new Error(result?.error);
+        announce(format.toUpperCase() + " saved.");
+      } catch (error) {
+        exportMessage = error.message || "Could not save " + format.toUpperCase() + ".";
+      } finally {
+        exporting = false;
+        refresh();
+      }
+    }
+
+    async function copyTab() {
+      const text = take.ascii;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // WKWebView custom URL schemes may not expose the Clipboard API.
+        byId("tabText").value = text;
+        textDialog.showModal();
+        byId("tabText").select();
+        try {
+          if (!document.execCommand?.("copy")) return;
+          textDialog.close();
+        } catch {
+          return; // Leave the text selected for a manual copy.
+        }
+      }
+      clearTimeout(copyTimer);
+      byId("tabCopy").textContent = "Tab copied";
+      announce("ASCII tab copied.");
+      copyTimer = setTimeout(() => { byId("tabCopy").textContent = "Copy ASCII tab"; }, 1800);
+    }
+
+    function shortcuts(event) {
+      if (event.defaultPrevented || event.isComposing || state.audioIo.open || confirm.open || textDialog.open) return;
+      const editing = event.target.closest?.("input, select, textarea, [contenteditable], [role=spinbutton]");
+      if (editing && !(event.target === seek && event.key === " ")) return;
+      const tab = state.activeWorkspace === "tablature";
+      if (!tab && state.activeWorkspace !== "record") return;
+      const key = event.key;
+      const modifier = event.metaKey || event.ctrlKey;
+      const plain = !modifier && !event.shiftKey && !event.altKey;
+      const onButton = event.target.closest?.("button:not([role=tab])") && !staff.contains(event.target);
+      let run;
+      if (plain && key.toLowerCase() === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {
+        run = () => byId("takeRecord").click();
+      } else if (!ready()) return;
+      else if (plain && key === " " && !onButton) run = () => byId("takePlay").click();
+      else if (plain && key === "Home") run = () => byId("takeStart").click();
+      else if (!tab) return;
+      else if (modifier && !event.altKey && key.toLowerCase() === "z") {
+        run = () => byId(event.shiftKey ? "tabRedo" : "tabUndo").click();
+      } else if (modifier && !event.altKey && key.toLowerCase() === "y") run = () => byId("tabRedo").click();
+      else if (!selected) return;
+      else if (plain && (key === "[" || key === "]")) run = () => review(key === "]" ? 1 : -1);
+      else if (plain && (key === "ArrowLeft" || key === "ArrowRight")) {
+        run = () => selectNote(notes[notes.indexOf(selected) + (key === "ArrowLeft" ? -1 : 1)]);
+      } else if (plain && /^\d$/.test(key)) run = () => typeDigit(key);
+      else if (plain && (key === "Delete" || key === "Backspace")) run = () => byId("tabDelete").click();
+      else if (plain && key === "Escape" && digitTimer) run = cancelDigits;
+      else if (event.altKey && !modifier && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown")) {
+        run = () => {
+          const direction = key === "ArrowUp" ? -1 : 1;
+          const option = voicings().filter(p => (p.stringNumber - selected.stringNumber) * direction > 0)
+            .sort((a, b) => (a.stringNumber - b.stringNumber) * direction)[0];
+          if (option) edit(option);
+          else announce("No available string in that direction.");
+        };
+      }
+      if (!run) return;
+      event.preventDefault();
+      if (!event.repeat || key === "ArrowLeft" || key === "ArrowRight") run();
+    }
+
+    byId("takeInput").addEventListener("click", () => dom.checkInputBtn.click());
+    byId("takeSetup").addEventListener("click", () => setWorkspace("calibrate"));
+    byId("takeRecord").addEventListener("click", () => {
+      if (take.phase === "empty" || take.phase === "recording") command(take.phase === "empty" ? "record" : "stop");
+    });
+    byId("takePlay").addEventListener("click", () => command(take.playing ? "pause" : "play"));
+    byId("takeStart").addEventListener("click", () => command("seek", { seconds: 0 }));
+    byId("takeRefresh").addEventListener("click", () => command("get"));
+    byId("takeRetry").addEventListener("click", () => command("retry"));
+    byId("takeClear").addEventListener("click", () => confirm.showModal());
+    byId("keepTake").addEventListener("click", () => confirm.close());
+    byId("discardTake").addEventListener("click", () => {
+      confirm.close();
+      command("clear");
+    });
+    byId("takeWav").addEventListener("click", () => save("wav"));
+    byId("tabMidi").addEventListener("click", () => save("midi"));
+    byId("tabCopy").addEventListener("click", copyTab);
+    byId("tabTextClose").addEventListener("click", () => textDialog.close());
+    byId("tabRecord").addEventListener("click", () => setWorkspace("record"));
+    byId("takeOpen").addEventListener("click", () => {
+      setWorkspace("tablature");
+      (staff.querySelector('[aria-pressed="true"]') || byId("takePlay")).focus();
+    });
+    seek.addEventListener("input", () => {
+      scrubbing = true;
+      moveHeads();
+    });
+    seek.addEventListener("change", () => {
+      scrubbing = false;
+      command("seek", { seconds: Number(seek.value) });
+    });
+    seek.addEventListener("pointercancel", () => {
+      scrubbing = false;
+      moveHeads();
+    });
+    byId("tabReview").addEventListener("click", () => review(1));
+    byId("tabUndo").addEventListener("click", () => command("undo"));
+    byId("tabRedo").addEventListener("click", () => command("redo"));
+    byId("tabDelete").addEventListener("click", () => command("delete", { id: selected.id }));
+    fretField.addEventListener("focus", () => {
+      cancelDigits();
+      fretField.select();
+    });
+    fretField.addEventListener("change", () => {
+      if (selected) edit({ stringNumber: selected.stringNumber, fret: /^\d{1,2}$/.test(fretField.value) ? Number(fretField.value) : NaN });
+    });
+    fretField.addEventListener("keydown", event => {
+      if (event.key === "Escape") cancelDigits();
+      if (event.key === "Enter" || event.key === "Escape") staff.querySelector('[aria-pressed="true"]')?.focus();
+    });
+    window.addEventListener("keydown", shortcuts);
+    // JUCE suppresses events while the WebView is hidden. The worker can
+    // finish a transcription or reach the recording limit in that interval.
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) command("get");
+    });
+    buildScore();
+    return { update, refresh, active };
+  }
+
   function bindWorkspaceControls() {
     dom.checkInputBtn.addEventListener("click", () => {
       setWorkspace("signal");
@@ -3196,6 +3675,7 @@
     }
 
     window.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (event.key === "Escape" && state.audioIo.open) {
         event.preventDefault();
         setAudioPopoverOpen(false);
@@ -3731,6 +4211,12 @@
       .then((initial) => {
         if (initial && typeof initial === "object") {
           applyNativeState(initial);
+          if (initial.take && state.hostMode === "standalone") {
+            takeStudio = createTakeStudio(initial.take);
+            bridge.on("take", takeStudio.update);
+            takeStudio.refresh();
+            renderCalibrationTunerReadouts();
+          }
         } else {
           renderHostAndRuntimeMode();
           renderTelemetry();

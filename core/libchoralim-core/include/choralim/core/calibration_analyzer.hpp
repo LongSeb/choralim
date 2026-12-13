@@ -53,6 +53,10 @@ class CalibrationAnalyzer {
 public:
     static NoiseFloorAnalysis analyzeNoiseFloor(std::span<const float> samples, double sampleRate);
 
+    /// Same high/low energy ratio as calibration, measured over the first
+    /// 15 ms of an isolated attack. Input starts at the detected onset.
+    static double analyzeAttackHfRatioDb(std::span<const float> attack, double sampleRate);
+
     static PluckAnalysisResult analyzePluck(
         std::span<const float> samples,
         double sampleRate,

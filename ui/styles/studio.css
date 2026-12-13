@@ -3424,6 +3424,362 @@ select.cal-trace-tag {
   flex-wrap: wrap;
 }
 
+/* Standalone take. The same controls and envelope remain mounted when
+   moving from the recording lane to the compact editor overview. */
+#takeTransport,
+#tabEditor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  background: var(--surface-1);
+}
+
+#workspace-tablature #takeTransport {
+  flex: none;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.take-controls,
+.take-footer,
+.take-notice,
+.tab-selection,
+.tab-voicing,
+#tabAlternatives {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.take-controls,
+.take-footer,
+.take-notice {
+  padding: 10px var(--space-5);
+}
+
+.take-controls {
+  border-bottom: 1px solid var(--border-hairline);
+  min-height: 52px;
+}
+
+.take-label,
+.take-phase,
+#takeLive {
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  font-weight: 600;
+  font-size: 10.5px;
+}
+
+.take-label {
+  color: var(--telemetry-di);
+  margin-right: var(--space-2);
+}
+
+.take-phase {
+  margin-left: auto;
+  padding-inline: var(--space-2);
+}
+
+#takeLive,
+[data-phase="recording"] .take-phase,
+#discardTake {
+  color: var(--telemetry-clip);
+}
+
+#takePlay { min-width: 82px; }
+.take-clock {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-left: 8px;
+  font-size: 18px;
+  letter-spacing: -.04em;
+}
+
+#takeLimit {
+  color: var(--ink-muted);
+  font-size: 12px;
+  letter-spacing: normal;
+}
+
+.take-lane {
+  flex: 1;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 260px;
+  margin: 0 var(--space-5);
+  background:
+    linear-gradient(var(--border-hairline), var(--border-hairline)) center / 100% 1px no-repeat,
+    linear-gradient(to right, var(--hw-grid-line) 1px, transparent 1px) left / 12.5% 100%,
+    var(--surface-recessed);
+}
+
+#workspace-tablature .take-lane {
+  min-height: 0;
+  flex: none;
+  height: clamp(52px, 10vh, 118px);
+}
+
+#takePrompt {
+  gap: var(--space-3);
+  padding: var(--space-6);
+}
+
+#takeTitle { font-size: 22px; }
+#takeHint { font-size: 13px; color: var(--ink-secondary); }
+
+#takeRecord {
+  min-height: 36px;
+  margin-top: var(--space-2);
+  gap: 10px;
+  font-size: 13px;
+}
+
+#takeRecord::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-round);
+  background: currentColor;
+}
+
+[data-phase="recording"] #takeRecord::before { border-radius: 0; }
+[data-phase="recording"] #takeRecord {
+  background: var(--telemetry-clip);
+  border-color: var(--telemetry-clip);
+}
+
+#takeRecord kbd {
+  font: 11px var(--font-mono);
+  padding: 1px 4px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-xs);
+}
+
+.take-wave,
+#takeSeek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+#takeEnvelope { fill: var(--telemetry-di); opacity: .72; }
+#takeOnsets {
+  stroke: var(--accent-primary);
+  vector-effect: non-scaling-stroke;
+}
+
+#takeSeek {
+  cursor: ew-resize;
+  opacity: 0;
+}
+
+#takeSeek:disabled { pointer-events: none; }
+.take-lane:has(#takeSeek:focus-visible) {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.take-playhead {
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  color: var(--accent-primary);
+  background: currentColor;
+  pointer-events: none;
+}
+
+.take-playhead::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  border-inline: 4.5px solid transparent;
+  border-top: 6px solid currentColor;
+}
+
+[data-phase="recording"] .take-playhead { color: var(--telemetry-clip); }
+
+.take-footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+
+.take-notice {
+  background: var(--telemetry-warn-wash);
+  color: var(--telemetry-warn);
+}
+
+.take-dialog {
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  padding: var(--space-6);
+  max-width: min(90vw, 580px);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-md);
+}
+
+.take-dialog::backdrop { background: var(--border-recess); }
+.take-dialog > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+#tabText {
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-emphasis);
+  color: var(--ink-primary);
+  width: 100%;
+  height: 30vh;
+  user-select: text;
+  resize: none;
+}
+
+#tabTools { gap: 6px; }
+#tabTools button { height: 26px; }
+#tabTools #tabReview { color: var(--telemetry-warn); }
+
+.score-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+}
+
+#scoreScroll {
+  --row: 28px;
+  display: flex;
+  align-items: flex-end;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 26px 0 20px;
+  scroll-padding-inline: 76px 20px;
+}
+
+#scoreLabels {
+  flex: none;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: 48px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  background: var(--surface-1);
+  border-right: 1px solid var(--border-emphasis);
+}
+
+#scoreTrack {
+  flex: 1 0 auto;
+  position: relative;
+  margin: 0 24px;
+}
+
+#scoreRuler {
+  position: absolute;
+  inset: -20px 0 0;
+  pointer-events: none;
+}
+
+#scoreRuler span {
+  position: absolute;
+  height: 100%;
+  border-left: 1px solid var(--border-hairline);
+  padding-left: 5px;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+#scoreLabels > div,
+#scoreNotes > div {
+  height: var(--row);
+  line-height: var(--row);
+}
+
+#scoreNotes > div {
+  margin-inline: -24px;
+  background: linear-gradient(var(--hw-staff-line), var(--hw-staff-line)) center / 100% 1px no-repeat;
+}
+
+#scoreNotes button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  width: 27px;
+  height: 22px;
+  padding: 0;
+  cursor: pointer;
+  background: var(--surface-1);
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+
+#scoreNotes button:hover { background: var(--surface-4); }
+#scoreNotes button[aria-pressed="true"] {
+  color: var(--ink-inverse);
+  background: var(--accent-primary);
+}
+
+#scoreNotes button.uncertain::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -3px;
+  height: 2px;
+  background: var(--telemetry-warn);
+}
+
+#tabInspector {
+  border-top: 1px solid var(--border-hairline);
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface-2);
+}
+
+.tab-selection { gap: var(--space-3); }
+#tabPitch {
+  font-size: 18px;
+  color: var(--accent-primary-soft);
+}
+
+#tabTime { color: var(--ink-secondary); }
+#tabString {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--border-emphasis);
+}
+
+#tabFret {
+  width: 46px;
+  height: 30px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius-sm);
+  text-align: center;
+  font-size: 14px;
+  user-select: text;
+}
+
+#tabDelete { margin-left: auto; }
+.tab-voicing {
+  margin-block: var(--space-3);
+  min-height: 30px;
+  color: var(--ink-secondary);
+}
+
+#tabAlternatives button { font-family: var(--font-mono); }
+#tabKeys { font-size: 11px; color: var(--ink-muted); }
+
 /* ==========================================================================
    RESPONSIVE COMPACTION (1024px-1340px Narrow Plugin / Laptop Windows)
    ========================================================================== */

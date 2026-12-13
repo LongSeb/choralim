@@ -213,8 +213,20 @@ flowchart TD
 - **Execution Time Budget:** `< 90 seconds` on CI runners.
 
 ### Layer 2: Offline Golden-WAV Regression CI
-- **PR Fast Gate (`Choralim-Bench-Mini`):** ~3 minutes of representative multi-guitar golden WAV fixtures (clean Strat, humbucker LP, 7-string Drop A, acoustic steel, unison-fret passage) run headlessly through `choralim-cli evaluate`. Fails PR automatically if any metric drops below the regression tolerance in Section 1.2.
+- **PR Fast Gate (`Choralim-Bench-Mini`)** targets three minutes of multi-guitar recordings covering a clean Strat, humbucker LP, 7-string Drop A, acoustic steel and unison-fret passages. The [offline evaluator](../../tests/bench/README.md) runs `choralim-cli transcribe` for each recording. CI runs the labeled suite when its manifest or WAVs are present in `tests/fixtures/golden/`. A missing manifest, missing audio or failed transcription invalidates the run. The evaluator checks the three M1.3 gates and compares against `baseline_metrics.json` when supplied.
+- **Synthetic checks** run through CTest with Python 3.10+ and a native build. These cover the CLI, scoring logic and generated WAVs without establishing accuracy on recorded guitars.
+- **Recorded acoustic regression checks** use two fixed sets of GuitarSet pickup mixes. The [M1.3 results and reproduction steps](../../tests/bench/README.md#m13-dsp-regression-baselines) track DSP performance on uncalibrated guitars. Both sets currently miss the release thresholds. Calibrated electric DI validation remains outstanding.
 - **Nightly / Pre-Release Full Gate (`Choralim-Bench v1`):** Full ~2.5-hour corpus executed on dedicated CI runner, generating HTML/Markdown accuracy scorecard, per-guitar confusion matrices, and latency histograms attached to release sign-off artifacts.
+
+### Standalone take acceptance
+
+The native test suite feeds a generated Drop A pluck through capture, background transcription and editing. It checks 44.1 kHz playback, the tuning snapshot, full-resolution WAV round trips, per-string MIDI and automatic stop. The WebView tests use a simulated host. Before signing off a hardware build, run the following on Windows and macOS.
+
+1. Connect a guitar and choose the second input on a multi-input interface. With monitoring off, record a chord, a held note and a series of repeated plucks. Verify the recorded channel by listening back. Repeat at 44.1, 48 and 96 kHz.
+2. Stop manually, then record a separate take to the two-minute limit. Confirm that transcription completes in both cases, including with the window hidden. Check that playback starts only on request.
+3. Change the active profile. Confirm that the take keeps its original tuning. Move a note to an alternate position, type a two-digit fret and undo each change. Listen again to check that playback is unchanged.
+4. Cancel each save dialog. Then save WAV and MIDI, reopen both in a DAW and compare note timing with the waveform. Check the per-string channels and verify that a same-string re-strike ends the earlier MIDI note.
+5. Disconnect the interface during capture. Verify that captured audio can be saved, that playback rejects a changed sample rate and that reopening at the original rate permits playback. Close the app with a take present and choose **Keep working**. Check that the edits remain.
 
 ### Layer 3: UI & WebView Integration Tests (Playwright)
 - **Scope:** Interactive TAB notation rendering, playhead/fretboard cursor synchronization, calibration flow state machine, dark/light studio theme contrast checks (WCAG AA), keyboard-first navigation, Undo/Redo, and export integrity (validating exported `.mid`, `.musicxml`, `.gp` against schema parsers).

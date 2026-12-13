@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Sebi Torres and the Choralim Contributors.
 #
-# Choralim — Catch2 v3 unit & real-time safety test suite (Milestone 1.1).
+# Choralim — Catch2 v3, real-time safety and offline transcription tests.
 #
 #   choralim-core-tests    Pure C++20 tests for libchoralim-core. ZERO JUCE dependency.
 #   choralim-plugin-tests  JUCE 8 plugin smoke + DAW state recall tests (only when CHORALIM_BUILD_PLUGIN=ON),
@@ -52,6 +52,11 @@ add_executable(choralim-core-tests
     test_dual_path_router.cpp
     test_tuning.cpp
     test_calibration_engine.cpp
+    test_transcription.cpp
+    test_transcription_dsp.cpp
+    test_transcription_model.cpp
+    test_fretboard_solver.cpp
+    test_tab_document.cpp
 )
 
 target_link_libraries(choralim-core-tests
@@ -62,6 +67,11 @@ target_link_libraries(choralim-core-tests
 )
 
 choralim_configure_test_target(choralim-core-tests)
+if(CHORALIM_ENABLE_ONNX)
+    target_compile_definitions(choralim-core-tests PRIVATE
+        CHORALIM_ONNX_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/onnx")
+endif()
+choralim_stage_onnx_runtime(choralim-core-tests)
 
 # PRE_TEST discovery: listing happens at ctest time, so a build never fails just
 # because a freshly linked test binary cannot run on the build host.
@@ -69,6 +79,23 @@ catch_discover_tests(choralim-core-tests
     TEST_PREFIX "core."
     DISCOVERY_MODE PRE_TEST
 )
+
+find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME bench.metrics
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_eval_golden_wav.py")
+    if(TARGET choralim-cli)
+        set(_cli_test_options)
+        if(CHORALIM_ENABLE_ONNX)
+            list(APPEND _cli_test_options --models "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/onnx")
+        endif()
+        add_test(NAME bench.cli
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_cli.py"
+                    "$<TARGET_FILE:choralim-cli>" ${_cli_test_options})
+    endif()
+else()
+    message(STATUS "Python 3.10+ unavailable, skipping offline benchmark tests")
+endif()
 
 # =============================================================================
 # choralim-plugin-tests — JUCE 8 ChoralimPlugin shared-code smoke tests
@@ -81,13 +108,18 @@ if(CHORALIM_BUILD_PLUGIN)
     endif()
 
     add_executable(choralim-plugin-tests
+        ../app/src/TakeSession.cpp
+        test_take_session.cpp
+        test_take_transport.cpp
         rt_alloc_hook.cpp
         test_plugin_processor.cpp
         test_plugin_di_fixtures.cpp   # opt-in: CHORALIM_DI_FIXTURE_DIR, skipped when unset
     )
 
     # choralim/shell/ProfileStore.h (shared app/plugin profile store used by the state tests).
-    target_include_directories(choralim-plugin-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../app/shared)
+    target_include_directories(choralim-plugin-tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/shared ${CMAKE_CURRENT_SOURCE_DIR}/../app/src)
+    choralim_stage_onnx_runtime(choralim-plugin-tests)
 
     # ChoralimPlugin is the juce_add_plugin() shared-code static library. JUCE
     # module targets are normally linked PRIVATE to it (linking them again would

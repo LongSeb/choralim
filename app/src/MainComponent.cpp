@@ -8,6 +8,7 @@
 #include <choralim/shell/WebUiResources.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -67,6 +68,15 @@ std::unique_ptr<juce::PropertiesFile> createSettingsFile()
 
 using shell::boolFromVar;
 using shell::numberFromVar;
+
+juce::var exportResponse(const juce::String& error, bool cancelled)
+{
+    juce::var response(new juce::DynamicObject());
+    response.getDynamicObject()->setProperty("ok", error.isEmpty() && !cancelled);
+    response.getDynamicObject()->setProperty("cancelled", cancelled);
+    response.getDynamicObject()->setProperty("error", error);
+    return response;
+}
 
 } // namespace
 
@@ -200,6 +210,22 @@ MainComponent::MainComponent()
                                       [this](const Args&, Completion completion) {
                                           completion(createStatePayload());
                                       })
+                  .withNativeFunction("takeCommand",
+                                      [this](const Args& args, Completion completion) {
+                                          const auto status = engine_.getDeviceStatus();
+                                          const auto* device = engine_.getDeviceManager().getCurrentAudioDevice();
+                                          const bool output = status.isOpen && device != nullptr &&
+                                                              !device->getActiveOutputChannels().isZero();
+                                          const auto rate = status.isOpen && status.inputChannelActive
+                                                          ? status.sampleRate : 0.0;
+                                          completion(take_.command(args.isEmpty() ? juce::var{} : args[0],
+                                              calibrationSession().getSnapshot(), rate, output));
+                                      })
+                  .withNativeFunction("exportTake",
+                                      [this](const Args& args, Completion completion) {
+                                          exportTake(args.isEmpty() ? juce::String{} :
+                                              args[0].getProperty("format", {}).toString(), std::move(completion));
+                                      })
                   .withNativeFunction("getAudioDevices",
                                       [this](const Args& args, Completion completion) {
                                           const auto type = args.size() > 0 && args[0].isString()
@@ -234,6 +260,8 @@ MainComponent::~MainComponent()
     saveSettings();
 
     // The native-function lambdas capture `this`; tear the browser down before anything they use.
+    exportChooser_.reset();
+    exportCallback_ = {};
     webView_.reset();
     engine_.stop();
 }
@@ -277,6 +305,18 @@ void MainComponent::revealWebView()
 void MainComponent::timerCallback()
 {
     ++timerTicks_;
+    if (exportJob_.valid() && exportJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            finishExport(exportJob_.get().getErrorMessage());
+        } catch (const std::exception& e) {
+            finishExport(juce::String::fromUTF8(e.what()));
+        }
+    }
+    if (timerTicks_ % kCalibrationEmitDivider == 0) {
+        const auto event = take_.tick(webView_ != nullptr && pageLoaded_ && webView_->isShowing());
+        if (!event.isVoid())
+            webView_->emitEventIfBrowserIsVisible("take", event);
+    }
 
     if (!webViewRevealed_ && timerTicks_ >= kWebViewRevealFallbackTicks)
         revealWebView();
@@ -301,6 +341,60 @@ void MainComponent::changeListenerCallback(juce::ChangeBroadcaster* /*source*/)
     // AudioDeviceManager broadcasts on device / sample-rate / buffer-size changes.
     refreshDeviceStatus();
     emitStateIfVisible();
+}
+
+void MainComponent::finishExport(const juce::String& error, bool cancelled)
+{
+    if (auto callback = std::exchange(exportCallback_, {}))
+        callback(exportResponse(error, cancelled));
+}
+
+void MainComponent::exportTake(const juce::String& format, ExportCallback completion)
+{
+    if (exportCallback_) {
+        completion(exportResponse("An export is already in progress.", false));
+        return;
+    }
+    exportCallback_ = std::move(completion);
+    try {
+        auto snapshot = std::make_shared<TakeExport>(take_.snapshotForExport(format));
+        const juce::String suffix = format == "wav" ? ".wav" : ".mid";
+        const auto folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+        exportChooser_ = std::make_unique<juce::FileChooser>(
+            format == "wav" ? "Save recorded audio" : "Export MIDI",
+            folder.getNonexistentChildFile("Choralim Take", suffix), "*" + suffix);
+        using Browser = juce::FileBrowserComponent;
+        exportChooser_->launchAsync(Browser::saveMode | Browser::canSelectFiles | Browser::warnAboutOverwriting,
+            [this, suffix, snapshot](const juce::FileChooser& chooser) {
+                // The native dialog may keep a copy of this callback until the next export.
+                auto data = std::move(*snapshot);
+                auto file = chooser.getResult();
+                if (file == juce::File{}) {
+                    finishExport({}, true);
+                    return;
+                }
+                if (file.getFileExtension().isEmpty() && !file.withFileExtension(suffix).exists())
+                    file = file.withFileExtension(suffix);
+                if (!file.hasFileExtension(suffix)) {
+                    finishExport("Choose a file ending in " + suffix + ".");
+                    return;
+                }
+                try {
+                    exportJob_ = std::async(std::launch::async, [file, payload = std::move(data)] {
+                        return payload.write(file);
+                    });
+                } catch (const std::exception& e) {
+                    finishExport(juce::String::fromUTF8(e.what()));
+                }
+            });
+    } catch (const std::exception& e) {
+        finishExport(juce::String::fromUTF8(e.what()));
+    }
+}
+
+bool MainComponent::canStartCalibration() const
+{
+    return !take_.recording() && !take_.playing();
 }
 
 void MainComponent::setActiveProfileId(const juce::String& profileId)
@@ -357,6 +451,13 @@ void MainComponent::saveSettings()
 
 juce::var MainComponent::applyAudioConfigFromVar(const juce::var& configObj)
 {
+    if (take_.recording()) {
+        juce::var response(new juce::DynamicObject());
+        response.getDynamicObject()->setProperty("ok", false);
+        response.getDynamicObject()->setProperty("error", "Stop recording before changing devices.");
+        response.getDynamicObject()->setProperty("state", createStatePayload());
+        return response;
+    }
     juce::String deviceType = deviceStatus_.deviceType;
     juce::String inputDevice = deviceStatus_.inputDeviceName;
     juce::String outputDevice = deviceStatus_.outputDeviceName;
@@ -458,6 +559,7 @@ juce::var MainComponent::createStatePayload() const
     state->setProperty("activeProfileId", activeProfileId_);
     state->setProperty("version", juce::String { core::kVersionString });
     state->setProperty("mode", kMode);
+    state->setProperty("take", take_.state());
     return juce::var { state.get() };
 }
 
