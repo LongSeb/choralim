@@ -264,7 +264,7 @@ double MonitorHostClient::insertDelayMs() const noexcept
         || isBypassed()
         || allSlotsBypassed_.load(std::memory_order_acquire))
         return 0.0;
-    return 1000.0 * (static_cast<double>(latencySamples_) + rtDelay_)
+    return 1000.0 * (static_cast<double>(latencySamples_) + rtDelay_ + guardSamples_.load(std::memory_order_relaxed))
          / sampleRate_.load(std::memory_order_relaxed);
 }
 
@@ -305,7 +305,10 @@ juce::var MonitorHostClient::state() const
     obj->setProperty("name", displayName);
     obj->setProperty("path", displayPath);
     obj->setProperty("bypassed", isBypassed());
-    obj->setProperty("pipelineSamples", chainAudible ? maxBlockSize_.load(std::memory_order_relaxed) : 0);
+    const int guard = guardSamples_.load(std::memory_order_relaxed);
+    obj->setProperty("guardSamples", guard);
+    obj->setProperty("resetting", hasSlots && !rtEngaged_.load(std::memory_order_relaxed));
+    obj->setProperty("pipelineSamples", chainAudible ? maxBlockSize_.load(std::memory_order_relaxed) + guard : 0);
     obj->setProperty("latencySamples", hasSlots ? latencySamples_ : 0);
     obj->setProperty("error", error_);
     obj->setProperty("editorVisible", hasSlots && editorVisible_);
@@ -314,6 +317,17 @@ juce::var MonitorHostClient::state() const
     obj->setProperty("maxSlots", kMaxSlots);
     obj->setProperty("slots", slotArray);
     return result;
+}
+
+void MonitorHostClient::resetEffects()
+{
+    if (slots_.empty() || pendingLoads_ != 0)
+        return;
+    // Use the normal generation barrier. Old responses cannot enter the new stream.
+    disengageRt();
+    lateBlocks_.store(0, std::memory_order_relaxed);
+    formatDirty_.store(true, std::memory_order_release);
+    timerCallback();
 }
 
 void MonitorHostClient::setStreamFormat(double sampleRate, int maxBlockSize) noexcept
@@ -390,7 +404,7 @@ bool MonitorHostClient::ensureWorker(juce::String& error)
 
     // Fresh session: the audio-thread view starts from the new block's sequence numbers.
     rtShm_ = channel_->block();
-    rtLastSeq_ = 0;
+    rtLastSeq_ = rtReadSeq_ = 0;
 
     startTimer(kTimerIntervalMs);
     return true;
@@ -672,6 +686,9 @@ void MonitorHostClient::engageRt() noexcept
     rtGeneration_ = generation_;
     rtDelay_ = maxBlockSize_.load(std::memory_order_relaxed);
     const double sr = sampleRate_.load(std::memory_order_relaxed);
+    guardSamples_.store(0, std::memory_order_relaxed);
+    rtMissWindow_ = rtMissCount_ = 0;
+    rtWindowSamples_ = static_cast<int>(std::clamp(sr, 8000.0, 768000.0));
     // ~0.67 ms de-click ramp (32 samples @ 48 kHz, 64 @ 96 kHz), bounded to [16, 64].
     rtFadeSamples_ = std::clamp(static_cast<int>(std::lround(sr * 0.00067)), 16, 64);
     rtFadeInTotal_ = 0;
@@ -730,15 +747,26 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
         }
     };
 
-    const int delay = rtDelay_;
-    if (delay <= 0 || numSamples > delay || !shm.workerReadyForAudio.load(std::memory_order_acquire)
-        || shm.responseSeq.load(std::memory_order_acquire) != rtLastSeq_) {
-        // A late response belongs to a time slot that has already passed. Never replay it,
-        // and never expose dry signal on a transient missed deadline; smoothly fade to silence
-        // and arm a short fade-in once fresh wet audio returns.
-        if (reset_.exchange(false, std::memory_order_acq_rel)) {
-            rtLastOutL_ = 0.0f;
-            rtLastOutR_ = 0.0f;
+    const int guard = guardSamples_.load(std::memory_order_relaxed);
+    const int delay = rtDelay_ + guard;
+    const bool externalReset = reset_.exchange(false, std::memory_order_acq_rel);
+    if (externalReset) {
+        rtLastOutL_ = rtLastOutR_ = 0.0f;
+        rtMissWindow_ = rtMissCount_ = 0;
+    }
+    rtMissWindow_ = std::max(0, rtMissWindow_ - numSamples);
+
+    const auto miss = [&](bool missedDeadline) noexcept {
+        // Count separate stalls, not every callback during one long stall.
+        // Change latency only while already fading out; never remove the
+        // extra buffer mid-phrase. No device change or Tap A discontinuity.
+        if (missedDeadline && !rtDropPending_ && guard == 0) {
+            if (rtMissWindow_ == 0) {
+                rtMissCount_ = 0;
+                rtMissWindow_ = rtWindowSamples_;
+            }
+            if (++rtMissCount_ >= 3)
+                guardSamples_.store(rtDelay_, std::memory_order_relaxed);
         }
         writeFadeOutToSilence(rtLastOutL_, rtLastOutR_);
         rtLastOutL_ = 0.0f;
@@ -750,11 +778,20 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
         lateBlocks_.fetch_add(1, std::memory_order_relaxed);
         rtBusy_.store(false, std::memory_order_seq_cst);
         return true;
-    }
+    };
 
-    std::memcpy(shm.inputMono, input, n * sizeof(float));
-    const bool externalReset = reset_.exchange(false, std::memory_order_acq_rel);
+    if (rtDelay_ <= 0 || numSamples > rtDelay_ || !shm.workerReadyForAudio.load(std::memory_order_acquire))
+        return miss(false);
+
+    const auto completed = shm.responseSeq.load(std::memory_order_acquire);
+    if (completed - rtReadSeq_ > rtLastSeq_ - rtReadSeq_ || rtLastSeq_ - rtReadSeq_ > 2)
+        return miss(false);
     if (externalReset || rtDropPending_) {
+        // Wait for outstanding slots to be returned before recycling them.
+        // These samples belong to a bypassed or expired interval.
+        if (completed != rtLastSeq_)
+            return miss(false);
+        rtReadSeq_ = completed;
         rtHead_ = 0;
         rtPending_ = 0;
         std::fill_n(delayedLeft_.begin(), delay, 0.0f);
@@ -769,20 +806,27 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
         }
     }
 
-    if (rtPending_ > 0) {
-        const bool good = shm.responseNumSamples == static_cast<std::uint32_t>(rtPending_)
-                       && shm.responseGeneration == rtGeneration_;
+    // At most two responses are available. Place each at its original
+    // sample position, even if it arrived a callback later than usual.
+    while (rtReadSeq_ != completed) {
+        const auto& reply = shm.audio(++rtReadSeq_);
+        const int frames = static_cast<int>(reply.requestNumSamples);
+        if (frames <= 0 || frames > rtPending_)
+            return miss(false);
+        const bool good = reply.responseNumSamples == reply.requestNumSamples
+                       && reply.responseGeneration == rtGeneration_;
         int write = (rtHead_ + delay - rtPending_) % delay;
+        rtPending_ -= frames;
         if (good) {
             if (rtNeedsFadeIn_) {
                 rtNeedsFadeIn_ = false;
                 rtFadeInTotal_ = std::min(delay, fadeCap);
                 rtFadeInRemaining_ = rtFadeInTotal_;
             }
-            for (int i = 0; i < rtPending_; ++i) {
+            for (int i = 0; i < frames; ++i) {
                 const auto slot = static_cast<std::size_t>(write);
-                float sampleL = host::sanitizeMonitorSample(shm.outputLeft[i]);
-                float sampleR = host::sanitizeMonitorSample(shm.outputRight[i]);
+                float sampleL = host::sanitizeMonitorSample(reply.outputLeft[i]);
+                float sampleR = host::sanitizeMonitorSample(reply.outputRight[i]);
                 if (rtFadeInRemaining_ > 0) {
                     const int step = rtFadeInTotal_ - rtFadeInRemaining_ + 1;
                     const float gain = static_cast<float>(step) / static_cast<float>(rtFadeInTotal_);
@@ -802,9 +846,9 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
             const auto prevSlot = static_cast<std::size_t>((write + delay - 1) % delay);
             const float startL = delayedLeft_[prevSlot];
             const float startR = delayedRight_[prevSlot];
-            const int fadeLen = (startL != 0.0f || startR != 0.0f) ? std::min(rtPending_, fadeCap) : 0;
+            const int fadeLen = (startL != 0.0f || startR != 0.0f) ? std::min(frames, fadeCap) : 0;
             const float invFade = fadeLen > 0 ? (1.0f / static_cast<float>(fadeLen)) : 0.0f;
-            for (int i = 0; i < rtPending_; ++i) {
+            for (int i = 0; i < frames; ++i) {
                 const auto slot = static_cast<std::size_t>(write);
                 if (i < fadeLen) {
                     const float gain = static_cast<float>(fadeLen - 1 - i) * invFade;
@@ -824,11 +868,17 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
         }
     }
 
-    // Publish only after the last read of the worker's output.
-    shm.requestNumSamples = static_cast<std::uint32_t>(numSamples);
-    shm.requestGeneration = rtGeneration_;
-    shm.requestSeq.store(++rtLastSeq_, std::memory_order_release);
-    rtPending_ = numSamples;
+    // A protected stream can keep publishing DI during a one-block
+    // scheduling slip, as long as no unreturned slot would be reused.
+    if (rtLastSeq_ - rtReadSeq_ >= 2 || rtPending_ + numSamples > delay
+        || (guard == 0 && rtPending_ != 0))
+        return miss(true);
+    auto& request = shm.audio(++rtLastSeq_);
+    std::memcpy(request.inputMono, input, n * sizeof(float));
+    request.requestNumSamples = static_cast<std::uint32_t>(numSamples);
+    request.requestGeneration = rtGeneration_;
+    rtPending_ += numSamples;
+    shm.requestSeq.store(rtLastSeq_, std::memory_order_release);
     float lastL = 0.0f;
     float lastR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {

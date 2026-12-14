@@ -43,7 +43,8 @@ At the start of a verse or chorus, choose **+ Section** and name it. The section
 | To do this | In the standalone app |
 | --- | --- |
 | Hear an amp while recording | In **Signal**, use **Add VST3** to chain up to six effects and enable monitoring. The recording and transcription stay dry. |
-| Compare tones | Use the arrows to reorder effects. Toggle each effect, or choose **Bypass all** to hear the dry input. The displayed delay includes one processing buffer plus active plug-in latency. Interface latency is separate. |
+| Compare tones | Use the arrows to reorder effects. Toggle each effect, or choose **Bypass all** to hear the dry input. The round-trip estimate includes the FX delay shown alongside it. |
+| Recover from crackling | If bypass sounds clean, use **Signal → Reset FX** between phrases. This briefly stops processing and clears effect tails while keeping the chain and take open. After three separate missed deadlines in one second, Choralim adds one buffer to the effects path. Reset FX retries the original latency. If the late FX count keeps rising, raise the buffer one step in **Audio I/O**. |
 | Inspect a fast run | Roll the wheel over the waveform or tab to zoom. Shift + wheel pans. Press **F** to fit the take. |
 | Hear a correction | Select a note or range and press **Shift + Space** to play from it. Press **Z** to zoom to a selected range. |
 | Set the beat | Type a BPM or tap **Tap** in time. Choose 3/4 or 4/4. Press **M** for a metronome during recording and playback. Use headphones with a mic. |

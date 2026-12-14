@@ -65,6 +65,8 @@
         <h2 id="monitorRackTitle">Monitor effects</h2>
         <span class="rack-count mono"></span>
         <span class="rack-timing mono"></span>
+        <button type="button" class="btn-hairline" data-action="resetEffects" hidden
+                title="Restart audio processing in the current chain. Effect tails will stop.">Reset FX</button>
         <button type="button" class="btn-hairline" data-action="bypass" aria-pressed="false"
                 aria-keyshortcuts="Control+Shift+B Meta+Shift+B" hidden>Bypass all</button>
         <button type="button" class="btn-hairline" data-action="choose" aria-disabled="true">Add VST3…</button>
@@ -93,6 +95,7 @@
     const timing = rack.querySelector(".rack-timing");
     const chain = rack.querySelector(".rack-chain");
     const choose = rack.querySelector('[data-action="choose"]');
+    const reset = rack.querySelector('[data-action="resetEffects"]');
     const bypass = rack.querySelector('[data-action="bypass"]');
     const cancel = rack.querySelector('[data-action="unload"]');
     const statuses = {
@@ -233,9 +236,15 @@
         trouble.push(state.deviceXRuns + (state.deviceXRuns === 1 ? " I/O overrun" : " I/O overruns"));
       if (Number.isSafeInteger(state.lateBlocks) && state.lateBlocks > 0)
         trouble.push(state.lateBlocks + (state.lateBlocks === 1 ? " late FX block" : " late FX blocks"));
+      if (state.guardSamples > 0 && !direct)
+        trouble.push("+" + state.guardSamples + " samples");
+      reset.hidden = !slots.length;
+      reset.setAttribute("aria-disabled", String(busy || unavailable || !!state.resetting));
+      setText(reset, state.resetting ? "Resetting\u2026" : "Reset FX");
       setText(timing, trouble.join(" · "));
       timing.title = trouble.length ? timing.textContent +
-        ". If these counts keep rising, increase the buffer one step in Audio I/O or bypass effects." : "";
+        (state.guardSamples > 0 ? ". An extra FX buffer is absorbing late blocks. Reset FX retries normal latency." :
+            ". If these counts keep rising, increase the buffer one step in Audio I/O or bypass effects.") : "";
       setText(choose, unavailable ? "Retry" : "Add VST3…");
       choose.setAttribute("aria-disabled", String(busy || slots.length >= max && !unavailable));
       choose.title = unavailable ? "Check the plug-in host" : slots.length >= max

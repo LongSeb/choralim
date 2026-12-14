@@ -315,3 +315,17 @@ test("dry level history is active only on the visible signal workspace", async t
   window.choralimMonitorLevels(0, 0);
   assert.doesNotMatch(paths[0].getAttribute("d"), /L\d+ 2\b/);
 });
+
+test("effect recovery reports extra buffering and resets only the rack", async t => {
+  const view = await studio(t, empty);
+  assert.equal(view.action("resetEffects"), null);
+  const guarded = { ...active, pipelineSamples: 128, guardSamples: 64, lateBlocks: 4 };
+  await view.poll(guarded);
+  assert.match(view.doc.querySelector(".rack-timing").textContent, /4 late FX blocks.*\+64 samples/);
+  await view.click("resetEffects", { ...active, resetting: true });
+  assert.deepEqual(view.calls.at(-1), { action: "resetEffects" });
+  assert.equal(view.action("resetEffects").getAttribute("aria-disabled"), "true");
+  await view.poll(active);
+  assert.equal(view.action("resetEffects").getAttribute("aria-disabled"), "false");
+  assert.equal(view.doc.querySelector(".rack-timing").textContent, "");
+});

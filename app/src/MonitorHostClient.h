@@ -7,13 +7,12 @@
 // ordered serial chain of up to 6 VST3 effects, and exchanges one audio block per device callback
 // with it.
 //
-//   AudioEngine RT callback ──► processRt(conditioned DI) ──► shm.inputMono ──► worker RT thread
+//   AudioEngine RT callback ──► processRt(conditioned DI) ──► shm.audio(seq).inputMono ──► worker RT thread
 //                                     ▲                                        (serial VST3 chain)
-//                                     └──────── shm.outputLeft/Right ◄────────────┘
+//                                     └──────── shm.audio(seq).outputLeft/Right ◄────────────┘
 //
-// One device buffer of latency plus the aggregate latency of active (non-bypassed) effects. The
-// audio thread reads the previous result before submitting more work. Missed blocks become silence,
-// never a callback wait.
+// One device buffer normally. Repeated worker misses arm a second, bounded buffer
+// until the next stream preparation. No callback waits for the other process.
 //
 // Fallback: whenever the chain is not engaged (empty, reconfiguring, globally bypassed, all slots
 // bypassed, worker crashed or hung) processRt() returns false and the caller keeps its dry Tap B
@@ -73,6 +72,8 @@ public:
     void moveSlot(int fromIndex, int toIndex);
     /// Clears any non-fatal error message without modifying loaded slots.
     void clearError();
+    /// Re-prepare the current chain without unloading slots or changing the audio device.
+    void resetEffects();
     [[nodiscard]] int slotCount() const noexcept { return static_cast<int>(slots_.size()); }
     /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, pipelineSamples,
     ///  latencySamples, error, editorVisible, lateBlocks, processedBlocks,
@@ -171,6 +172,7 @@ private:
     std::atomic<bool> formatDirty_ { true };
     std::atomic<bool> bypassed_ { false };
     std::atomic<bool> allSlotsBypassed_ { false };
+    std::atomic<int> guardSamples_ { 0 };
     std::atomic<std::uint64_t> lateBlocks_ { 0 };
     std::atomic<std::uint64_t> processedBlocks_ { 0 };
 
@@ -182,10 +184,14 @@ private:
     // Written by the message thread only while disengaged; otherwise audio-thread owned.
     std::atomic<bool> reset_ { true };
     // Circular delay compensates short callbacks without dropping samples.
-    std::array<float, host::kMonitorMaxBlockSamples> delayedLeft_{}, delayedRight_{};
+    std::array<float, 2 * host::kMonitorMaxBlockSamples> delayedLeft_{}, delayedRight_{};
     int rtHead_ = 0;
     int rtDelay_ = 0;
-    int rtPending_ = 0;
+    int rtPending_ = 0; // Frames submitted but not copied to the delay line.
+    std::uint64_t rtReadSeq_ = 0;
+    int rtMissWindow_ = 0;
+    int rtWindowSamples_ = 48000;
+    int rtMissCount_ = 0;
     int rtFadeSamples_ = 32;
     int rtFadeInTotal_ = 0;
     int rtFadeInRemaining_ = 0;

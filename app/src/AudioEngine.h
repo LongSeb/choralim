@@ -153,6 +153,7 @@ public:
     void moveMonitorPlugin(int fromIndex, int toIndex);
     /// Clears any non-fatal monitor error without unloading loaded slots.
     void clearMonitorError();
+    void resetMonitorEffects();
     [[nodiscard]] int monitorPluginSlotCount() const noexcept;
     /// {status:'empty'|'loading'|'active'|'error', name, path, bypassed, pipelineSamples,
     ///  latencySamples, error, editorVisible, lateBlocks, processedBlocks,

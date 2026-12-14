@@ -146,22 +146,22 @@ TEST_CASE("The isolated VST3 gain fixture processes a dry mono block in stereo",
     auto& shm = *session.channel.block();
     for (std::uint64_t seq = 1; seq <= 8; ++seq) {
         const std::uint32_t count = seq % 2 ? 128 : 61;
-        shm.requestNumSamples = count;
-        shm.requestGeneration = 1;
+        shm.audio(seq).requestNumSamples = count;
+        shm.audio(seq).requestGeneration = 1;
         for (std::uint32_t i = 0; i < count; ++i)
-            shm.inputMono[i] = (static_cast<float>(i) - 64.0f) / 256.0f;
+            shm.audio(seq).inputMono[i] = (static_cast<float>(i) - 64.0f) / 256.0f;
         shm.requestSeq.store(seq);
         const auto until = std::chrono::steady_clock::now() + 1s;
         while (shm.responseSeq.load() != seq && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(1ms);
         REQUIRE(shm.responseSeq.load() == seq);
-        REQUIRE(shm.responseNumSamples == count);
-        REQUIRE(shm.responseGeneration == 1);
+        REQUIRE(shm.audio(seq).responseNumSamples == count);
+        REQUIRE(shm.audio(seq).responseGeneration == 1);
         for (std::uint32_t i = 0; i < count; ++i) {
             const float dry = (static_cast<float>(i) - 64.0f) / 256.0f;
-            REQUIRE(shm.inputMono[i] == dry);
-            REQUIRE(shm.outputLeft[i] == 0.5f * dry);
-            REQUIRE(shm.outputRight[i] == 0.5f * dry);
+            REQUIRE(shm.audio(seq).inputMono[i] == dry);
+            REQUIRE(shm.audio(seq).outputLeft[i] == 0.5f * dry);
+            REQUIRE(shm.audio(seq).outputRight[i] == 0.5f * dry);
         }
     }
 }
@@ -188,8 +188,8 @@ TEST_CASE("A stalled insert cannot block the device or replay a late block", "[m
     CHECK(allWet);
     CHECK(shm->requestSeq.load() == 1);
     CHECK(static_cast<juce::int64>(client.state()["lateBlocks"]) == 4095);
-    shm->outputLeft[0] = 0.75f;
-    shm->responseNumSamples = 128;
+    shm->audio(1).outputLeft[0] = 0.75f;
+    shm->audio(1).responseNumSamples = 128;
     shm->responseSeq.store(1);
     REQUIRE(client.processRt(mono.data(), output.data(), nullptr, 128));
     CHECK(output.front() == 0.0f);
@@ -322,22 +322,22 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
     std::uint64_t audioSeq = 0;
     auto processAndVerifyGain = [&](float expectedGain, std::uint32_t count = 128) {
         ++audioSeq;
-        shm.requestNumSamples = count;
-        shm.requestGeneration = 1;
+        shm.audio(audioSeq).requestNumSamples = count;
+        shm.audio(audioSeq).requestGeneration = 1;
         for (std::uint32_t i = 0; i < count; ++i)
-            shm.inputMono[i] = (static_cast<float>(i) - 64.0f) / 256.0f;
+            shm.audio(audioSeq).inputMono[i] = (static_cast<float>(i) - 64.0f) / 256.0f;
         shm.requestSeq.store(audioSeq, std::memory_order_release);
         const auto until = std::chrono::steady_clock::now() + 1s;
         while (shm.responseSeq.load(std::memory_order_acquire) != audioSeq && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(1ms);
         REQUIRE(shm.responseSeq.load(std::memory_order_acquire) == audioSeq);
-        REQUIRE(shm.responseNumSamples == count);
-        REQUIRE(shm.responseGeneration == 1);
+        REQUIRE(shm.audio(audioSeq).responseNumSamples == count);
+        REQUIRE(shm.audio(audioSeq).responseGeneration == 1);
         for (std::uint32_t i = 0; i < count; ++i) {
             const float dry = (static_cast<float>(i) - 64.0f) / 256.0f;
-            REQUIRE(shm.inputMono[i] == dry);
-            REQUIRE(std::abs(shm.outputLeft[i] - expectedGain * dry) < 1e-6f);
-            REQUIRE(std::abs(shm.outputRight[i] - expectedGain * dry) < 1e-6f);
+            REQUIRE(shm.audio(audioSeq).inputMono[i] == dry);
+            REQUIRE(std::abs(shm.audio(audioSeq).outputLeft[i] - expectedGain * dry) < 1e-6f);
+            REQUIRE(std::abs(shm.audio(audioSeq).outputRight[i] - expectedGain * dry) < 1e-6f);
         }
     };
 
@@ -562,6 +562,15 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[2]["bypassed"]));
     verifyChainGain(0.25f);
 
+    client.resetEffects();
+    st = waitUntilSettled();
+    REQUIRE(st["slots"].getArray()->size() == 3);
+    CHECK_FALSE(static_cast<bool>(st["resetting"]));
+    CHECK(static_cast<bool>((*st["slots"].getArray())[1]["bypassed"]));
+    CHECK(static_cast<bool>((*st["slots"].getArray())[1]["editorVisible"]));
+    CHECK(MonitorClientTest::workerPid(client) == pid);
+    verifyChainGain(0.25f);
+
     client.moveSlot(1, 0);
     st = waitUntilSettled();
     REQUIRE(st["slots"].getArray()->size() == 3);
@@ -661,11 +670,11 @@ TEST_CASE("Missed worker deadlines fade smoothly to silence without clicks, stal
 
         auto completeWorker = [&](float wetL, float wetR, std::uint32_t numSamples) {
             for (std::uint32_t i = 0; i < numSamples; ++i) {
-                shm->outputLeft[i] = wetL;
-                shm->outputRight[i] = wetR;
+                shm->audio(shm->requestSeq.load()).outputLeft[i] = wetL;
+                shm->audio(shm->requestSeq.load()).outputRight[i] = wetR;
             }
-            shm->responseNumSamples = numSamples;
-            shm->responseGeneration = 1;
+            shm->audio(shm->requestSeq.load()).responseNumSamples = numSamples;
+            shm->audio(shm->requestSeq.load()).responseGeneration = 1;
             shm->responseSeq.store(shm->requestSeq.load(std::memory_order_acquire), std::memory_order_release);
         };
 
@@ -778,11 +787,11 @@ TEST_CASE("Missed worker deadlines fade smoothly to silence without clicks, stal
 
         auto completeShort = [&](float wet) {
             for (int i = 0; i < 16; ++i) {
-                shm->outputLeft[i] = wet;
-                shm->outputRight[i] = wet;
+                shm->audio(shm->requestSeq.load()).outputLeft[i] = wet;
+                shm->audio(shm->requestSeq.load()).outputRight[i] = wet;
             }
-            shm->responseNumSamples = 16;
-            shm->responseGeneration = 1;
+            shm->audio(shm->requestSeq.load()).responseNumSamples = 16;
+            shm->audio(shm->requestSeq.load()).responseGeneration = 1;
             shm->responseSeq.store(shm->requestSeq.load(), std::memory_order_release);
         };
 
@@ -807,6 +816,77 @@ TEST_CASE("Missed worker deadlines fade smoothly to silence without clicks, stal
         }
         CHECK(std::abs(recovered.back() - 0.8f) < 1e-5f);
     }
+}
+
+TEST_CASE("Repeated FX stalls enable bounded jitter protection without replaying expired audio", "[monitor]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto shm = std::make_unique<host::MonitorShmBlock>();
+    MonitorHostClient client;
+    constexpr int size = 32;
+    MonitorClientTest::connect(client, *shm, size);
+    std::array<float, size> dry{}, left{}, right{};
+    auto process = [&](float value) {
+        dry.fill(value);
+        const choralim::core::RTAllocGuard guard;
+        return client.processRt(dry.data(), left.data(), right.data(), size);
+    };
+    auto complete = [&] {
+        const auto seq = shm->responseSeq.load() + 1;
+        REQUIRE(seq <= shm->requestSeq.load());
+        auto& block = shm->audio(seq);
+        for (int i = 0; i < size; ++i) {
+            block.outputLeft[i] = block.inputMono[i];
+            block.outputRight[i] = -block.inputMono[i];
+        }
+        block.responseGeneration = block.requestGeneration;
+        block.responseNumSamples = block.requestNumSamples;
+        shm->responseSeq.store(seq);
+    };
+    choralim::core::resetRealTimeAllocationCount();
+    REQUIRE(process(0.9f));
+    for (int i = 1; i <= 3; ++i) {
+        REQUIRE(process(0.9f)); // previously submitted block still pending
+        CHECK(static_cast<int>(client.state()["guardSamples"]) == (i == 3 ? size : 0));
+        complete();
+        REQUIRE(process(i == 3 ? 0.1f : 0.9f));
+        CHECK(left.back() == 0.0f);
+    }
+    CHECK(std::abs(client.insertDelayMs() - 64.0 / 48.0) < 0.001);
+
+    // Worker runs a full callback behind for an extended interval. The second
+    // submission must not overwrite the first, and both channels stay aligned.
+    REQUIRE(process(0.2f));
+    CHECK(left.back() == 0.0f);
+    for (int i = 1; i <= 5000; ++i) {
+        complete();
+        const float input = static_cast<float>((i + 2) % 8) / 10.0f;
+        REQUIRE(process(input));
+        const float expected = static_cast<float>(i % 8) / 10.0f;
+        REQUIRE(left.back() == expected);
+        REQUIRE(right.back() == -expected);
+        if (i > 1) REQUIRE(left.front() == expected);
+    }
+    complete();
+    complete(); // both responses arrive in one callback
+    REQUIRE(process(0.3f));
+    CHECK(left.front() == 0.1f);
+    complete();
+    REQUIRE(process(0.4f));
+    CHECK(left.front() == 0.2f);
+    CHECK(static_cast<juce::int64>(client.state()["lateBlocks"]) == 3);
+
+    // Overload beyond both slots remains bounded. No stale output leaks into recovery.
+    REQUIRE(process(0.8f));
+    const auto last = shm->requestSeq.load();
+    REQUIRE(process(0.8f));
+    CHECK(shm->requestSeq.load() == last);
+    CHECK(left.back() == 0.0f);
+    complete();
+    complete();
+    REQUIRE(process(0.1f));
+    CHECK(left.back() == 0.0f);
+    CHECK(choralim::core::getRealTimeAllocationCount() == 0);
 }
 
 TEST_CASE("Low-latency 32 and 64 frame monitor buffers stay accurate across active streaming and idle resume",
@@ -979,10 +1059,10 @@ TEST_CASE("Opt-in real-time cadence monitor latency and deadline benchmark", "[.
                 if (Clock::now() > nextTick + period)
                     nextTick = Clock::now() + period;
 
-                synthBlock(shm.inputMono, blockSize, samplePos);
+                synthBlock(shm.audio(seq + 1).inputMono, blockSize, samplePos);
                 samplePos += static_cast<std::uint64_t>(blockSize);
-                shm.requestNumSamples = static_cast<std::uint32_t>(blockSize);
-                shm.requestGeneration = gen;
+                shm.audio(seq + 1).requestNumSamples = static_cast<std::uint32_t>(blockSize);
+                shm.audio(seq + 1).requestGeneration = gen;
                 const auto t0 = Clock::now();
                 shm.requestSeq.store(++seq, std::memory_order_release);
 

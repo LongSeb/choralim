@@ -70,6 +70,9 @@ public:
                 engine_.bypassMonitorPluginSlot(*index, bypassed);
             else
                 engine_.bypassMonitorPlugin(bypassed);
+        } else if (action == "resetEffects" && !scanner_) {
+            error_.clear();
+            engine_.resetMonitorEffects();
         } else if (action == "editor") {
             const auto index = optionalIntProperty(request, "index");
             engine_.showMonitorPluginEditor(index.value_or(0));

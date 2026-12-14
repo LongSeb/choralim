@@ -334,6 +334,14 @@ void AudioEngine::moveMonitorPlugin(int fromIndex, int toIndex)
 #endif
 }
 
+void AudioEngine::resetMonitorEffects()
+{
+#if CHORALIM_WITH_MONITOR
+    if (monitor_ != nullptr)
+        monitor_->resetEffects();
+#endif
+}
+
 void AudioEngine::clearMonitorError()
 {
 #if CHORALIM_WITH_MONITOR

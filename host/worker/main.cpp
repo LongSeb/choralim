@@ -30,6 +30,7 @@
 #if defined(__APPLE__) && defined(CHORALIM_HOST_WITH_JUCE) && CHORALIM_HOST_WITH_JUCE
 namespace choralim::host {
 void initialiseMacApplication();
+void setMacMonitorActivity(bool active);
 }
 #endif
 
@@ -222,6 +223,9 @@ public:
     {
         lifetime_.reset();
         stopTimer();
+#if defined(__APPLE__)
+        setMacMonitorActivity(false);
+#endif
         parkAudio();
         releaseDetachedSlots(slots_);
 
@@ -361,14 +365,16 @@ private:
                 phaseLocked = false;
             }
 
-            const auto seq = shm_.requestSeq.load(std::memory_order_acquire);
-            if (seq != lastSeq) {
+            if (shm_.requestSeq.load(std::memory_order_acquire) != lastSeq) {
+                // The host can publish a second request before we wake. Never skip the first.
+                const auto seq = lastSeq + 1;
+                auto& block = shm_.audio(seq);
                 const auto arrivalTime = Clock::now();
                 lastSeq = seq;
                 maybeUpdateHeartbeat();
 
-                const std::uint32_t numSamples = shm_.requestNumSamples;
-                const std::uint32_t generation = shm_.requestGeneration;
+                const std::uint32_t numSamples = block.requestNumSamples;
+                const std::uint32_t generation = block.requestGeneration;
 
                 // Dekker handshake with parkAudio(): announce busy first, then check readiness.
                 shm_.workerAudioBusy.store(1u, std::memory_order_seq_cst);
@@ -376,12 +382,12 @@ private:
                 if (shm_.workerReadyForAudio.load(std::memory_order_seq_cst) != 0u
                     && generation == preparedGeneration_
                     && numSamples > 0u && numSamples <= kMonitorMaxBlockSamples) {
-                    produced = processAudio(static_cast<int>(numSamples));
+                    produced = processAudio(block, static_cast<int>(numSamples));
                 }
                 shm_.workerAudioBusy.store(0u, std::memory_order_seq_cst);
 
-                shm_.responseNumSamples = produced ? numSamples : 0u;
-                shm_.responseGeneration = generation;
+                block.responseNumSamples = produced ? numSamples : 0u;
+                block.responseGeneration = generation;
                 shm_.responseSeq.store(seq, std::memory_order_release);
 
                 const auto doneTime = Clock::now();
@@ -501,7 +507,7 @@ private:
     }
 
     /// Audio thread, only while the message thread has published workerReadyForAudio.
-    bool processAudio(int numSamples) noexcept
+    bool processAudio(MonitorAudioBlock& block, int numSamples) noexcept
     {
         if (slots_.empty() || preparedBlockSize_ <= 0)
             return false;
@@ -509,8 +515,8 @@ private:
         for (int offset = 0; offset < numSamples; offset += preparedBlockSize_) {
             const int n = std::min(preparedBlockSize_, numSamples - offset);
             const auto bytes = static_cast<std::size_t>(n) * sizeof(float);
-            std::memcpy(busL_.data(), shm_.inputMono + offset, bytes);
-            std::memcpy(busR_.data(), shm_.inputMono + offset, bytes);
+            std::memcpy(busL_.data(), block.inputMono + offset, bytes);
+            std::memcpy(busR_.data(), block.inputMono + offset, bytes);
             bool busIsMono = true;
 
             for (const auto& slotPtr : slots_) {
@@ -567,8 +573,8 @@ private:
                 }
             }
 
-            float* outL = shm_.outputLeft + offset;
-            float* outR = shm_.outputRight + offset;
+            float* outL = block.outputLeft + offset;
+            float* outR = block.outputRight + offset;
             for (int i = 0; i < n; ++i) {
                 const auto idx = static_cast<std::size_t>(i);
                 outL[i] = sanitizeMonitorSample(busL_[idx]);
@@ -616,6 +622,12 @@ private:
         const std::uint64_t now = steadyClockMillis();
         if (now - lastHostCheckMs_ >= kHostCheckIntervalMs) {
             lastHostCheckMs_ = now;
+#if defined(__APPLE__)
+            // The helper has no audio device of its own, so macOS can treat it as idle.
+            const auto requests = shm_.requestSeq.load(std::memory_order_relaxed);
+            setMacMonitorActivity(requests != lastActivitySeq_);
+            lastActivitySeq_ = requests;
+#endif
             if (shm_.shutdownRequested.load(std::memory_order_acquire) != 0u || !isProcessAlive(shm_.hostPid)) {
                 quit();
                 return;
@@ -841,6 +853,7 @@ private:
         plugin.setNonRealtime(false);
         plugin.setRateAndBufferSizeDetails(sampleRate, maxBlock);
         plugin.prepareToPlay(sampleRate, maxBlock);
+        plugin.reset();
 
         slot.mainInputChannels = std::max(0, plugin.getMainBusNumInputChannels());
         slot.mainOutputChannels = std::max(0, plugin.getMainBusNumOutputChannels());
@@ -1096,6 +1109,9 @@ private:
     int maxBlock_ = 512;
     std::uint32_t generation_ = 0;
     std::uint64_t lastCommandSeq_ = 0;
+#if defined(__APPLE__)
+    std::uint64_t lastActivitySeq_ = 0;
+#endif
     std::uint64_t lastHostCheckMs_ = 0;
     std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
     juce::String failedName_;

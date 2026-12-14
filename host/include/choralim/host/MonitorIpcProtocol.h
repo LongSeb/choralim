@@ -23,7 +23,7 @@
 namespace choralim::host {
 
 inline constexpr std::uint64_t kMonitorShmMagic = 0x43484D4E54523031ULL; // "CHMNTR01"
-inline constexpr std::uint32_t kMonitorShmVersion = 2u;
+inline constexpr std::uint32_t kMonitorShmVersion = 3u;
 inline constexpr std::size_t kMonitorCacheLineSize = 64u;
 inline constexpr std::uint32_t kMonitorMaxBlockSamples = 8192u;
 inline constexpr std::size_t kMonitorMaxSlots = 6u;
@@ -124,6 +124,17 @@ struct MonitorSlotStatusRaw {
 #  pragma warning(disable : 4324) // structure padded due to alignment specifier (intended)
 #endif
 
+struct MonitorAudioBlock {
+    std::uint32_t requestNumSamples = 0;
+    std::uint32_t requestGeneration = 0;
+    std::uint32_t responseNumSamples = 0;
+    std::uint32_t responseGeneration = 0;
+    // ---- Pre-allocated audio buffers (64-byte aligned) --------------------------------------
+    alignas(kMonitorCacheLineSize) float inputMono[kMonitorMaxBlockSamples] {};
+    alignas(kMonitorCacheLineSize) float outputLeft[kMonitorMaxBlockSamples] {};
+    alignas(kMonitorCacheLineSize) float outputRight[kMonitorMaxBlockSamples] {};
+};
+
 struct MonitorShmBlock {
     // ---- Immutable session header -----------------------------------------------------------
     std::uint64_t magic = kMonitorShmMagic;
@@ -134,13 +145,9 @@ struct MonitorShmBlock {
 
     // ---- RT audio request line (Host RT -> Worker RT) ---------------------------------------
     alignas(kMonitorCacheLineSize) std::atomic<std::uint64_t> requestSeq { 0 };
-    std::uint32_t requestNumSamples = 0;
-    std::uint32_t requestGeneration = 0;
 
     // ---- RT audio response line (Worker RT -> Host RT) --------------------------------------
     alignas(kMonitorCacheLineSize) std::atomic<std::uint64_t> responseSeq { 0 };
-    std::uint32_t responseNumSamples = 0;
-    std::uint32_t responseGeneration = 0;
 
     // ---- Live RT flags & liveness heartbeats ------------------------------------------------
     alignas(kMonitorCacheLineSize) std::atomic<std::uint32_t> workerReadyForAudio { 0 };
@@ -182,10 +189,10 @@ struct MonitorShmBlock {
     char pluginPath[kMonitorMaxPathBytes] {};
     char errorMessage[kMonitorMaxErrorBytes] {};
 
-    // ---- Pre-allocated audio buffers (64-byte aligned) --------------------------------------
-    alignas(kMonitorCacheLineSize) float inputMono[kMonitorMaxBlockSamples] {};
-    alignas(kMonitorCacheLineSize) float outputLeft[kMonitorMaxBlockSamples] {};
-    alignas(kMonitorCacheLineSize) float outputRight[kMonitorMaxBlockSamples] {};
+    // The client recycles a slot only after consuming its response. Both
+    // sequence counters publish fully written, consecutive blocks in order.
+    MonitorAudioBlock audioBlocks[2] {};
+    MonitorAudioBlock& audio(std::uint64_t sequence) noexcept { return audioBlocks[sequence % 2]; }
 };
 
 #if defined(_MSC_VER)
