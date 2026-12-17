@@ -595,8 +595,8 @@ bool inLocalPosition(std::span<const NoteObservation> notes, std::size_t i)
     const auto& left = notes[i - 1];
     const auto& note = notes[i];
     const auto& right = notes[i + 1];
-    constexpr SolverOptions defaults{};
     const auto adjacent = [](const NoteObservation& a, const NoteObservation& b) {
+        constexpr SolverOptions defaults{};
         return b.onsetSec - a.onsetSec > defaults.chordOnsetToleranceSec
             && b.onsetSec - a.offsetSec <= defaults.phraseRestSec;
     };
