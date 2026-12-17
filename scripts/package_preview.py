@@ -41,7 +41,11 @@ def sign_mac_app(bundle, runtime=None):
         frameworks = contents / "Frameworks"
         frameworks.mkdir(exist_ok=True)
         library = (runtime / "lib/libonnxruntime.dylib").resolve(strict=True)
-        copy = frameworks / library.name
+        # The SDK can ship a regular, unversioned file with a versioned install name.
+        install_name = subprocess.check_output(["otool", "-D", library], text=True).splitlines()[-1].strip()
+        if not install_name.startswith("@rpath/libonnxruntime.") or not install_name.endswith(".dylib"):
+            raise ValueError(f"Unexpected ONNX Runtime install name: {install_name}")
+        copy = frameworks / Path(install_name).name
         shutil.copy2(library, copy)
         copy.chmod(0o755)
         subprocess.run(["codesign", "--force", "--sign", "-", copy], check=True)
@@ -61,6 +65,10 @@ def sign_mac_app(bundle, runtime=None):
             if relative not in paths and "@rpath/libonnxruntime" in subprocess.check_output(["otool", "-L", exe], text=True):
                 subprocess.run(["install_name_tool", "-add_rpath", relative, exe], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", exe], check=True)
+        if runtime:
+            links = subprocess.check_output(["otool", "-L", exe], text=True)
+            if (exe.name == "Choralim" or "libonnxruntime" in links) and install_name not in links:
+                raise ValueError(f"{exe.name} does not link the staged {install_name}")
     subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
     for helper in executables[:-1]:

@@ -2,7 +2,7 @@
 
 **Turn a guitar take into editable tab.** Choralim is an open-source desktop app for Windows and macOS. Record through a microphone or audio interface, listen back and change the fingering before printing a part with or without standard notation.
 
-[**Download v0.2.0-alpha.1**](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.1) · [Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Roadmap](ROADMAP.md)
+[**Download v0.2.0-alpha.2**](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2) · [Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
 **Desktop alpha for Windows x64 and Mac with Apple silicon.** Start with a short take and check the tab by ear. Choralim can miss notes, add extra attacks or suggest the wrong string, especially in dense chords.
 
@@ -12,7 +12,7 @@ Listen for the highlighted F♯ in the [interactive example](https://longseb.git
 
 ## Get the desktop alpha
 
-Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.1) and expand **Assets**. Choose the Choralim ZIP for your computer. GitHub’s **Source code** archives are for building the app yourself.
+Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2) and expand **Assets**. Choose the Choralim ZIP for your computer. GitHub’s **Source code** archives are for building the app yourself.
 
 - **Windows x64** — Extract the entire ZIP, then open `Choralim.exe`. Keep the model, libraries and helper programs beside it.
 - **Apple silicon** — Choose the arm64 ZIP for the local model on macOS 14 or later. Unzip it and open `Choralim.app`.

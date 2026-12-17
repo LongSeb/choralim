@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.2.0-alpha.1] · 2026-12-16
+## [0.2.0-alpha.2] · 2026-12-16
 
 The first downloadable studio preview includes a new Choralim app icon, matching studio and site branding, and portable desktop builds.
 
