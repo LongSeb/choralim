@@ -86,6 +86,41 @@ Onset and pitch F1 were unchanged. Clean microphone takes lost two correct
 fingerings. Release timing improved across the three conditions. These
 development scores exclude technique recognition and print quantization.
 
+### Repeated strums
+
+On the same development recordings, the compact decoder recovered four
+microphone notes and three pickup notes with the correct pitch, string and
+fret. Extra-note counts stayed at 123 and 119. The combined room test was
+unchanged. The decoder splits a recent ringing note only when two distinct
+attacks support a sweep in the same direction, the fundamental gets louder
+and the sustain continues. A weak peak cannot start a new pitch or serve
+as evidence for another split.
+
+### Fingering across repeats
+
+Before solving the standard model's fingerings, Choralim compares attacks
+of the same pitch within 30 seconds on either side. Each attack keeps at
+least half of its own evidence. A string with less than 4% support from
+that attack cannot gain support from repeats. When two strongly identified
+fretted neighbours establish a hand position, a compatible melody note keeps
+its original evidence. This lets a player move from B-string fret 9 to
+G-string fret 13 without a previous phrase pulling the note back to fret 9.
+
+These Windows DirectML results combine both changes above with the packaged
+weights. The baseline is commit `0b285da`. Each condition uses the same 12
+development performances and 1,495 reference notes. The position column
+counts only notes that already matched in pitch and onset.
+
+| Input | Exact tab F1 before | Exact tab F1 after | Correct positions after | Extra pitches | Missed pitches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pickup mix | 87.82% | 89.03% | 1,303 of 1,313 | 119 | 182 |
+| Microphone | 85.99% | 87.04% | 1,269 of 1,298 | 123 | 197 |
+| Microphone with room, EQ and noise | 80.06% | 81.59% | 1,119 of 1,155 | 93 | 340 |
+
+None of the 36 cases gained extra pitches or lost exact tab F1. The pickup
+mix comes from GuitarSet's hexaphonic recordings. These development results
+do not measure an electric guitar through a single DI input.
+
 ## Reproduction
 
 Use [GuitarSet 1.1.0](https://zenodo.org/records/3371780) by Qingyang Xi, Rachel
@@ -154,3 +189,45 @@ Each network trains for 4,000 more steps using 512 original recordings and
 the candidate reduced missed notes from 340 to 280 but raised extra notes from
 93 to 137. Exact tab F1 fell from 79.55% to 76.92%. The desktop preview keeps
 the original weights.
+
+### Paired room training
+
+[Paired fine-tuning](../tools/ml/distill_rooms.py) uses a clean microphone
+recording as a reference for its simulated room version. It freezes batch
+normalization statistics and checks that both versions have the same
+training labels and frame boundaries. Use the two caches from the preceding
+example and a separate output directory on a CUDA machine.
+
+```powershell
+python tools/ml/distill_rooms.py build/features build/rooms build/paired --local-only --local build/local/notes-5000.pt
+python tools/ml/export.py build/paired/local.pt build/wide/notes-8500.pt build/paired.onnx build/robust/notes-14000.pt
+python -m unittest discover -s tools/ml -p test_distill_rooms.py
+```
+
+The local-only run trains onset and sustain for 3,000 steps. Export reuses
+both original networks that predict strings. Their logits stay fixed for
+identical input frames, but a different note boundary can still change the
+string selected by the solver.
+
+This comparison used the repeated-strum decoder before the fingering change
+above. Both columns use Windows DirectML and the same 12 development
+performances per condition. Each row has 1,495 reference notes. The last
+two columns count pitch errors.
+
+| Input | Exact tab F1, original weights | Exact tab F1, local-only | Missed, original → local-only | Extra, original → local-only |
+| --- | ---: | ---: | ---: | ---: |
+| Pickup mix | 87.94% | 87.95% | 182 → 183 | 119 → 122 |
+| Microphone | 86.15% | 86.17% | 197 → 197 | 123 → 122 |
+| Ambient noise | 83.82% | 84.31% | 276 → 265 | 92 → 98 |
+| Room reverb | 82.56% | 82.54% | 244 → 239 | 132 → 130 |
+| Combined room, EQ and noise | 80.06% | 80.61% | 340 → 322 | 93 → 96 |
+
+The candidate recovered 16 more exact positions in the combined room test.
+Three of the 12 takes scored lower, and clean pickup recordings gained three
+extra notes.
+
+With the repeat fingering change enabled, the same candidate scored 89.04%
+on the pickup mix, 87.20% on the microphone and 81.77% in the combined room
+test. The room test gained 11 exact positions over the original weights with
+the same decoder. On pickups the candidate still added three extra pitches
+and missed one more. The packaged model retains the original weights.

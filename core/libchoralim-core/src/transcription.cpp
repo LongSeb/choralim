@@ -585,8 +585,100 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
     return true;
 }
 
+// Two strongly identified fretted neighbours can establish a local hand
+// position. Leave a compatible melody note to the solver without pulling
+// it back towards a different fingering from earlier in the take.
+bool inLocalPosition(std::span<const NoteObservation> notes, std::size_t i)
+{
+    if (i == 0 || i + 1 == notes.size())
+        return false;
+    const auto& left = notes[i - 1];
+    const auto& note = notes[i];
+    const auto& right = notes[i + 1];
+    constexpr SolverOptions defaults{};
+    const auto adjacent = [](const NoteObservation& a, const NoteObservation& b) {
+        return b.onsetSec - a.onsetSec > defaults.chordOnsetToleranceSec
+            && b.onsetSec - a.offsetSec <= defaults.phraseRestSec;
+    };
+    if (!adjacent(left, note) || !adjacent(note, right))
+        return false;
+
+    const auto fret = [](const NoteObservation& n, float minimum) {
+        if (!n.fretPrior)
+            return -1;
+        const auto& prior = *n.fretPrior;
+        const auto best = std::ranges::max_element(prior);
+        return *best >= minimum ? static_cast<int>(best - prior.begin()) % 25 : -1;
+    };
+    const int a = fret(left, 0.9f), b = fret(right, 0.9f), own = fret(note, 0.5f);
+    if (a <= 0 || b <= 0 || own < 0)
+        return false;
+    // An open string fits any hand position.
+    const auto low = std::min(a, b), high = std::max(a, b);
+    return high - low <= 4 && (own == 0 || (own >= high - 4 && own <= low + 4));
+}
 
 } // namespace
+
+// The standard model judges each string from the first few frames of an
+// attack. A player who returns to a pitch within a section usually frets it
+// in the same place, so pool the string evidence of nearby repeats. Each
+// note keeps half of its own evidence. Only strings that its own frames
+// already support take part: raising a near-zero open string would let it
+// escape the hand-movement costs of a fretted box.
+namespace detail {
+
+void poolRepeatedPitchPriors(std::vector<NoteObservation>& notes)
+{
+    constexpr double kOwnShare = 0.5;
+    constexpr double kMinSupport = 0.04;
+    constexpr double kWindowSec = 30.0;
+    std::vector<std::pair<long, std::size_t>> order;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        if (notes[i].fretPrior)
+            order.emplace_back(std::lround(12 * std::log2(notes[i].pitchHz / 440.0)), i);
+    }
+    // Keep onset order within each pitch for the sliding window.
+    std::ranges::stable_sort(order, [&](const auto& a, const auto& b) {
+        return a.first != b.first ? a.first < b.first : notes[a.second].onsetSec < notes[b.second].onsetSec;
+    });
+
+    std::vector<std::array<float, kFretSlots>> pooled(order.size());
+    std::array<double, kFretSlots> window{};
+    for (std::size_t first = 0; first < order.size();) {
+        auto end = first;
+        while (end < order.size() && order[end].first == order[first].first)
+            ++end;
+        window.fill(0.0);
+        auto low = first, high = first;
+        for (auto i = first; i < end; ++i) {
+            const auto& note = notes[order[i].second];
+            for (; high < end && notes[order[high].second].onsetSec <= note.onsetSec + kWindowSec; ++high)
+                for (int k = 0; k < kFretSlots; ++k)
+                    window[k] += (*notes[order[high].second].fretPrior)[k];
+            for (; notes[order[low].second].onsetSec < note.onsetSec - kWindowSec; ++low)
+                for (int k = 0; k < kFretSlots; ++k)
+                    window[k] -= (*notes[order[low].second].fretPrior)[k];
+            const auto& own = *note.fretPrior;
+            const auto others = static_cast<double>(high - low - 1);
+            // A single repeat moves the evidence less than a recurring figure.
+            const double share = others > 0 && !inLocalPosition(notes, order[i].second)
+                ? (1 - kOwnShare) * others / (others + 1) : 0.0;
+            for (int k = 0; k < kFretSlots; ++k) {
+                pooled[i][k] = own[k];
+                if (share > 0 && own[k] >= kMinSupport) {
+                    const double mean = std::max(0.0, window[k] - own[k]) / others;
+                    pooled[i][k] = static_cast<float>((1 - share) * own[k] + share * mean);
+                }
+            }
+        }
+        first = end;
+    }
+    for (std::size_t i = 0; i < order.size(); ++i)
+        *notes[order[i].second].fretPrior = pooled[i];
+}
+
+} // namespace detail
 
 // A room mode can introduce a DSP-only event, and a quiet attack can go
 // missing in the DSP pass. Neither should discard the string evidence for
@@ -758,8 +850,10 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
                 options.inharmonicityWeight = 1.0;
             }
         }
-        const auto playable = selectPlayableNotes(notes, profile, options);
+        auto playable = selectPlayableNotes(notes, profile, options);
         result.rejectedCandidates += notes.size() - playable.size();
+        if (standard && !usePhysics)
+            detail::poolRepeatedPitchPriors(playable);
         const auto inferred = usePreset ? estimateWoundSet(playable, profile, options) : std::nullopt;
         if (inferred) {
             options.minCleanPartialsForB = kReliablePartialCount;

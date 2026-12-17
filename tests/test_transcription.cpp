@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/transcription.hpp>
 #include "../core/libchoralim-core/src/transcription_line.hpp"
+#include <choralim/core/fretboard_solver.hpp>
 #include <choralim/core/tuning.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -10,13 +11,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <numbers>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace cc = choralim::core;
+
 namespace {
 
 constexpr double kTwoPi = 2.0 * std::numbers::pi;
@@ -602,5 +606,160 @@ TEST_CASE("Calibrated lines keep isolated plucks through detector dropouts witho
         predicted.push_back(note(1.7, 392));
         CHECK_FALSE(cc::detail::recoverCalibratedLine({}, measured, predicted));
         CHECK(measured.front().pitchHz == 104);
+    }
+}
+
+namespace {
+
+constexpr int slotOf(int stringNumber, int fret)
+{
+    return (stringNumber - 1) * 25 + fret;
+}
+
+cc::NoteObservation priorNote(double onset, double hz, std::initializer_list<std::pair<int, float>> prior)
+{
+    cc::NoteObservation n;
+    n.onsetSec = onset;
+    n.offsetSec = onset + 0.4;
+    n.pitchHz = hz;
+    n.velocity = 0.5;
+    auto& p = n.fretPrior.emplace();
+    p.fill(0.0f);
+    for (const auto& [slot, value] : prior)
+        p[slot] = value;
+    return n;
+}
+
+} // namespace
+
+TEST_CASE("A repeated chord keeps the fingering its other attacks agree on", "[transcription]")
+{
+    // An open D shape heard four times. On the third attack the model hears
+    // the same pitches as a shape at the fifth fret, one string lower.
+    std::vector<cc::NoteObservation> notes;
+    for (int i = 0; i < 4; ++i) {
+        const double t = 1.0 * i;
+        const bool outlier = i == 2;
+        notes.push_back(priorNote(t, 146.83, {{slotOf(4, 0), outlier ? 0.30f : 0.70f},
+                                             {slotOf(5, 5), outlier ? 0.60f : 0.20f},
+                                             {slotOf(6, 10), 0.10f}}));
+        notes.push_back(priorNote(t, 220.00, {{slotOf(3, 2), outlier ? 0.30f : 0.90f},
+                                             {slotOf(4, 7), outlier ? 0.70f : 0.10f}}));
+        notes.push_back(priorNote(t, 293.66, {{slotOf(2, 3), outlier ? 0.30f : 0.95f},
+                                             {slotOf(3, 7), outlier ? 0.70f : 0.05f}}));
+        notes.push_back(priorNote(t, 369.99, {{slotOf(1, 2), outlier ? 0.30f : 0.95f},
+                                             {slotOf(2, 7), outlier ? 0.70f : 0.05f}}));
+    }
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    cc::SolverOptions options;
+    options.inharmonicityWeight = 0;
+    options.timbreWeight = 0;
+    const auto strings = [&](const std::vector<cc::NoteObservation>& input) {
+        std::vector<int> result;
+        for (const auto& n : cc::solveFretboard(input, profile, options))
+            result.push_back(n.position.stringNumber);
+        return result;
+    };
+    const std::vector<int> open{4, 3, 2, 1};
+    const auto before = strings(notes);
+    // Without pooling, the third chord follows its own frames.
+    REQUIRE(std::vector<int>(before.begin() + 8, before.begin() + 12) == std::vector<int>{5, 4, 3, 2});
+
+    cc::detail::poolRepeatedPitchPriors(notes);
+    const auto after = strings(notes);
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        CHECK(std::vector<int>(after.begin() + 4 * i, after.begin() + 4 * i + 4) == open);
+    }
+}
+
+TEST_CASE("Pooling repeats never revives a string that the note itself ruled out", "[transcription]")
+{
+    // A B3 played as the open second string several times, then fretted on
+    // the third string inside a box. The boxed attack has no open-string
+    // evidence of its own, so its repeats must not reintroduce it.
+    std::vector<cc::NoteObservation> notes;
+    for (int i = 0; i < 5; ++i)
+        notes.push_back(priorNote(0.5 * i, 246.94, {{slotOf(2, 0), 0.60f}, {slotOf(3, 4), 0.40f}}));
+    notes.push_back(priorNote(3.0, 246.94, {{slotOf(3, 4), 0.97f}, {slotOf(2, 0), 0.02f}, {slotOf(4, 9), 0.01f}}));
+    cc::detail::poolRepeatedPitchPriors(notes);
+
+    const auto& boxed = *notes.back().fretPrior;
+    CHECK(boxed[slotOf(2, 0)] == 0.02f);
+    CHECK(boxed[slotOf(4, 9)] == 0.01f);
+    CHECK(boxed[slotOf(3, 4)] > 0.5f);
+    // The open attacks keep their own majority while borrowing some support.
+    const auto& open = *notes.front().fretPrior;
+    CHECK(open[slotOf(2, 0)] > open[slotOf(3, 4)]);
+    CHECK(open[slotOf(3, 4)] > 0.40f);
+}
+
+TEST_CASE("A melody can return to a pitch in a new hand position", "[transcription]")
+{
+    // G#4 on B9 in the first phrase, then G13 between G10 and D11.
+    // The new attack favours G13 but B9 is still a viable alternative.
+    std::vector<cc::NoteObservation> notes;
+    for (int i = 0; i < 6; ++i)
+        notes.push_back(priorNote(i * 0.5, 415.30, {{slotOf(2, 9), 0.98f}, {slotOf(3, 13), 0.02f}}));
+    notes.push_back(priorNote(5.0, 349.23, {{slotOf(3, 10), 0.99f}}));
+    notes.push_back(priorNote(5.4, 415.30, {{slotOf(3, 13), 0.62f}, {slotOf(2, 9), 0.30f},
+                                            {slotOf(1, 4), 0.08f}}));
+    notes.push_back(priorNote(5.8, 277.18, {{slotOf(4, 11), 0.97f}}));
+    const auto original = notes[7].fretPrior;
+    SECTION("nearby notes establish the new position") {
+        cc::detail::poolRepeatedPitchPriors(notes);
+        CHECK(notes[7].fretPrior == original);
+        cc::SolverOptions options;
+        options.inharmonicityWeight = options.timbreWeight = 0;
+        const auto solved = cc::solveFretboard(notes, cc::makeDefaultGuitarProfile(cc::Tuning{}), options);
+        REQUIRE(solved.size() == notes.size());
+        CHECK(solved[7].position.stringNumber == 3);
+        CHECK(solved[7].position.fret == 13);
+    }
+    SECTION("a note after a rest cannot establish the previous hand position") {
+        notes.back().onsetSec += 2;
+        notes.back().offsetSec += 2;
+        cc::detail::poolRepeatedPitchPriors(notes);
+        CHECK((*notes[7].fretPrior)[slotOf(2, 9)] > (*original)[slotOf(2, 9)]);
+    }
+    SECTION("an open string can ring inside a fretted phrase") {
+        for (int i = 0; i < 6; ++i)
+            notes[i] = priorNote(i * 0.5, 196.0, {{slotOf(4, 5), 0.99f}});
+        notes[7] = priorNote(5.4, 196.0, {{slotOf(3, 0), 0.93f}, {slotOf(4, 5), 0.07f}});
+        cc::detail::poolRepeatedPitchPriors(notes);
+        CHECK((*notes[7].fretPrior)[slotOf(3, 0)] == 0.93f);
+    }
+}
+
+TEST_CASE("Pooling skips distant sections and other pitches and leaves DSP notes alone",
+          "[transcription]")
+{
+    std::vector<cc::NoteObservation> notes{
+        priorNote(0.0, 196.00, {{slotOf(3, 0), 0.90f}, {slotOf(4, 5), 0.10f}}),
+        priorNote(0.5, 220.00, {{slotOf(3, 2), 0.20f}, {slotOf(4, 7), 0.80f}}),
+        priorNote(1.0, 220.00, {{slotOf(3, 2), 0.90f}, {slotOf(4, 7), 0.10f}}),
+        // The same G3 much later, in a different hand position.
+        priorNote(45.0, 196.00, {{slotOf(3, 0), 0.10f}, {slotOf(4, 5), 0.90f}}),
+    };
+    cc::NoteObservation dsp;
+    dsp.onsetSec = 1.5;
+    dsp.offsetSec = 1.9;
+    dsp.pitchHz = 220.0;
+    notes.push_back(dsp);
+    const auto original = notes;
+
+    cc::detail::poolRepeatedPitchPriors(notes);
+    CHECK(*notes[0].fretPrior == *original[0].fretPrior);
+    CHECK(*notes[3].fretPrior == *original[3].fretPrior);
+    CHECK_FALSE(notes[4].fretPrior.has_value());
+    // The two nearby A3 attacks share evidence; a single repeat moves less
+    // than half way.
+    const auto& first = *notes[1].fretPrior;
+    CHECK(first[slotOf(3, 2)] > 0.20f);
+    CHECK(first[slotOf(4, 7)] > first[slotOf(3, 2)]);
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        CAPTURE(i);
+        CHECK(notes[i].onsetSec == original[i].onsetSec);
+        CHECK(notes[i].pitchHz == original[i].pitchHz);
     }
 }

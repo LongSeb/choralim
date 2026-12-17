@@ -26,6 +26,8 @@ TEST_CASE("The compact model only accepts its trained fretboard", "[transcriptio
 }
 
 #ifdef CHORALIM_ENABLE_ONNX
+#include "../core/libchoralim-core/src/standard_decoder.hpp"
+
 namespace {
 
 std::filesystem::path fixture(const char* name)
@@ -49,6 +51,101 @@ std::vector<cc::FeatureFrame> makeFrames(int count)
 }
 
 } // namespace
+
+TEST_CASE("A strum can split a ringing note without adding speculative chord tones", "[transcription][onnx]")
+{
+    constexpr std::size_t count = 72, pitch = 12;
+    auto frames = makeFrames(3 * count);
+    const auto bin = 36 + pitch * 3;
+    for (const auto t : {22, 38, 40})
+        frames[3 * t].raw[bin] = 0.5f;
+    std::vector<float> scores(count * cc::detail::kStandardPitches * cc::detail::kStandardChannels, -5.0f);
+    const auto row = [&](std::size_t t, std::size_t p) {
+        return scores.data() + (t * cc::detail::kStandardPitches + p) * cc::detail::kStandardChannels;
+    };
+    for (std::size_t t = 6; t < 68; ++t)
+        row(t, pitch)[1] = 2.0f;
+    row(6, pitch)[0] = 4.0f;
+    row(22, pitch)[0] = 1.5f;
+    row(20, pitch - 5)[0] = 4.0f;
+    row(24, pitch + 7)[0] = 4.0f;
+    std::vector<int> expected{6};
+    SECTION("ascending sweep across the pitch") { expected.push_back(22); }
+    SECTION("descending sweep across the pitch") {
+        row(20, pitch - 5)[0] = row(24, pitch + 7)[0] = -5.0f;
+        row(20, pitch + 7)[0] = row(24, pitch - 5)[0] = 4.0f;
+        expected.push_back(22);
+    }
+    SECTION("only one independent attack") { row(20, pitch - 5)[0] = -5.0f; }
+    SECTION("two peaks on one other pitch") {
+        row(24, pitch + 7)[0] = -5.0f;
+        row(24, pitch - 5)[0] = 4.0f;
+    }
+    SECTION("opposing directions") {
+        row(24, pitch + 7)[0] = -5.0f;
+        row(24, pitch - 7)[0] = 4.0f;
+    }
+    SECTION("simultaneous chord") {
+        row(20, pitch - 5)[0] = row(24, pitch + 7)[0] = -5.0f;
+        row(22, pitch - 5)[0] = row(22, pitch + 7)[0] = 4.0f;
+    }
+    SECTION("ringing string with falling energy") { frames[3 * 20].raw[bin] = 0.6f; }
+    SECTION("no original strike") {
+        row(6, pitch)[0] = -5.0f;
+        expected.clear();
+    }
+    SECTION("already released") { row(16, pitch)[1] = row(17, pitch)[1] = -5.0f; }
+    SECTION("fading immediately after the sweep") { row(25, pitch)[1] = row(26, pitch)[1] = -5.0f; }
+    SECTION("a short note may end just after the strum") {
+        row(26, pitch)[1] = row(27, pitch)[1] = -5.0f;
+        expected.push_back(22);
+    }
+    SECTION("strong attack too close before the strum") {
+        row(16, pitch)[0] = 4.0f;
+        expected.push_back(16);
+    }
+    SECTION("a long pedal tone does not keep rearming") {
+        row(22, pitch)[0] = -5.0f;
+        row(40, pitch)[0] = 1.5f;
+        row(38, pitch - 5)[0] = row(42, pitch + 7)[0] = 4.0f;
+    }
+    SECTION("next strong strike has priority") {
+        row(28, pitch)[0] = 4.0f;
+        expected.push_back(28);
+    }
+    SECTION("recovered peaks cannot propagate") {
+        row(38, pitch)[0] = 1.5f;
+        row(36, pitch - 5)[0] = row(40, pitch + 7)[0] = 4.0f;
+        expected.push_back(22);
+    }
+    const auto notes = cc::detail::decodeStandardScores(frames, scores);
+    std::size_t index = 0;
+    for (const auto& note : notes) {
+        if (note.pitchHz != cc::Tuning::midiToHz(40 + pitch))
+            continue;
+        REQUIRE(index < expected.size());
+        CHECK(note.onsetSec == Catch::Approx(seconds(3 * expected[index])));
+        if (++index < expected.size())
+            CHECK(note.offsetSec == Catch::Approx(seconds(3 * expected[index])));
+    }
+    CHECK(index == expected.size());
+}
+
+TEST_CASE("Compact decoder rejects truncated scores and preserves peaks at take boundaries", "[transcription][onnx]")
+{
+    const auto frames = makeFrames(16); // Six scores with a partial last hop.
+    std::vector<float> scores(6 * cc::detail::kStandardPitches * cc::detail::kStandardChannels, -5.0f);
+    scores.front() = 4.0f;
+    scores[cc::detail::kStandardPitches * cc::detail::kStandardChannels] = 4.0f;
+    scores[scores.size() - cc::detail::kStandardChannels] = 4.0f;
+    const auto notes = cc::detail::decodeStandardScores(frames, scores);
+    REQUIRE(notes.size() == 2);
+    CHECK(notes.front().onsetSec == Catch::Approx(seconds(0)));
+    CHECK(notes.back().onsetSec == Catch::Approx(seconds(15)));
+    CHECK(notes.back().offsetSec == Catch::Approx(seconds(16)));
+    scores.pop_back();
+    CHECK_THROWS_AS(cc::detail::decodeStandardScores(frames, scores), std::invalid_argument);
+}
 
 TEST_CASE("Compact inference rejects invalid inputs and stays quiet through padding", "[transcription][onnx]")
 {

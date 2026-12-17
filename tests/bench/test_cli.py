@@ -161,13 +161,26 @@ class CliTests(unittest.TestCase):
         with wave.open(str(self.wav), "wb") as out:
             out.setparams((1, 2, rate, 0, "NONE", ""))
             out.writeframes(pcm.tobytes())
-        notes = self.transcribe("--profile", profile)["notes"]
-        self.assertEqual([(n["stringNumber"], n["fret"]) for n in notes], [(3, 13), (3, 13)])
-        for onset, note in zip((0.2, 1.0), notes):
-            self.assertAlmostEqual(note["onsetSec"], onset, delta=0.05)
-            self.assertAlmostEqual(note["pitchHz"], pitch, delta=2)
-        # Even without calibration, keep a single position per strike.
-        self.assertEqual(len(self.transcribe()["notes"]), 2)
+        # Exercise the same take through DSP and the model shipped in the studio.
+        # A correct note count alone can hide a missed strike plus a phantom chord.
+        routes = {"dsp": ()}
+        if models is not None:
+            routes["standard"] = ("--model", Path(__file__).resolve().parents[2] / "models" / "standard.onnx")
+        for route, options in routes.items():
+            for calibrated in (False, True):
+                with self.subTest(route=route, calibrated=calibrated):
+                    tuning = ("--profile", profile) if calibrated else ()
+                    take = self.transcribe(*options, *tuning)
+                    if options:
+                        self.assertIn(take["provider"], ("CPUExecutionProvider", "DmlExecutionProvider",
+                                                         "CoreMLExecutionProvider"))
+                    notes = take["notes"]
+                    self.assertEqual(len(notes), 2, take)
+                    for onset, note in zip((0.2, 1.0), notes):
+                        self.assertAlmostEqual(note["onsetSec"], onset, delta=0.05)
+                        self.assertAlmostEqual(note["pitchHz"], pitch, delta=2)
+                        if calibrated:
+                            self.assertEqual((note["stringNumber"], note["fret"]), (3, 13))
         for string, fret in ((3, 13), (2, 9), (1, 4)):
             line = self.transcribe("--string", str(string))["notes"]
             self.assertEqual([(n["stringNumber"], n["fret"]) for n in line], [(string, fret)] * 2)

@@ -2,6 +2,7 @@
 #include <choralim/core/transcription_model.hpp>
 
 #ifdef CHORALIM_ENABLE_ONNX
+#include "standard_decoder.hpp"
 #if defined(CHORALIM_ONNX_DIRECTML) && !defined(NOMINMAX)
 #define NOMINMAX
 #endif
@@ -395,7 +396,8 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
 {
     if (!supportsStandardModel(profile))
         throw std::invalid_argument("This model requires a six-string guitar in E standard at A4 = 440 Hz.");
-    constexpr std::size_t chunk = 160, context = 32, pitches = 49, channels = 8;
+    constexpr std::size_t chunk = 160, context = 32;
+    constexpr auto pitches = detail::kStandardPitches, channels = detail::kStandardChannels;
     constexpr std::array<std::int64_t, 3> inputShape{1, chunk, kVqtBins};
     constexpr std::array<std::int64_t, 4> scoresShape{1, chunk, pitches, channels};
     constexpr const char* inputName = "vqt16";
@@ -426,6 +428,18 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
                     scores.data() + first * pitches * channels);
         first = stop;
     }
+    return detail::decodeStandardScores(frames, scores);
+}
+
+} // namespace
+
+std::vector<NoteObservation> detail::decodeStandardScores(std::span<const FeatureFrame> frames,
+                                                          std::span<const float> scores)
+{
+    constexpr auto pitches = kStandardPitches, channels = kStandardChannels;
+    const auto count = (frames.size() + 2) / 3;
+    if (scores.size() != count * pitches * channels)
+        throw std::invalid_argument("Invalid compact note score dimensions");
     if (!std::ranges::all_of(scores, [](float f) { return std::isfinite(f); }))
         throw std::runtime_error("Non-finite note scores");
 
@@ -440,28 +454,82 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
     // frames per note. Full log(3) correction clips quiet tails in room
     // recordings. Half that bias balances early and late releases.
     constexpr float kSustainThreshold = 0.54930615f;
+    constexpr float strongAttack = 2.5f;
+    const auto onset = [&](std::size_t t, std::size_t p) { return scores[(t * pitches + p) * channels]; };
+    const auto isPeak = [&](std::size_t t, std::size_t p) {
+        // One event per peak, resolving plateaus towards the first frame.
+        for (auto j = t - std::min<std::size_t>(t, 3); j < std::min(t + 4, count); ++j)
+            if (onset(j, p) > onset(t, p) || (j < t && onset(j, p) == onset(t, p)))
+                return false;
+        return true;
+    };
+    // A quieter attack can belong to a strum if two other strong peaks
+    // support the same sweep direction within 48 ms. Simultaneous peaks
+    // provide no direction, and recovered notes cannot support each other.
+    const auto inStrum = [&](std::size_t t, std::size_t p) {
+        std::size_t up = 0, down = 0;
+        for (std::size_t q = 0; q < pitches; ++q) {
+            if (q == p)
+                continue;
+            for (auto j = t - std::min<std::size_t>(t, 3); j < std::min(t + 4, count); ++j) {
+                if (j == t || onset(j, q) < strongAttack || !isPeak(j, q))
+                    continue;
+                auto& support = (j < t) == (q < p) ? up : down;
+                if (++support == 2)
+                    return true;
+                break;
+            }
+        }
+        return false;
+    };
     for (std::size_t p = 0; p < pitches; ++p) {
         const auto row = [&](std::size_t t) { return scores.data() + (t * pitches + p) * channels; };
+        const auto release = [&](std::size_t t, std::size_t limit) {
+            auto end = std::min(t + 2, limit);
+            while (end < limit && (row(end)[1] > kSustainThreshold ||
+                                   (end + 1 < limit && row(end + 1)[1] > kSustainThreshold)))
+                ++end;
+            return end;
+        };
         std::vector<std::size_t> attacks;
         for (std::size_t t = 0; t < count; ++t) {
             const auto score = row(t)[0];
-            if (score < 2.5f)
+            if (score < 1.0f || !isPeak(t, p))
                 continue;
-            // One event per peak, resolving plateaus towards the first frame.
-            bool peak = true;
-            for (auto j = t - std::min<std::size_t>(t, 3); j < std::min(t + 4, count); ++j)
-                if (row(j)[0] > score || (j < t && row(j)[0] == score))
-                    peak = false;
-            if (peak)
-                attacks.push_back(t);
+            if (score < strongAttack) {
+                // Split only a still-ringing pitch from a recent, confident
+                // strike. Allow a short release, but require another 48 ms
+                // of ringing and leave 128 ms between detected attacks.
+                constexpr std::size_t minSpacing = 8, maxAge = 32;
+                if (attacks.empty() || row(attacks.back())[0] < strongAttack
+                    || t - attacks.back() < minSpacing || t - attacks.back() > maxAge
+                    || t + 3 >= count || !inStrum(t, p)
+                    || release(attacks.back(), t + 4) < t + 4)
+                    continue;
+                // Energy from neighbouring strings can lift the onset score
+                // while this string just decays. Compare equal 64 ms windows
+                // at its own fundamental before accepting the extra attack.
+                const auto bin = 36 + p * 3;
+                double before = 0, after = 0;
+                for (std::size_t j = 0; j < 4; ++j) {
+                    before += frames[(t - 4 + j) * 3].raw[bin];
+                    after += frames[(t + j) * 3].raw[bin];
+                }
+                if (after <= before)
+                    continue;
+                bool competing = false;
+                for (auto j = t + 1; j < std::min(count, t + minSpacing); ++j)
+                    if (row(j)[0] >= strongAttack && isPeak(j, p))
+                        competing = true;
+                if (competing)
+                    continue;
+            }
+            attacks.push_back(t);
         }
         attacks.push_back(count);
         for (std::size_t i = 1; i < attacks.size(); ++i) {
             const auto t = attacks[i - 1], limit = attacks[i];
-            std::size_t end = std::min(t + 2, limit);
-            while (end < limit && (row(end)[1] > kSustainThreshold ||
-                                   (end + 1 < limit && row(end + 1)[1] > kSustainThreshold)))
-                ++end;
+            const auto end = release(t, limit);
             NoteObservation note;
             note.onsetSec = seconds(t);
             note.offsetSec = seconds(end);
@@ -501,6 +569,7 @@ std::vector<NoteObservation> standardNotes(Ort::Session& session,
     return notes;
 }
 
+namespace {
 
 std::vector<NoteObservation> fullModel(Ort::Session& session, std::span<const FeatureFrame> frames,
                                       const GuitarProfile& profile,
@@ -602,7 +671,11 @@ Ort::SessionOptions makeSessionOptions(bool accelerated)
     if (accelerated) {
         options.AddConfigEntry(kOrtSessionOptionsRecordEpGraphAssignmentInfo, "1");
 #if defined(__APPLE__)
-        options.AppendExecutionProvider("CoreML", {{"ModelFormat", "MLProgram"}});
+        // E5RT can print unbounded-shape diagnostics to stdout before falling
+        // back, corrupting CLI JSON. Keep dynamic inputs on the CPU. The
+        // bundled model uses fixed-size chunks and remains eligible for CoreML.
+        options.AppendExecutionProvider("CoreML", {{"ModelFormat", "MLProgram"},
+                                                 {"RequireStaticInputShapes", "1"}});
 #elif defined(CHORALIM_ONNX_DIRECTML)
         options.DisableMemPattern();
         const void* api = nullptr;
