@@ -1,6 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <style>:root{--surface:#0C0C0F;--ink:#F3F1EE;--accent:#FF8F45}</style>
-  <rect width="32" height="32" rx="5" fill="var(--surface)"/>
-  <path d="M3 16h26M10 4v24M22 4v24" stroke="var(--ink)" stroke-width="2"/>
-  <circle cx="16" cy="16" r="3" fill="var(--accent)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Choralim</title>
+  <style>
+    :root { --surface: #0C0C0F; --ink: #F3F1EE; --accent: #FF8F45 }
+    .plate { fill: var(--surface) }
+    .inlay { fill: var(--ink) }
+    .contact { fill: var(--accent) }
+  </style>
+  <path class="plate" fill="#0C0C0F" d="M11 0H21Q27 0 29.5 2.5T32 11V21Q32 27 29.5 29.5T21 32H11Q5 32 2.5 29.5T0 21V11Q0 5 2.5 2.5T11 0Z"/>
+  <path class="inlay" fill="#F3F1EE" d="M25.192 6.808A13 13 0 1 0 25.192 25.192L21.303 21.303A7.5 7.5 0 1 1 21.303 10.697ZM8 15V17H29V15Z"/>
+  <circle class="contact" fill="#FF8F45" cx="16" cy="16" r="3.75"/>
 </svg>

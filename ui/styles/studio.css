@@ -139,31 +139,12 @@ select {
   min-width: 0;
 }
 
-/* Choralim Harmonic Node Emblem + Wordmark */
+/* Choralim emblem and wordmark */
 .brand-lockup {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
-}
-
-.brand-emblem {
-  width: 20px;
-  height: 20px;
-  display: block;
-  flex-shrink: 0;
-}
-
-.brand-emblem-axis {
-  stroke: var(--ink-muted);
-}
-
-.brand-emblem-rule {
-  stroke: var(--ink-primary);
-}
-
-.brand-emblem-node {
-  fill: var(--accent-primary);
 }
 
 .brand-wordmark {
@@ -4438,8 +4419,11 @@ select.cal-trace-tag {
 }
 
 @media (max-width: 1090px) {
-  .brand-wordmark { display: none; }
   .ws-tab-label { font-size: 12px; }
+}
+
+@media (max-width: 1023px) {
+  .brand-wordmark { display: none; }
 }
 
 @media (max-width: 960px) {
@@ -4449,7 +4433,11 @@ select.cal-trace-tag {
 }
 
 @media (max-width: 820px) {
-  .topbar-left .brand-lockup, .meter-readout { display: none; }
+  .meter-readout { display: none; }
+}
+
+@media (max-width: 799px) {
+  .topbar-left .brand-lockup { display: none; }
 }
 
 @media (max-height: 675px) {
@@ -4465,6 +4453,8 @@ select.cal-trace-tag {
 
   .signal-schematic-band {
     grid-template-columns: 1fr;
+    /* Keep the status rail below the stacked input and monitor controls. */
+    min-height: min-content;
   }
 
   .input-stage-module {

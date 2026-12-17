@@ -1,14 +1,24 @@
-# Choralim
+# <img src="docs/assets/mark.svg" width="32" height="32" alt=""> Choralim
 
 **Turn a guitar take into editable tab.** Choralim is an open-source desktop app for Windows and macOS. Record through a microphone or audio interface, listen back and change the fingering before printing a part with or without standard notation.
 
-[Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Songwriting goals](ROADMAP.md)
+[**Download v0.2.0-alpha.1**](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.1) · [Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
-[![Nine-note guitar tab with the eighth note highlighted at fret 11 on the G string. Play the recording and edit this note.](docs/assets/guitarset-phrase.svg)](https://longseb.github.io/choralim/#interactive-demo)
+**Desktop alpha for Windows x64 and Mac with Apple silicon.** Start with a short take and check the tab by ear. Choralim can miss notes, add extra attacks or suggest the wrong string, especially in dense chords.
 
-**Development preview.** Listen for the eighth note in the demo. Choralim heard F♯4 and placed it at fret 11 on G. The player used fret 7 on B. Try moving it to the other string, then save the corrected tab.
+[![Nine-note guitar tab with the eighth note highlighted at fret 7 on the B string. Play the recording and edit this note.](docs/assets/guitarset-phrase.svg)](https://longseb.github.io/choralim/#interactive-demo)
 
-For your own music, build the standalone app or [transcribe a WAV](#transcribe-a-wav) with the command-line tool.
+Listen for the highlighted F♯ in the [interactive example](https://longseb.github.io/choralim/#interactive-demo). Choralim placed it at fret 7 on B, where the guitarist played it. Try fret 11 on G for the same pitch, then save your version.
+
+## Get the desktop alpha
+
+Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.1) and expand **Assets**. Choose the Choralim ZIP for your computer. GitHub’s **Source code** archives are for building the app yourself.
+
+- **Windows x64** — Extract the entire ZIP, then open `Choralim.exe`. Keep the model, libraries and helper programs beside it.
+- **Apple silicon** — Choose the arm64 ZIP for the local model on macOS 14 or later. Unzip it and open `Choralim.app`.
+- **Intel Mac or macOS 13** — Choose the Universal ZIP for DSP transcription and the VST3 and Audio Unit inserts.
+
+These are prerelease builds. Check the release notes for signing status and any first-launch warnings. Use the standalone app for recording and tab editing. For an existing mono file, you can also [transcribe a WAV](#transcribe-a-wav) with the command-line tool built from source.
 
 ## Your first take
 
@@ -111,6 +121,6 @@ On macOS use `build/macos-universal-release/choralim-cli`. The CLI uses the sign
 
 [Report a transcription error](CONTRIBUTING.md#report-a-transcription-error) · [Development and tests](CONTRIBUTING.md) · [Benchmark guide](tests/bench/README.md) · [Security](SECURITY.md)
 
-The core and WebView UI use [Apache-2.0](LICENSE). The native app, DAW insert and plug-in host use [GPL-3.0-or-later](LICENSE-GPL-3.0). Choralim generated the illustrated tab from [a GuitarSet recording](https://longseb.github.io/choralim/#credits) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [model notes](models/README.md) for training data credits.
+The core and WebView UI use [Apache-2.0](LICENSE). The native app, DAW insert and plug-in host sources use [GPL-3.0-or-later](LICENSE-GPL-3.0). The distributed desktop builds also include [JUCE](https://github.com/juce-framework/JUCE/blob/8.0.18-security/LICENSE.md) under [AGPL-3.0](LICENSE-AGPL-3.0). Choralim generated the illustrated tab from [a GuitarSet recording](https://longseb.github.io/choralim/#credits) by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [model notes](models/README.md) for training data credits.
 
 Copyright © 2026 Sebi Torres and the Choralim contributors.

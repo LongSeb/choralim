@@ -18,7 +18,7 @@
   // Each tuple is the detected attack in seconds, string (high E = 1), fret.
   const take = [
     [0.208, 4, 7], [0.448, 3, 7], [0.704, 2, 5], [1.120, 1, 5], [1.504, 2, 5],
-    [2.560, 3, 7], [2.768, 2, 6], [2.976, 3, 11], [3.216, 3, 7]
+    [2.560, 3, 7], [2.768, 2, 6], [2.976, 2, 7], [3.216, 3, 7]
   ];
   const labels = ['e', 'B', 'G', 'D', 'A', 'E'];
   const duration = 3.77;
@@ -72,10 +72,10 @@
   }
   renderTab();
   choices.forEach(button => button.addEventListener('click', () => {
-    const correct = button.dataset.string === '2';
-    take[edit] = correct ? [2.976, 2, 7] : [2.976, 3, 11];
+    const original = button.dataset.string === '2';
+    take[edit] = original ? [2.976, 2, 7] : [2.976, 3, 11];
     renderTab();
-    position.textContent = correct ? 'Matches the player · F♯4 on B' : 'Desktop transcription · F♯4 on G';
+    position.textContent = original ? 'Original · F♯4 on B' : 'Alternate · F♯4 on G';
   }));
 
   function updatePlayhead() {

@@ -1248,6 +1248,23 @@ test("partial transport events keep the score, tuning, selection and scrub posit
   assert.equal(note, id("scoreNotes").querySelector("button"));
 });
 
+test("fretboard tuning, selected fret and alternatives use the inspector's pitch spelling", async t => {
+  const take = readyTake();
+  take.strings.find(s => s.stringNumber === 2).midiNote = 58;
+  const { id } = await openStudio(t, "standalone", false, take);
+  id("tab-tablature").click();
+  const board = id("tabFretboard");
+  const pitch = id("tabPitch").textContent;
+  assert.equal(pitch, "Eb4");
+  assert.equal(board.querySelectorAll(".neck-tuning")[1].textContent, "Bb3");
+  const cells = board.querySelectorAll('[aria-selected="true"], .is-alternative');
+  assert.ok(cells.length > 1);
+  for (const cell of cells) {
+    assert.equal(cell.getAttribute("aria-label").split(" ")[0], pitch);
+    assert.equal(cell.title.split(" ")[0], pitch);
+  }
+});
+
 test("alternate voicings stay in the inspector and never add frets or onsets to the score", async t => {
   const primary = readyTake().notes[0];
   primary.alternatives.push({ stringNumber: 1, fret: 0 }, { stringNumber: 2, fret: 5 });

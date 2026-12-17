@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 322" role="img" aria-labelledby="title desc">
   <title id="title">A short line in D · E standard</title>
-  <desc id="desc">Choralim’s starting tab for a recorded nine-note phrase. The highlighted F♯ on the G string can move to fret seven on the B string.</desc>
+  <desc id="desc">Choralim’s starting tab for a recorded nine-note phrase. The highlighted F♯ on the B string can move to fret eleven on the G string.</desc>
   <metadata>GuitarSet 05_Jazz1-130-D_solo_mic, 0.44–4.21 s. Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello. CC BY 4.0. https://zenodo.org/records/3371780</metadata>
   <style>:root{--surface:#0C0C0F;--ink:#F3F1EE;--type:#BDB9B4;--rule:#555459;--accent:#FF8F45;--wave:#7FB5FF}text{font-family:"JetBrains Mono",Consolas,monospace;font-size:19px;fill:var(--ink);text-anchor:middle}.legend{font-size:16px;fill:var(--type)}</style>
   <rect width="960" height="322" rx="5" fill="var(--surface)"/>
@@ -20,6 +20,6 @@
   <rect x="384" y="153" width="26" height="26" rx="2" fill="var(--surface)"/><text x="397" y="173">5</text>
   <rect x="624" y="182" width="26" height="26" rx="2" fill="var(--surface)"/><text x="637" y="202">7</text>
   <rect x="671" y="153" width="26" height="26" rx="2" fill="var(--surface)"/><text x="684" y="173">6</text>
-  <rect x="716" y="182" width="32" height="26" rx="2" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/><text x="732" y="202">11</text>
+  <rect x="719" y="153" width="26" height="26" rx="2" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/><text x="732" y="173">7</text>
   <rect x="773" y="182" width="26" height="26" rx="2" fill="var(--surface)"/><text x="786" y="202">7</text>
 </svg>

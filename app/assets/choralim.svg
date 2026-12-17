@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Choralim</title>
+  <desc>An ivory C surrounds a single amber contact on a guitar string.</desc>
+  <defs>
+    <path id="plate" d="M387 100H637C738 100 796 111 842 149C854 159 865 170 875 182C913 228 924 286 924 387V637C924 738 913 796 875 842C865 854 854 865 842 875C796 913 738 924 637 924H387C286 924 228 913 182 875C170 865 159 854 149 842C111 796 100 738 100 637V387C100 286 111 228 149 182C159 170 170 159 182 149C228 111 286 100 387 100Z"/>
+    <!-- The terminals share a 45 degree cut through the two concentric circles. -->
+    <path id="inlay" d="M732.62 291.38A312 312 0 1 0 732.62 732.62L639.28 639.28A180 180 0 1 1 639.28 384.72Z"/>
+    <linearGradient id="lip" x2="0" y2="1">
+      <stop stop-color="#95969B"/>
+      <stop offset=".13" stop-color="#4F4F54"/>
+      <stop offset=".52" stop-color="#2D2D31"/>
+      <stop offset=".94" stop-color="#08080A"/>
+      <stop offset="1" stop-color="#313135"/>
+    </linearGradient>
+    <radialGradient id="graphite" cx=".26" cy="-.12" r="1.16">
+      <stop stop-color="#424247"/>
+      <stop offset=".42" stop-color="#252529"/>
+      <stop offset=".8" stop-color="#111114"/>
+      <stop offset="1" stop-color="#0C0C0F"/>
+    </radialGradient>
+    <linearGradient id="ivory" x1=".3" y1="0" x2=".64" y2="1">
+      <stop stop-color="#FFFEFB"/>
+      <stop offset=".29" stop-color="#F3F1EE"/>
+      <stop offset=".58" stop-color="#DFDCD6"/>
+      <stop offset=".88" stop-color="#F2EFEA"/>
+      <stop offset="1" stop-color="#DAD7D1"/>
+    </linearGradient>
+    <linearGradient id="bevel" x2="0" y2="1">
+      <stop stop-color="#FFFFFA"/>
+      <stop offset=".55" stop-color="#C7C4BE"/>
+      <stop offset="1" stop-color="#878482"/>
+    </linearGradient>
+    <linearGradient id="string" x2="0" y2="1">
+      <stop stop-color="#AAA7A1"/>
+      <stop offset=".26" stop-color="#FFFEF7"/>
+      <stop offset=".62" stop-color="#DCD9D3"/>
+      <stop offset="1" stop-color="#888581"/>
+    </linearGradient>
+    <radialGradient id="reflection">
+      <stop offset=".37" stop-color="#FF7A2E" stop-opacity=".34"/>
+      <stop offset=".68" stop-color="#FF7A2E" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#FF7A2E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="amber" cx=".4" cy=".33" r=".72">
+      <stop stop-color="#FFC084"/>
+      <stop offset=".5" stop-color="#FF963D"/>
+      <stop offset=".84" stop-color="#FF7221"/>
+      <stop offset="1" stop-color="#CB5011"/>
+    </radialGradient>
+    <linearGradient id="lens" x2="0" y2="1">
+      <stop stop-color="#FFE4C8"/>
+      <stop offset=".5" stop-color="#FF8F45"/>
+      <stop offset="1" stop-color="#FFAD57"/>
+    </linearGradient>
+  </defs>
+
+  <use xlink:href="#plate" fill="url(#lip)"/>
+  <use xlink:href="#plate" transform="translate(512 509) scale(.982) translate(-512 -512)" fill="url(#graphite)"/>
+
+  <use xlink:href="#inlay" transform="translate(0 11)" fill="#08080A"/>
+  <use xlink:href="#inlay" transform="translate(0 5)" fill="#87837F"/>
+  <use xlink:href="#inlay" fill="url(#ivory)" stroke="url(#bevel)" stroke-width="4"/>
+  <path d="M332 501H824V537H332Z" fill="#08080A"/>
+  <path d="M332 494H824V530H332Z" fill="url(#string)"/>
+
+  <circle cx="512" cy="512" r="224" fill="url(#reflection)"/>
+  <circle cx="512" cy="518" r="95" fill="#4C230F"/>
+  <circle cx="512" cy="512" r="89" fill="url(#amber)" stroke="url(#lens)" stroke-width="5"/>
+</svg>

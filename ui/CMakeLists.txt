@@ -5,6 +5,7 @@ juce_add_binary_data(ChoralimWebUI
     NAMESPACE ChoralimWebUI
     SOURCES
         index.html
+        ../docs/assets/mark.svg
         styles/tokens.css
         styles/studio.css
         styles/monitor.css

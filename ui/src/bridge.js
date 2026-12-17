@@ -3357,7 +3357,9 @@
     const label = note => (uncertain(note) ? "Uncertain voicing. " : "") +
       (dead(note) ? "Dead note, string " + note.stringNumber : midiToNoteName(pitch(note)) + ", " + position(note)) +
       " at " + takeTime(note.onsetSec) + (note.technique && !dead(note) ? ", " + techniqueName(note) : "");
-    const neck = window.ChoralimFretboard(byId("tabFretboard"), { preview: previewPosition, commit: edit });
+    const neck = window.ChoralimFretboard(byId("tabFretboard"), {
+      preview: previewPosition, commit: edit, pitchName: midiToNoteName
+    });
     const map = window.ChoralimTabMap(byId("tabMap"), {
       seek: seekTo,
       saveSection: (bar, name) => command("section", { bar, name }),

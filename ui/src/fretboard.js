@@ -2,14 +2,12 @@
 (() => {
   "use strict";
 
-  const pitchNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-  const pitchName = midi => pitchNames[midi % 12] + (Math.floor(midi / 12) - 1);
   const same = (a, b) => a?.stringNumber === b?.stringNumber && a?.fret === b?.fret;
   const inlays = new Set([3, 5, 7, 9, 12, 15, 17, 19, 21, 24]);
 
   // All position changes are speculative until release. The host owns the
   // current note and history, including which strings a chord already uses.
-  window.ChoralimFretboard = function (root, { preview, commit }) {
+  window.ChoralimFretboard = function (root, { preview, commit, pitchName }) {
     const make = (parent, className, role) => {
       const element = document.createElement("div");
       element.className = className;

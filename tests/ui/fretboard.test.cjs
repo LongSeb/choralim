@@ -17,6 +17,7 @@ function setup(t) {
   const edits = [], previews = [];
   const save = p => p && at(p.stringNumber, p.fret);
   const neck = w.ChoralimFretboard(root, {
+    pitchName: midi => "MIDI " + midi,
     preview: p => previews.push(save(p)),
     commit: p => edits.push(save(p))
   });
@@ -60,7 +61,7 @@ test("Fret 5 to 8 changes the pitch and every ring, including open and high fret
   assert.deepEqual(edits, [at(2, 8)]);
   update({ id: 1, ...at(2, 8) });
   assert.deepEqual(options(), [at(1, 3), at(3, 12), at(4, 17), at(5, 22)]);
-  assert.match(cell(3, 12).getAttribute("aria-label"), /G4.*same pitch/);
+  assert.match(cell(3, 12).getAttribute("aria-label"), /MIDI 67.*same pitch/);
   cell(3, 12).click();
   assert.deepEqual(edits, [at(2, 8), at(3, 12)]);
 });

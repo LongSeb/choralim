@@ -36,6 +36,8 @@ juce_add_gui_app(Choralim
     PRODUCT_NAME "Choralim"
     COMPANY_NAME "Choralim"
     BUNDLE_ID "com.choralim.studio"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/choralim.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/choralim-small.png"
     VERSION "${PROJECT_VERSION}"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Choralim needs audio input access to capture the dry DI signal from your guitar for calibration and transcription."

@@ -129,6 +129,7 @@ p, dd { color: var(--ink-secondary); margin: 16px 0; }
 }
 .hero .wrap { padding-block: clamp(56px, 5vw, 82px) clamp(64px, 6vw, 104px); }
 .lead { max-width: min(42%, 43ch); font-size: clamp(17px, 1.32vw, 21px); margin-block: 24px 30px; }
+.platforms { margin: 14px 0 0; color: var(--ink-secondary); }
 
 .demo {
   position: relative;
@@ -212,8 +213,10 @@ dt, dd { margin: 0; padding-block: 20px; border-bottom: 1px solid var(--border-e
 dt { font-weight: 500; padding-right: 32px; }
 dt:first-child, dd:first-of-type { border-top: 1px solid var(--border-emphasis); }
 .start { align-items: start; margin-top: 42px; }
-.start p { max-width: 48ch; margin: 14px 0 24px; }
-.start strong { font-weight: 500; color: var(--ink-primary); }
+.start p { max-width: 52ch; margin: 14px 0 24px; }
+#releases strong { font-weight: 500; color: var(--ink-primary); }
+.browser-note { margin: 40px 0 0; padding-top: 24px; border-top: 1px solid var(--border-hairline); font-size: 15px; }
+.browser-note a { display: inline-block; margin-right: 12px; }
 footer .wrap { padding-block: 32px; }
 footer .row { font-size: 14px; }
 #credits { max-width: 105ch; font-size: 13px; margin: 20px 0 0; color: var(--ink-muted-elevated); overflow-wrap: anywhere; }
@@ -223,7 +226,7 @@ footer .row { font-size: 14px; }
   .wrap { width: 92%; }
   .split, .start { gap: 6%; }
   .lead { max-width: 48%; }
-  .hero img { mask-image: linear-gradient(to right, transparent 24%, var(--bg-void) 68%); }
+  .hero img { mask-image: linear-gradient(to right, transparent 38%, var(--bg-void) 74%); }
   nav, .tools { gap: 16px; }
   .editor { grid-template-columns: minmax(0, 1fr) 310px; }
   .transport { gap: 12px; }
@@ -256,6 +259,8 @@ footer .row { font-size: 14px; }
 @media (max-width: 520px) {
   .tools > a { display: none; }
   .wordmark { font-size: 22px; gap: 6px; }
+  .hero .actions { flex-direction: column; align-items: start; gap: 12px; }
+  .hero .platforms { margin-top: 18px; }
   nav, .theme select { font-size: 13px; }
   .demo { --pad: 14px; }
   .transport { grid-template-columns: auto minmax(0,1fr) auto; gap: 10px; }
@@ -272,6 +277,7 @@ footer .row { font-size: 14px; }
   .start { margin-top: 30px; }
   .row { flex-wrap: wrap; gap: 8px; }
   .row select { font-size: 13px; }
+  .browser-note a { display: block; width: fit-content; margin-bottom: 10px; }
   dt, dd { font-size: 14px; }
   dt { padding-right: 18px; }
   footer nav { gap: 12px; flex-wrap: wrap; }
