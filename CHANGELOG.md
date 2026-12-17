@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+## [0.2.0-alpha.1] · 2026-12-16
+
+The first downloadable studio preview includes a new Choralim app icon, matching studio and site branding, and portable desktop builds.
+
 ### Transcription
 
-- The Windows x64 release preset includes [a local neural model](models/README.md) for six-string E standard at A4 = 440 Hz. Select **All strings** to use it in the standalone app. Custom tunings, seven strings and single-string takes keep the DSP path.
+- The Windows x64 and Apple silicon standalone previews include [a local neural model](models/README.md) for six-string E standard at A4 = 440 Hz. Select **All strings** to use it. The Universal Mac preview, custom tunings, seven strings and single-string takes use the DSP path.
+- Repeated strums can recover a quiet attack when its fundamental grows alongside other strings. The solver uses nearby repetitions of the same pitch to help choose a consistent fingering.
+- Dynamic model inputs use the CPU on Mac to keep CoreML diagnostics out of CLI JSON.
 - The detector checks for body resonances, ringing notes and repeated attacks. The fretboard solver keeps alternate fingerings and ends held notes when a new position needs the same string.
 - On uncalibrated takes, the standard model now uses its string predictions and the fretting hand's movement to place notes. Default string stiffness and tone no longer override those predictions. Calibrated recordings still use measured string data.
 - `choralim-cli` transcribes mono WAVs using a tuning preset or saved profile. Pass `--model models/standard.onnx` to use the included model with a compatible build and tuning.
@@ -19,6 +25,8 @@
 
 - Record up to five minutes of dry mono input in the standalone app. Choose all strings or a single string before recording. Analysis starts when the take stops.
 - Route monitoring through up to six ordered VST3 effects in one isolated process. Each has a bypass switch, editor and move controls. The dry input stays separate and remains available if the worker exits.
+- Low Latency selects a smaller supported buffer. The Mac compensates for clock drift between input and output devices. Reset FX restarts processing without closing a take.
+- The fretboard and note inspector now agree on sharp and flat spellings.
 - Switch between open takes in Record and Tablature. Each retains its own edits, clipboard, tempo and playhead for the session.
 - Save all open takes in one `.choralimset` file. Reopen the set with the same take selected and each playhead in place. Single-take `.choralim` files still work.
 - Open another project directly after recording. Close the active project with a choice to save, discard or cancel.

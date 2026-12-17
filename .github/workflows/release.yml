@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Dry-run SemVer tag (e.g. v0.1.0-proposal)"
+        description: "Dry-run SemVer tag"
         required: true
-        default: "v0.1.0-proposal"
+        default: "v0.2.0-alpha.1"
 
 permissions:
   contents: write
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   # ============================================================================
-  # 1. Validate SemVer Tag, Changelog Entry & Build Portable Proposal/Docs Bundle
+  # 1. Validate SemVer and archive the tagged source
   # ============================================================================
   prepare-release:
     name: Validate Tag & Prepare Release Metadata
@@ -84,9 +84,34 @@ jobs:
           path: release-artifacts/*
 
   # ============================================================================
-  # 2. macOS Universal Binary (.dmg + .pkg), Developer ID Signing & Notarization
-  #    (Auto-activates in Phase 1 when CMakeLists.txt is present)
+  # 2. Standalone CoreML build and Universal DSP / DAW build
   # ============================================================================
+  package-apple-silicon:
+    name: Package Apple silicon with CoreML
+    needs: prepare-release
+    if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and test the standalone app with the packaged model
+        run: |
+          command -v ninja >/dev/null || brew install ninja
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCHORALIM_BUILD_PLUGIN=OFF -DCHORALIM_ENABLE_ONNX=ON
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Bundle the runtime, sign locally and verify
+        run: python scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}" --apple-silicon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apple-silicon
+          path: release-artifacts/*
+          if-no-files-found: error
+
   package-macos:
     name: Package macOS Universal
     needs: prepare-release
@@ -109,7 +134,7 @@ jobs:
       - name: Configure & Build Universal Binary (arm64 + x86_64)
         run: |
           cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_BUILD_TYPE=Release -DCHORALIM_ENABLE_ONNX=OFF \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           cmake --build build --parallel
 
@@ -151,8 +176,7 @@ jobs:
           if-no-files-found: error
 
   # ============================================================================
-  # 3. Windows x64 Installer (.msi / Inno Setup) & Authenticode Signing
-  #    (Auto-activates in Phase 1 when CMakeLists.txt is present)
+  # 3. Windows x64 with DirectML
   # ============================================================================
   package-windows:
     name: Package Windows x64
@@ -204,6 +228,8 @@ jobs:
           } else {
             python scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}"
           }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C build/_deps/juce-src archive --format=tar.gz --prefix=JUCE/ HEAD -o "$PWD/release-artifacts/JUCE-source.tar.gz"
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -217,11 +243,12 @@ jobs:
   # ============================================================================
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare-release, package-macos, package-windows]
+    needs: [prepare-release, package-macos, package-apple-silicon, package-windows]
     if: >-
       always()
       && needs.prepare-release.result == 'success'
       && (needs.package-macos.result == 'success' || needs.package-macos.result == 'skipped')
+      && (needs.package-apple-silicon.result == 'success' || needs.package-apple-silicon.result == 'skipped')
       && (needs.package-windows.result == 'success' || needs.package-windows.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
@@ -259,12 +286,16 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
+          NOTES=(--generate-notes)
+          if [[ -f "docs/releases/$TAG.md" ]]; then
+            NOTES=(--notes-file "docs/releases/$TAG.md")
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* \
               --title "Choralim ${TAG}" \
-              --generate-notes \
+              "${NOTES[@]}" \
               $PRERELEASE_FLAG
           fi
 
