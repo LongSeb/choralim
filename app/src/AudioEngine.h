@@ -4,14 +4,15 @@
 //
 //   ADC ──► audioDeviceIOCallbackWithContext (RT thread)
 //             ├─► choralim::core::DualPathRouter::processBlock
-//             │     ├─► Tap A capture hook ──► TakeTransport::processCapture (bounded mono DI take)
+//             │     ├─► Tap A capture hook ──► conditioned mono DI scratch
 //             │     ├─► Tap A: lock-free SPSC ring ──► shell::TapAWorker (calibration worker)
 //             │     └─► Tap B: direct monitor to output channels 0/1 (opt-in, default off)
 //             ├─► Tap B live monitor (CHORALIM_WITH_MONITOR): conditioned DI ──► MonitorHostClient
 //             │     ──► crash-isolated choralim-plugin-host (VST3) ──► wet stereo replaces the
 //             │     dry passthrough on outputs 0/1. Only while monitoring is enabled; any worker
 //             │     failure, bypass or reconfigure falls back to the dry passthrough.
-//             └─► TakeTransport::processPlayback (additive mono mix to outputs 0/1 when playing)
+//             ├─► TakeTransport::processCapture (dry DI plus optional aligned stereo return)
+//             └─► TakeTransport::processPlayback (additive take playback and metronome)
 //
 // Threading contract
 //  * audioDeviceIOCallbackWithContext : RT audio thread. Zero allocations, locks, I/O, exceptions.
@@ -42,6 +43,7 @@
 namespace choralim::app {
 
 class MonitorHostClient;
+struct MonitorCapture;
 
 /// Snapshot of the open audio device, queried on the message thread.
 struct DeviceStatus {
@@ -201,6 +203,7 @@ private:
     // records, independent of the monitor passthrough mute.
 #if CHORALIM_WITH_MONITOR
     std::unique_ptr<MonitorHostClient> monitor_;
+    std::unique_ptr<MonitorCapture> monitorCapture_;
 #endif
     std::unique_ptr<float[]> monitorScratch_;
     bool callbackRegistered_ = false;

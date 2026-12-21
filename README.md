@@ -10,6 +10,15 @@
 
 Listen for the highlighted F♯ in the [interactive example](https://longseb.github.io/choralim/#interactive-demo). Choralim placed it at fret 7 on B, where the guitarist played it. Try fret 11 on G for the same pitch, then save your version.
 
+## Studio preview · unreleased
+
+- In **Record**, choose **Import** to transcribe local audio or a movie. On Mac, use **Map neck** to mark the nut or a visible fret and then fret 12. Local hand tracking helps choose a string for pitches the audio model already detected. It works best with a stationary camera and a clear view of the fretting hand.
+- Enable **Camera** before recording to capture silent video alongside guitar audio. Save the movie separately before closing. Project files keep audio and tab. Windows camera recording needs WebView2 camera support and uses audio-only transcription.
+- Switch on monitoring with VST3 effects before recording to keep stereo playback with your tone. Transcription and WAV export use dry DI. Missing effect returns and oversized takes fall back to DI.
+- Open **Layout** in Record or Tablature to choose visible panels, dock position and size. Use the performance panel for live pitch, synchronized video and the overlay.
+- The optional [AU and VST3 insert guide](docs/qa/DAW_INSERT.md) explains one-take consent and the experimental [Live](plugin/bridges/live/README.md) and [FL Studio](plugin/bridges/fl/README.md) companions. **Manual arm can capture this input while another track records.**
+- Open the [CI/CD interview guide](docs/qa/pipeline.html) locally for a diagram of the checks, release jobs and Pages deployment.
+
 ## Get the desktop alpha
 
 Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2) and expand **Assets**. Choose the Choralim ZIP for your computer. GitHub’s **Source code** archives are for building the app yourself.

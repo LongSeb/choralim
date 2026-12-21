@@ -45,6 +45,15 @@ struct MonitorShmBlock;
 
 namespace choralim::app {
 
+// Optional preallocated copy of the actual stereo return, even on a mono device.
+// A zero delay marks an unavailable block. Validity distinguishes real silence
+// (e.g. a noise gate) from priming, stale replies and dropout concealment.
+struct MonitorCapture {
+    std::array<float, host::kMonitorMaxBlockSamples> left{}, right{};
+    std::array<std::uint8_t, host::kMonitorMaxBlockSamples> valid{};
+    std::size_t delay = 0;
+};
+
 class MonitorHostClient final : private juce::Timer {
 public:
     MonitorHostClient();
@@ -96,7 +105,8 @@ public:
     /// Runs one block of conditioned mono DI through the hosted effect. Returns false (outputs
     /// untouched) when the effect is not engaged, so the caller keeps its dry passthrough. Returns
     /// true when it wrote the outputs: the wet signal, or silence for a late block.
-    bool processRt(const float* input, float* outLeft, float* outRight, int numSamples) noexcept;
+    bool processRt(const float* input, float* outLeft, float* outRight, int numSamples,
+                   MonitorCapture* capture = nullptr) noexcept;
 
 private:
     enum class Status { Empty, Loading, Active, Error };
@@ -185,6 +195,7 @@ private:
     std::atomic<bool> reset_ { true };
     // Circular delay compensates short callbacks without dropping samples.
     std::array<float, 2 * host::kMonitorMaxBlockSamples> delayedLeft_{}, delayedRight_{};
+    std::array<std::uint8_t, 2 * host::kMonitorMaxBlockSamples> delayedValid_{};
     int rtHead_ = 0;
     int rtDelay_ = 0;
     int rtPending_ = 0; // Frames submitted but not copied to the delay line.

@@ -132,6 +132,10 @@ catch_discover_tests(choralim-routing-tests
 
 find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME companion.fl
+        COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s "${PROJECT_SOURCE_DIR}/plugin/bridges/fl")
+    add_test(NAME package.preview
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_package_preview.py")
     add_test(NAME bench.mic-stress
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/mic_stress_test.py")
     add_test(NAME bench.metrics
@@ -167,6 +171,7 @@ if(CHORALIM_BUILD_PLUGIN)
         test_studio_score.cpp
         ../app/src/TakeSession.cpp
         test_take_session.cpp
+        test_audio_import.cpp
         test_take_transport.cpp
         rt_alloc_hook.cpp
         test_plugin_processor.cpp

@@ -344,7 +344,7 @@
         const isolation = document.getElementById("tapBIsolationNote");
         isolation.hidden = true;
         const dryNote = document.createElement("span");
-        dryNote.textContent = "Recording stays dry";
+        dryNote.textContent = "Transcription uses dry DI";
         isolation.after(dryNote);
         const dry = workspace.querySelector(".lane-di");
         dry.querySelector(".pilot-jewel-indicator").before(dry.querySelector(".tap-ledger"));

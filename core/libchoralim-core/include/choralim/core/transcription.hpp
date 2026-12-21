@@ -12,6 +12,16 @@
 
 namespace choralim::core {
 
+/// Approximate centre of the fretting hand, in fractional frets from the nut.
+/// Time is relative to the start of the dry channel. Valid frets span [0, 24].
+/// Confidence is in [0, 1]. Samples below 0.5 or 120 ms or more from an
+/// attack have no direct effect on that note.
+struct FretHint {
+    double timeSec = 0;
+    double fret = 0;
+    double confidence = 0;
+};
+
 struct Transcription {
     std::string provider;
     std::vector<TranscribedNote> notes;
@@ -23,8 +33,11 @@ struct Transcription {
 /// Input is one dry channel at kAnalysisRate Hz. An empty model path selects
 /// the DSP detector. Explicit model requests propagate loading/inference errors.
 /// singleString = 0 for polyphony, or a 1-based string for a monophonic line.
+/// In polyphonic mode only, reliable hints near an attack bias its fingering.
+/// Hints may be unordered. Missing or invalid samples leave audio in control.
 [[nodiscard]] Transcription transcribeGuitar(
     std::span<const float> mono48k, const GuitarProfile& profile,
-    const std::filesystem::path& modelPath = {}, int singleString = 0);
+    const std::filesystem::path& modelPath = {}, int singleString = 0,
+    std::span<const FretHint> hints = {});
 
 } // namespace choralim::core

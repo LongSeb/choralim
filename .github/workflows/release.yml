@@ -84,7 +84,7 @@ jobs:
           path: release-artifacts/*
 
   # ============================================================================
-  # 2. Standalone CoreML build and Universal DSP / DAW build
+  # 2. Apple silicon CoreML and Universal DSP builds with optional DAW inserts
   # ============================================================================
   package-apple-silicon:
     name: Package Apple silicon with CoreML
@@ -96,14 +96,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build and test the standalone app with the packaged model
+      - name: Build and test the app, AU and VST3 with the packaged model
         run: |
           command -v ninja >/dev/null || brew install ninja
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-            -DCHORALIM_BUILD_PLUGIN=OFF -DCHORALIM_ENABLE_ONNX=ON
+            -DCHORALIM_BUILD_PLUGIN=ON -DCHORALIM_ENABLE_ONNX=ON
           cmake --build build --parallel
-          ctest --test-dir build --output-on-failure --no-tests=error
+          python scripts/check_desktop.py build
       - name: Bundle the runtime, sign locally and verify
         run: python scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}" --apple-silicon
       - uses: actions/upload-artifact@v4

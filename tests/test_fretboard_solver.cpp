@@ -118,6 +118,30 @@ TEST_CASE("Fretboard solver applies neural fret priors to same-pitch positions",
     CHECK(result[0].position.confidence + result[0].alternatives[0].confidence == Approx(1.0));
 }
 
+TEST_CASE("Hand position nudges ambiguous stops but preserves decisive neural evidence",
+          "[fretboard][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    const auto options = twoE4Positions();
+    std::array notes{noteAt(64)};
+    const auto solve = [&] { return cc::solveFretboard(notes, profile, options).front(); };
+    notes[0].hand = {5, 1};
+    const auto centred = solve();
+    REQUIRE(centred.position.stringNumber == 2);
+    REQUIRE(centred.alternatives.size() == 1);
+    CHECK(centred.alternatives[0].confidence > 0);
+    notes[0].hand = {7, 1};
+    const auto nearby = solve();
+    CHECK(nearby.position.stringNumber == 2);
+    CHECK(nearby.position.confidence < centred.position.confidence);
+    notes[0].hand = {7, 0.6};
+    CHECK(solve().position.confidence < nearby.position.confidence);
+
+    prefer(notes[0], 1, 0);
+    notes[0].hand = {5, 1};
+    CHECK(solve().position.stringNumber == 1);
+}
+
 TEST_CASE("Fretboard alternatives come from legal simultaneous voicings", "[fretboard]")
 {
     const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});

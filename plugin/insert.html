@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en" data-theme="obsidian-amber">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choralim · DAW insert</title>
+  <link rel="stylesheet" href="../ui/styles/tokens.css">
+  <link rel="stylesheet" href="insert.css">
+  <script defer src="insert.js"></script>
+</head>
+<body>
+  <header>
+    <img src="../docs/assets/mark.svg" alt="" width="25" height="25"><strong>Choralim</strong>
+    <span class="mono" id="host">Waiting for host</span>
+    <a id="setup" href="../ui/index.html">Tuner &amp; calibration</a>
+  </header>
+  <main>
+    <section aria-label="Input">
+      <div class="row">
+        <label>Input <select id="input" disabled><option value="0">1</option><option value="1">2</option></select></label>
+        <span id="profile"></span>
+        <span class="mono" id="rate"></span>
+      </div>
+      <div class="row">
+        <h1 id="status" role="status">Ready</h1>
+        <span class="mono" id="clock"></span>
+        <label>Arm via <select id="consent" aria-describedby="guide">
+          <option value="arm">Track companion</option>
+          <option value="armManual">Manual arm</option>
+        </select></label>
+        <button id="arm" class="primary" disabled>Arm this insert</button>
+      </div>
+      <p id="guide"></p>
+      <p id="error" role="alert"></p>
+    </section>
+    <section class="results" aria-label="Transcription">
+      <div class="row">
+        <h2>Tablature</h2>
+        <span class="mono" id="count"></span>
+        <button id="clear" disabled>Clear</button>
+        <button id="copy" disabled>Copy tab</button>
+      </div>
+      <div class="paper" tabindex="0" role="region" aria-label="Tablature by string">
+        <pre id="tab"></pre>
+        <p id="empty">Stop recording in the DAW to see your tab here.</p>
+      </div>
+    </section>
+  </main>
+  <footer>One take in memory. Copy the tab before removing the insert or closing the project.</footer>
+</body>
+</html>

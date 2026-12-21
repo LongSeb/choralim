@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "PluginEditor.h"
+#include <ChoralimInsertUI.h>
 
 #include <choralim/core/version.hpp>
 #include <choralim/shell/CalibrationBridge.h>
@@ -22,20 +23,36 @@ constexpr int kTelemetryHz = 60;
 constexpr int kCalibrationEmitDivider = 2;                     // ~30 Hz calibration updates
 constexpr int kTelemetryWorkerDivider = 6;                     // ~10 Hz worker / transport stats
 constexpr int kWebViewRevealFallbackTicks = kTelemetryHz * 3 / 2; // ~1.5 s
-constexpr int kDefaultWidth = 1280;
-constexpr int kDefaultHeight = 760;
+constexpr int kDefaultWidth = 820;
+constexpr int kDefaultHeight = 548;
 constexpr int kMaxWidth = 3840;
 constexpr int kMaxHeight = 2160;
 
 using choralim::shell::boolFromVar;
 using choralim::shell::numberFromVar;
 
+#if JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE
+std::optional<juce::WebBrowserComponent::Resource> insertResource(const juce::String& url)
+{
+    const auto name = url.fromLastOccurrenceOf("/", false, false);
+    for (int i = 0; i < ChoralimInsertUI::namedResourceListSize; ++i) {
+        if (name == ChoralimInsertUI::originalFilenames[i]) {
+            int size = 0;
+            const auto* data = reinterpret_cast<const std::byte*>(
+                ChoralimInsertUI::getNamedResource(ChoralimInsertUI::namedResourceList[i], size));
+            if (data != nullptr)
+                return juce::WebBrowserComponent::Resource{{data, data + size}, choralim::shell::mimeTypeForFile(name)};
+        }
+    }
+    return choralim::shell::serveWebUiResource(url);
+}
+#endif
 } // namespace
 
 //==============================================================================================
 class ChoralimPluginEditor::StudioWebView final : public juce::WebBrowserComponent {
 public:
-    StudioWebView(const Options& options, std::function<void()> onPageLoaded)
+    StudioWebView(const Options& options, std::function<void(bool)> onPageLoaded)
         : juce::WebBrowserComponent(options), onPageLoaded_(std::move(onPageLoaded))
     {
     }
@@ -48,11 +65,11 @@ public:
     void pageFinishedLoading(const juce::String& url) override
     {
         if (url.startsWith(getResourceProviderRoot()) && onPageLoaded_)
-            onPageLoaded_();
+            onPageLoaded_(url.endsWith("index.html"));
     }
 
 private:
-    std::function<void()> onPageLoaded_;
+    std::function<void(bool)> onPageLoaded_;
 };
 
 //==============================================================================================
@@ -88,7 +105,28 @@ ChoralimPluginEditor::ChoralimPluginEditor(ChoralimPluginProcessor& owner)
 
     options = options.withNativeIntegrationEnabled()
                   .withKeepPageLoadedWhenBrowserIsHidden()
-                  .withResourceProvider([](const juce::String& url) { return choralim::shell::serveWebUiResource(url); })
+                  .withResourceProvider(insertResource)
+                  .withEventListener("insertCommand", [this](juce::var event) { insertCommand(event.toString()); })
+                  .withUserScript(R"JS(
+                    document.addEventListener("DOMContentLoaded", () => {
+                      const nav = document.querySelector(".workspace-nav");
+                      if (!nav) return;
+                      const back = document.createElement("a");
+                      back.href = "../insert.html";
+                      back.textContent = "Back to insert";
+                      back.className = "ws-tab";
+                      nav.prepend(back);
+                      for (const key of ["record", "tablature"])
+                        document.getElementById("tab-" + key).style.display = "none";
+                      window.addEventListener("keydown", event => {
+                        if ((event.metaKey || event.ctrlKey) && ["3", "4"].includes(event.key)) {
+                          event.preventDefault();
+                          event.stopImmediatePropagation();
+                          back.click();
+                        }
+                      }, true);
+                    });
+                  )JS")
                   .withNativeFunction("setTheme",
                                       [this](const Args& args, Completion completion) {
                                           if (args.size() > 0)
@@ -153,16 +191,25 @@ ChoralimPluginEditor::ChoralimPluginEditor(ChoralimPluginProcessor& owner)
 
     options = calibrationBridge_->addNativeFunctions(std::move(options));
 
-    webView_ = std::make_unique<StudioWebView>(options, [this] {
+    webView_ = std::make_unique<StudioWebView>(options, [this](bool setup) {
         pageLoaded_ = true;
+        displayedTab_.clear();
+        if (setupVisible_ != setup) {
+            setupVisible_ = setup;
+            if (setup)
+                pluginProcessor_.finishTake();
+            pluginProcessor_.setCalibrationListening(setup && isShowing());
+            setResizeLimits(setup ? 1280 : 660, setup ? 760 : 480, kMaxWidth, kMaxHeight);
+            setSize(setup ? 1280 : kDefaultWidth, setup ? 760 : kDefaultHeight);
+        }
         revealWebView();
     });
     addAndMakeVisible(*webView_);
-    webView_->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
+    webView_->goToURL(juce::WebBrowserComponent::getResourceProviderRoot() + "insert.html");
 #endif
 
     setResizable(true, true);
-    setResizeLimits(kDefaultWidth, kDefaultHeight, kMaxWidth, kMaxHeight);
+    setResizeLimits(660, 480, kMaxWidth, kMaxHeight);
     setSize(kDefaultWidth, kDefaultHeight);
     startTimerHz(kTelemetryHz);
 }
@@ -170,6 +217,9 @@ ChoralimPluginEditor::ChoralimPluginEditor(ChoralimPluginProcessor& owner)
 ChoralimPluginEditor::~ChoralimPluginEditor()
 {
     stopTimer();
+    if (pluginProcessor_.getTake().phase == PluginTake::Phase::armed)
+        pluginProcessor_.finishTake();
+    pluginProcessor_.setCalibrationListening(false);
     // The native-function lambdas capture `this`; destroy the browser first.
     webView_.reset();
 }
@@ -211,6 +261,70 @@ void ChoralimPluginEditor::emitStateIfVisible()
         webView_->emitEventIfBrowserIsVisible("state", createStatePayload());
 }
 
+void ChoralimPluginEditor::insertCommand(const juce::String& command)
+{
+    if (setupVisible_)
+        return;
+    commandError_.clear();
+    bool copied = false;
+    if (command == "arm" || command == "armManual") {
+        if (!pluginProcessor_.armTake(command == "arm"))
+            commandError_ = "Cannot arm. Finish calibration and check the DAW input, then try again.";
+    } else if (command == "finish") {
+        pluginProcessor_.finishTake();
+    } else if (command == "clear") {
+        pluginProcessor_.clearTake();
+    } else if (command == "copy") {
+        const auto tab = pluginProcessor_.getTake().tab;
+        if (tab.isNotEmpty()) {
+            juce::SystemClipboard::copyTextToClipboard(tab);
+            copied = true;
+        }
+    } else if (command == "left" || command == "right") {
+        pluginProcessor_.setTapAInputChannel(command == "left" ? 0 : 1);
+    }
+    emitInsertState(copied);
+}
+
+void ChoralimPluginEditor::emitInsertState(bool copied)
+{
+    if (webView_ == nullptr || !webView_->isShowing())
+        return;
+    const auto state = pluginProcessor_.getTake();
+    const auto host = pluginProcessor_.getLastHostTransport();
+    const bool offline = pluginProcessor_.isNonRealtime();
+    const auto inputs = pluginProcessor_.getTotalNumInputChannels();
+    const auto idle = state.phase == PluginTake::Phase::idle;
+    const auto channel = idle ? pluginProcessor_.getTapAInputChannel() : state.channel;
+    const auto rate = state.sampleRate;
+    const auto profile = pluginProcessor_.getCalibrationSession().getSnapshot().profile;
+    constexpr const char* phases[] = {"idle", "armed", "recording", "transcribing", "ready", "error"};
+    juce::DynamicObject::Ptr obj {new juce::DynamicObject()};
+    obj->setProperty("phase", phases[static_cast<int>(state.phase)]);
+    obj->setProperty("transport", offline ? "Offline" : host.bypassed ? "Bypassed" :
+                     !host.known ? "Transport unavailable" : host.isRecording ? "DAW recording" :
+                     host.isPlaying ? "DAW playback" : "DAW stopped");
+    obj->setProperty("theme", pluginProcessor_.getTheme());
+    obj->setProperty("tuning", idle ? juce::String(profile.instrument.tuningPresetId) : state.tuning);
+    obj->setProperty("calibrated", idle ? profile.isFullyCalibrated() : state.calibrated);
+    obj->setProperty("samples", static_cast<juce::int64>(state.samples));
+    obj->setProperty("rate", rate);
+    obj->setProperty("inputs", inputs);
+    obj->setProperty("channel", channel);
+    obj->setProperty("available", state.armable && !offline && !host.bypassed && channel < inputs);
+    obj->setProperty("requireTrack", pluginProcessor_.requiresTrack());
+    obj->setProperty("maxSeconds", PluginTake::maxSeconds);
+    obj->setProperty("notes", state.notes);
+    obj->setProperty("limit", state.limit);
+    obj->setProperty("copied", copied);
+    obj->setProperty("error", state.error.isEmpty() ? commandError_ : state.error);
+    if (displayedTab_ != state.tab) {
+        displayedTab_ = state.tab;
+        obj->setProperty("tab", displayedTab_);
+    }
+    webView_->emitEventIfBrowserIsVisible("insertState", juce::var{obj.get()});
+}
+
 void ChoralimPluginEditor::timerCallback()
 {
     ++timerTicks_;
@@ -218,7 +332,14 @@ void ChoralimPluginEditor::timerCallback()
     if (!webViewRevealed_ && timerTicks_ >= kWebViewRevealFallbackTicks)
         revealWebView();
 
+    if (setupVisible_)
+        pluginProcessor_.setCalibrationListening(isShowing());
     if (webView_ != nullptr && pageLoaded_ && webView_->isShowing()) {
+        if (!setupVisible_) {
+            if (timerTicks_ % kTelemetryWorkerDivider == 0)
+                emitInsertState();
+            return;
+        }
         const auto rev = pluginProcessor_.getStateRevision();
         if (rev != lastStateRevision_) {
             lastStateRevision_ = rev;

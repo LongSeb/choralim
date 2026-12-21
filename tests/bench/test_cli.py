@@ -19,11 +19,11 @@ if cli and sys.argv[1:2] == ["--models"]:
     del sys.argv[1:3]
 
 
-def pluck(path, rate, channels=1):
+def pluck(path, rate, channels=1, pitch=82.40689):
     pcm = array.array("h", [0]) * (rate // 5)
     for i in range(rate * 3 // 5):
         t = i / rate
-        phase = math.tau * 82.40689 * t
+        phase = math.tau * pitch * t
         value = sum(math.sin(h * phase) / h for h in range(1, 7))
         pcm.append(round(11000 * value * math.exp(-2 * t)))
     if sys.byteorder != "little":
@@ -229,6 +229,42 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(take["notes"]), 1, take)
         note = take["notes"][0]
         self.assertEqual((note["stringNumber"], note["fret"]), (6, 2))
+
+    def test_fret_hints_bias_ambiguous_pitch_and_respect_single_string(self):
+        pluck(self.wav, 48000, pitch=329.628)
+        path = self.wav.with_suffix(".hints.json")
+        baseline = self.transcribe()
+        self.assertEqual(len(baseline["notes"]), 1)
+        note = baseline["notes"][0]
+        self.assertEqual((note["stringNumber"], note["fret"]), (1, 0))
+        path.write_text("[]", encoding="utf-8")
+        self.assertEqual(self.transcribe("--fret-hints", path), baseline)
+        # An unrelated, later sample must not pull the attack away from fret 9.
+        hints = [{"timeSec": 0.7, "fret": 5, "confidence": 1},
+                 {"timeSec": 0.2, "fret": 9.25, "confidence": 0.98}]
+        path.write_text(json.dumps(hints), encoding="utf-8")
+        guided = self.transcribe("--fret-hints", path)["notes"]
+        self.assertEqual([(n["stringNumber"], n["fret"]) for n in guided], [(3, 9)])
+        self.assertEqual(guided[0]["pitchHz"], note["pitchHz"])
+        self.assertEqual(guided[0]["onsetSec"], note["onsetSec"])
+        self.assertEqual(self.transcribe("--fret-hints", path, "--string", "2"),
+                         self.transcribe("--string", "2"))
+
+    def test_invalid_fret_hints_fail_without_predictions(self):
+        pluck(self.wav, 48000)
+        path = self.wav.with_suffix(".hints.json")
+        self.transcribe("--fret-hints", path, success=False)
+        hint = {"timeSec": 0.2, "fret": 3, "confidence": 1}
+        for data in (hint, [None], [{}], [hint, {"fret": 0}], [dict(hint, timeSec=-1)],
+                     [dict(hint, fret=25)], [dict(hint, fret="3")], [dict(hint, confidence=True)],
+                     [dict(hint, confidence=1.1)]):
+            with self.subTest(data=data):
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.transcribe("--fret-hints", path, success=False)
+        path.write_text("[{", encoding="utf-8")
+        self.transcribe("--fret-hints", path, success=False)
+        path.write_text("[]", encoding="utf-8")
+        self.transcribe("--fret-hints", path, "--fret-hints", path, success=False)
 
     @unittest.skipUnless(models, "ONNX Runtime disabled")
     def test_model_contract_through_cli(self):

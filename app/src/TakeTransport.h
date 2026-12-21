@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// TakeTransport — bounded, real-time-safe mono Dry DI take capture and playback transport.
+// TakeTransport — bounded, real-time-safe mono Dry DI capture with optional stereo monitor playback.
 //
 // Threading contract
 //  * RT audio thread (wait-free, zero allocations, locks, I/O, or exceptions):
@@ -38,7 +38,9 @@
 #include <choralim/core/take_limits.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -88,6 +90,26 @@ public:
     TakeTransport& operator=(TakeTransport&&) = delete;
 
     // ---- Message-thread transport control ---------------------------------------------------
+
+    using Stereo = std::array<std::vector<float>, 2>;
+
+    struct WetInput {
+        const float* left;
+        const float* right;
+        std::size_t latency;
+        const std::uint8_t* valid; // per-frame worker replies, excluding priming and dropouts
+    };
+
+    /// Only affects the next take. Zero leaves the dry-only allocation unchanged.
+    void setWetCaptureLimit(std::size_t frames) noexcept
+    {
+        wetLimit_.store(frames, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] bool hasWetPlayback() const noexcept
+    {
+        return hasWet_.load(std::memory_order_acquire);
+    }
 
     /// Allocates bounded capture storage for up to maxDurationSeconds at `sampleRate` and
     /// begins recording on the next RT audio block. Returns false (without clobbering an
@@ -149,6 +171,15 @@ public:
             return false;
         }
 
+        // Wet storage is optional. Never sacrifice a dry take for a failed allocation.
+        const auto wetFrames = std::min(maxSamples, wetLimit_.load(std::memory_order_relaxed));
+        try {
+            for (auto& channel : wet_)
+                channel.resize(wetFrames);
+        } catch (...) {
+            wet_ = {};
+        }
+
         clearError();
         activeData_.store(samples_.data(), std::memory_order_release);
         maxSamples_.store(maxSamples, std::memory_order_release);
@@ -165,8 +196,17 @@ public:
     /// Stops recording and waits for any in-flight RT capture block to finish so that
     /// durationSeconds() and copySamples() observe the complete take with no races.
     /// Does not start playback.
-    void stopRecording() noexcept
+    void stopRecording(bool finishWet = false) noexcept
     {
+        // On explicit stop freeze the dry cursor and collect outstanding frames.
+        // Only the message thread waits, and only for a bounded time if the device stalls.
+        if (finishWet && isRecording() && pendingWet_.load(std::memory_order_acquire)) {
+            drainWet_.store(true, std::memory_order_release);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+            while (isRecording() && pendingWet_.load(std::memory_order_acquire)
+                   && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         State expected = State::Recording;
         const bool wasRecording =
             state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst);
@@ -175,6 +215,8 @@ public:
         // so the caller has a strict happens-before guarantee with the last RT capture block.
         if (wasRecording || expected == State::Stopped) {
             waitForRtQuiesce();
+            if (!hasWetPlayback())
+                wet_ = {}; // muted, bypassed, unavailable or over budget
             recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
             metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
             if (wasRecording) {
@@ -184,12 +226,12 @@ public:
         }
     }
 
-    /// Installs a saved mono take directly into the stopped state when the transport is empty.
+    /// Installs saved dry audio and optional stereo playback into an empty, stopped transport.
     /// Does not require an open audio device, connected input, or matching playback sample rate,
     /// preserves `sampleRate` verbatim, and never starts playback until play() is called.
     /// Rejects non-empty transports, invalid sample rates, empty/non-finite audio, or takes
     /// exceeding maxDurationSeconds without disturbing existing state.
-    bool loadTake(std::vector<float> samples, double sampleRate)
+    bool loadTake(std::vector<float> samples, double sampleRate, Stereo wet = {})
     {
         if (state_.load(std::memory_order_acquire) != State::Idle)
             return false;
@@ -220,6 +262,16 @@ public:
             return false;
         }
 
+        if (!wet[0].empty() || !wet[1].empty()) {
+            for (const auto& channel : wet) {
+                if (channel.size() != samples.size()
+                    || !std::all_of(channel.begin(), channel.end(), [](float s) { return std::isfinite(s); })) {
+                    setMessageError("Invalid stereo playback audio.");
+                    return false;
+                }
+            }
+        }
+
         // Quiesce any exiting RT callback before replacing backing storage and metronome params.
         state_.store(State::Idle, std::memory_order_seq_cst);
         recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
@@ -230,6 +282,8 @@ public:
         metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
 
         samples_ = std::move(samples);
+        wet_ = std::move(wet);
+        hasWet_.store(!wet_[0].empty(), std::memory_order_release);
         const std::size_t loadedSamples = samples_.size();
 
         clearError();
@@ -447,9 +501,14 @@ public:
         if (!identity && edited_.size() < total) {
             try {
                 std::vector<float> storage(total, 0.0f);
+                Stereo stereo;
+                if (hasWetPlayback())
+                    for (auto& channel : stereo)
+                        channel.resize(total);
                 // Not yet visible to RT: edited_ is only published below, after quiescing.
                 pauseAndQuiesce();
                 edited_.swap(storage);
+                editedWet_.swap(stereo);
             } catch (...) {
                 setMessageError("Not enough memory to edit this take.");
                 return false;
@@ -464,7 +523,10 @@ public:
             timelineEdited_ = false;
             spans_.clear();
         } else {
-            renderSpans(next, sourceCount);
+            renderSpans(next, sourceCount, samples_.data(), edited_.data());
+            if (hasWetPlayback())
+                for (std::size_t ch = 0; ch < 2; ++ch)
+                    renderSpans(next, sourceCount, wet_[ch].data(), editedWet_[ch].data());
             sourceSamples_ = sourceCount;
             timelineEdited_ = true;
             spans_ = std::move(next);
@@ -587,6 +649,20 @@ public:
 
         return std::vector<float>(active.begin(),
                                   active.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+
+    /// Playback only. Analysis, waveform and DI export always use copySamples().
+    [[nodiscard]] Stereo copyWetSamples() const
+    {
+        if (isRecording() || !hasWetPlayback())
+            return {};
+        if (!isPlaying())
+            waitForRtQuiesce(); // a device error may have interrupted the final delayed write
+        const auto& active = timelineEdited_ ? editedWet_ : wet_;
+        Stereo result;
+        for (std::size_t ch = 0; ch < 2; ++ch)
+            result[ch].assign(active[ch].data(), active[ch].data() + sampleCount());
+        return result;
     }
 
     [[nodiscard]] std::string error() const
@@ -784,7 +860,8 @@ public:
     void processCapture(const float* dryMono,
                         std::size_t numSamples,
                         double deviceSampleRate,
-                        bool inputConnected = true) noexcept CHORALIM_NONBLOCKING
+                        bool inputConnected = true,
+                        WetInput wet = {}) noexcept CHORALIM_NONBLOCKING
     {
         if (numSamples == 0)
             return;
@@ -819,19 +896,38 @@ public:
             return;
         }
 
+        if (drainWet_.load(std::memory_order_acquire)) {
+            captureWet(wet, written + drainedFrames_, numSamples, written);
+            drainedFrames_ += numSamples;
+            if (!wet.valid || drainedFrames_ >= wet.latency)
+                pendingWet_.store(false, std::memory_order_release);
+            return;
+        }
+
         const std::size_t remaining = capacity - written;
         const std::size_t toCopy = std::min(numSamples, remaining);
         std::memcpy(dst + written, dryMono, toCopy * sizeof(float));
 
         const std::size_t newWritten = written + toCopy;
+        if (newWritten <= wet_[0].size()) {
+            // Pre-fill from DI. Late, muted, bypassed or interrupted intervals stay playable.
+            for (auto& channel : wet_)
+                std::memcpy(channel.data() + written, dryMono, toCopy * sizeof(float));
+            captureWet(wet, written, numSamples, newWritten);
+            pendingWet_.store(wet.valid && wet.latency != 0, std::memory_order_release);
+        } else if (!wet_[0].empty()) {
+            // At extreme sample rates a full DI take can outgrow the portable stereo budget.
+            hasWet_.store(false, std::memory_order_release);
+            pendingWet_.store(false, std::memory_order_release);
+        }
         writtenSamples_.store(newWritten, std::memory_order_release);
 
         if (newWritten >= capacity)
             stopRecordingFromRt(ErrorCode::None, true);
     }
 
-    /// Mixes mono playback (when playing) and the optional metronome click (when playing or
-    /// recording) additively into `outLeft` and `outRight`, preserving any live monitor signal
+    /// Mixes stereo or dry mono playback and the optional metronome click additively
+    /// into `outLeft` and `outRight`, preserving any live monitor signal
     /// already in those buffers and staying completely independent of monitor mute or Dry DI
     /// capture. Stops cleanly at the end of the take, at the capture limit, or on rate mismatch.
     void processPlayback(float* outLeft,
@@ -895,7 +991,18 @@ public:
         const bool writeLeft = (outLeft != nullptr);
         const bool writeRight = (outRight != nullptr && outRight != outLeft);
 
-        if (writeLeft && writeRight) {
+        if (hasWetPlayback()) {
+            const auto& stereo = timelineEdited_ ? editedWet_ : wet_;
+            for (std::size_t i = 0; i < toRead; ++i) {
+                const float l = stereo[0][pos + i], r = stereo[1][pos + i];
+                if (writeLeft && writeRight) {
+                    outLeft[i] += l;
+                    outRight[i] += r;
+                } else if (writeLeft || writeRight) {
+                    (writeLeft ? outLeft : outRight)[i] += 0.5f * l + 0.5f * r;
+                }
+            }
+        } else if (writeLeft && writeRight) {
             for (std::size_t i = 0; i < toRead; ++i) {
                 const float s = src[pos + i];
                 outLeft[i] += s;
@@ -973,6 +1080,7 @@ public:
     class StoredTake {
         friend class TakeTransport;
         std::vector<float> samples, edited;
+        Stereo wet, editedWet;
         std::vector<Span> spans;
         std::size_t source = 0, length = 0, capacity = 0, cursor = 0;
         double rate = 0;
@@ -982,9 +1090,14 @@ public:
         double durationSeconds() const noexcept { return rate > 0 ? static_cast<double>(length) / rate : 0; }
         double positionSeconds() const noexcept { return rate > 0 ? static_cast<double>(cursor) / rate : 0; }
         double sampleRate() const noexcept { return rate; }
-        // exchangeStoppedTake trims both vectors to their logical lengths.
+        // exchangeStoppedTake trims all channels to their logical lengths.
         const std::vector<float>& renderedSamples() const noexcept { return modified ? edited : samples; }
-        std::size_t bytes() const noexcept { return (samples.capacity() + edited.capacity()) * sizeof(float); }
+        const Stereo& renderedWet() const noexcept { return modified ? editedWet : wet; }
+        std::size_t bytes() const noexcept
+        {
+            return (samples.capacity() + edited.capacity() + wet[0].capacity() + wet[1].capacity()
+                    + editedWet[0].capacity() + editedWet[1].capacity()) * sizeof(float);
+        }
     };
 
     // Message thread only. An empty StoredTake parks the current recording.
@@ -999,6 +1112,11 @@ public:
         waitForRtQuiesce();
         activeData_.store(nullptr, std::memory_order_release);
 
+        if (!hasWetPlayback())
+            wet_ = {};
+        other.wet.swap(wet_);
+        other.editedWet.swap(editedWet_);
+        hasWet_.store(!wet_[0].empty(), std::memory_order_release);
         other.samples.swap(samples_);
         other.edited.swap(edited_);
         other.spans.swap(spans_);
@@ -1021,7 +1139,15 @@ public:
         // shrink_to_fit is optional. A failed compaction cannot lose a take.
         other.samples.resize(other.modified ? other.source : other.length);
         other.edited.resize(other.modified ? other.length : 0);
+        if (!other.wet[0].empty()) {
+            for (auto& channel : other.wet)
+                channel.resize(other.samples.size());
+            for (auto& channel : other.editedWet)
+                channel.resize(other.edited.size());
+        }
         try {
+            for (auto& channel : other.wet) channel.shrink_to_fit();
+            for (auto& channel : other.editedWet) channel.shrink_to_fit();
             other.samples.shrink_to_fit();
             other.edited.shrink_to_fit();
         } catch (...) {}
@@ -1029,6 +1155,29 @@ public:
     }
 
 private:
+    void captureWet(WetInput wet, std::size_t blockStart, std::size_t frames,
+                    std::size_t end) noexcept CHORALIM_NONBLOCKING
+    {
+        if (!wet.valid || !wet.left || !wet.right || end > wet_[0].size())
+            return;
+        // The monitor is behind DI by the worker pipeline plus plugin latency.
+        // Never import pre-roll or advance the dry cursor to accommodate the delay.
+        const auto skip = wet.latency > blockStart ? wet.latency - blockStart : 0;
+        bool received = false;
+        for (auto i = skip; i < frames; ++i) {
+            const auto target = blockStart + i - wet.latency;
+            if (target >= end)
+                break;
+            if (wet.valid[i] && std::isfinite(wet.left[i]) && std::isfinite(wet.right[i])) {
+                wet_[0][target] = wet.left[i];
+                wet_[1][target] = wet.right[i];
+                received = true;
+            }
+        }
+        if (received)
+            hasWet_.store(true, std::memory_order_release);
+    }
+
     void pauseAndQuiesce() noexcept
     {
         State expected = State::Playing;
@@ -1047,6 +1196,12 @@ private:
     void resetTimelineStorage() noexcept
     {
         timelineEdited_ = false;
+        wet_ = {};
+        editedWet_ = {};
+        hasWet_.store(false, std::memory_order_release);
+        pendingWet_.store(false, std::memory_order_release);
+        drainWet_.store(false, std::memory_order_release);
+        drainedFrames_ = 0;
         sourceSamples_ = 0;
         spans_.clear();
         std::vector<float>{}.swap(edited_);
@@ -1055,12 +1210,11 @@ private:
     // Message thread, RT quiesced and not reading edited_. Concatenates spans of the original
     // capture and crossfades each discontinuous join with the audio that originally followed
     // the outgoing span, so joins neither click nor dip. Trimmed edges fade from/to silence.
-    void renderSpans(const std::vector<Span>& spans, std::size_t sourceCount) noexcept
+    void renderSpans(const std::vector<Span>& spans, std::size_t sourceCount,
+                     const float* src, float* out) noexcept
     {
         const double rate = takeSampleRate_.load(std::memory_order_acquire);
         const auto fadeLength = static_cast<std::size_t>(std::max(1.0, std::round(rate * kJoinFadeSeconds)));
-        const float* src = samples_.data();
-        float* out = edited_.data();
         std::size_t cursor = 0;
         for (std::size_t i = 0; i < spans.size(); ++i) {
             const Span& span = spans[i];
@@ -1562,6 +1716,10 @@ private:
     // Message-thread-owned backing storage (never mutated while RT can observe it).
     std::vector<float> samples_;   // immutable original capture once recording stops
     std::vector<float> edited_;    // rendered non-destructive timeline
+    Stereo wet_, editedWet_;       // same source and rendered lengths as dry
+    std::atomic<std::size_t> wetLimit_ { 0 };
+    std::atomic<bool> hasWet_ { false }, pendingWet_ { false }, drainWet_ { false };
+    std::size_t drainedFrames_ = 0; // RT only while recording
     std::vector<Span> spans_;      // merged source spans currently rendered into edited_
     std::size_t sourceSamples_ = 0;
     bool timelineEdited_ = false;

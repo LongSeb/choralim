@@ -301,6 +301,7 @@
       return new Promise((resolve, reject) => {
         // A native save picker may stay open until the player returns.
         const picker = name === "exportTake" || name === "projectFile" ||
+          (name === "mediaCommand" && ["choose", "import", "saveVideo"].includes(params[0]?.action)) ||
           (name === "monitorCommand" && params[0]?.action === "choose");
         const timer = picker ? null : setTimeout(() => {
           if (this.pendingPromises.has(resultId)) {
@@ -2801,6 +2802,7 @@
       cal.pitchValid = false;
       cal.detectedHz = null;
     }
+    takeStudio?.updatePitch();
     updatePitchStatus(cal, liveTuner);
     if (refreshProfile) {
       renderAllCalibration();
@@ -3267,7 +3269,7 @@
     return two(Math.floor(ticks / 6000)) + ":" + two(Math.floor(ticks / 100) % 60) + "." + two(ticks % 100);
   }
 
-  function createTakeStudio(initial) {
+  function createTakeStudio(initial, capabilities) {
     const byId = id => document.getElementById(id);
     const transport = byId("takeTransport");
     const stringSelect = byId("takeSingleString");
@@ -3326,6 +3328,28 @@
     let scrubbing = false;
     let fault = "";
     const requests = [];
+    const layouts = window.ChoralimWorkspaces?.();
+    const view = layouts && window.ChoralimPerformance(byId("performancePanel"), !!capabilities?.tracking);
+    const invokeMedia = request => bridge.invoke("mediaCommand", request);
+    const webCamera = capabilities?.webCamera && window.ChoralimWebCamera(invokeMedia);
+    const media = view && capabilities && window.ChoralimMedia({
+      invoke: webCamera ? webCamera.invoke : invokeMedia,
+      update, announce, layouts, view, refresh,
+      capabilities: webCamera ? { ...capabilities, camera: !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder) } : capabilities
+    });
+    if (webCamera) window.addEventListener("pagehide", webCamera.dispose, { once: true });
+    function updatePitch() {
+      const cal = state.calibration;
+      view?.update(take, cal.pitchValid ? cal.detectedHz : null, cal.referenceA4Hz);
+    }
+    if (view) {
+      view.layout("hidden");
+      window.addEventListener("choralim-layout", event => {
+        view.layout(event.detail);
+        updatePitch();
+        window.requestAnimationFrame(() => layoutTimeline());
+      });
+    }
     const projectButtons = [byId("recordProject"), byId("tabProject")];
     const saveAllButtons = [byId("recordSaveAll"), byId("tabSaveAll")];
     const canSaveAll = () => ready() && take.canSaveAll === true && take.takes?.length > 1;
@@ -3679,6 +3703,7 @@
         renderCalibrationTunerReadouts();
         if (state.audioIo.open) renderAudioIoPopover();
       } else if (!scrubbing) moveHeads();
+      updatePitch();
     }
 
     // Completed bins are immutable and arrive on the recording clock.
@@ -4003,6 +4028,10 @@
       const tuning = [...pitches].reverse().join(" ");
       const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
       if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
+      layouts?.update(state.activeWorkspace, take);
+      media?.render(webCamera ? webCamera.update(take) : take,
+        !!(busy || projectAction || exporting || setup.draft || take.playing), nextString);
+      updatePitch();
       refreshStrings(empty, editing, pitches);
       byId("tabMap").hidden = !ready();
       byId("gridTools").hidden = !editing;
@@ -4013,7 +4042,7 @@
       if (!editing) neck.cancel();
       dom.tabTuningChip.textContent = tuning;
       byId("takeSource").textContent = [empty || recording ? (hasInput() ? state.channelLabel || "Input" : "No input") :
-        "Take tuning", tuning].join(" · ");
+        take.wetPlayback ? "Recorded tone" : "Take tuning", tuning].join(" · ");
       byId("tabPreview").hidden = ready();
       byId("tabTools").hidden = byId("tabEditor").hidden = !ready();
       byId("tabCaption").textContent = empty ? "Record a dry take to create tablature." :
@@ -4037,7 +4066,7 @@
         failed ? "" : "You can keep this view open or switch to Tablature.";
       byId("takeSetup").hidden = !empty || !(setup.draft || setup.isRunning);
       byId("takeRecord").hidden = !empty && !recording;
-      byId("takeRecord").disabled = empty && (busy || setup.draft || !hasInput());
+      byId("takeRecord").disabled = empty && (busy || setup.draft || !hasInput() || !!media?.blocked());
       byId("takeRecordText").textContent = recording ? "Stop & transcribe" : "Record";
       byId("takeRetry").hidden = !failed || !take.durationSec;
       byId("takeStart").hidden = byId("takePlay").hidden = !ready();
@@ -4053,6 +4082,8 @@
       byId("tabCopy").disabled = !take.ascii;
       byId("takeWav").hidden = !(ready() || failed) || !take.durationSec;
       byId("takeWav").disabled = exporting;
+      byId("takeWav").title = take.wetPlayback ? "Export dry audio without recorded effects" : "Export take audio";
+      byId("takeWav").textContent = take.wetPlayback ? "Save dry WAV" : "Save WAV";
       byId("tabPdf").disabled = byId("tabMidi").disabled = exporting || !notes.length;
       byId("timelineTools").hidden = byId("timelineHint").hidden = !ready();
       layoutTimeline();
@@ -4795,7 +4826,9 @@
         // Leave focus on the transport button as it changes to Stop.
         if (requests.some(request => request.action === "record")) return;
         stringSelect.disabled = true;
-        command("record", nextString ? { singleString: nextString } : {});
+        const fields = media?.recordFields() || {};
+        command("record", { ...(nextString ? { singleString: nextString } : {}),
+          ...(webCamera ? webCamera.recordFields(fields) : fields) });
       } else if (take.phase === "recording") command("stop");
     });
     byId("takePlay").addEventListener("click", () => command(take.playing ? "pause" : "play"));
@@ -4886,7 +4919,7 @@
     byId("pdfBpm").value = tempo();
     byId("pdfBeats").value = meter();
     buildScore();
-    return { update, refresh, active };
+    return { update, refresh, active, updatePitch };
   }
 
   function bindWorkspaceControls() {
@@ -5481,7 +5514,7 @@
         if (initial && typeof initial === "object") {
           applyNativeState(initial);
           if (initial.take && state.hostMode === "standalone") {
-            takeStudio = createTakeStudio(initial.take);
+            takeStudio = createTakeStudio(initial.take, initial.media);
             document.getElementById("takeMonitor").addEventListener("click", () => dom.tapBMonitorBtn.click());
             renderHostAndRuntimeMode();
             bridge.on("take", takeStudio.update);

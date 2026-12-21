@@ -39,6 +39,8 @@ juce_add_gui_app(Choralim
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/choralim.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/choralim-small.png"
     VERSION "${PROJECT_VERSION}"
+    CAMERA_PERMISSION_ENABLED TRUE
+    CAMERA_PERMISSION_TEXT "Enable video for this take to review your playing and estimate fretting-hand position on this Mac."
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Choralim needs audio input access to capture the dry DI signal from your guitar for calibration and transcription."
     NEEDS_WEB_BROWSER TRUE
@@ -62,6 +64,9 @@ target_sources(Choralim
         src/TakeProject.h
         src/TakeSession.h
         src/TakeSession.cpp
+        src/AudioImport.h
+        src/StudioMedia.h
+        src/StudioMedia.cpp
         src/MainComponent.h
         src/MainComponent.cpp
         ${CHORALIM_SHELL_SHARED_HEADERS})
@@ -69,6 +74,17 @@ target_sources(Choralim
 target_include_directories(Choralim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CHORALIM_SHELL_SHARED_DIR})
 if(CHORALIM_BUILD_HOST)
     target_sources(Choralim PRIVATE src/MonitorHostClient.h src/MonitorHostClient.cpp)
+endif()
+if(APPLE)
+    target_sources(Choralim PRIVATE src/StudioCamera.mm src/VideoAnalysis.mm)
+    set_source_files_properties(src/StudioCamera.mm src/VideoAnalysis.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
+    target_link_libraries(Choralim PRIVATE "-framework AVFoundation" "-framework CoreMedia"
+        "-framework CoreVideo" "-framework CoreImage" "-framework CoreGraphics" "-framework ImageIO"
+        "-framework Vision" "-framework Foundation")
+elseif(WIN32)
+    target_sources(Choralim PRIVATE src/VideoAnalysisWin.cpp)
+    target_link_libraries(Choralim PRIVATE mfuuid ole32)
 endif()
 choralim_stage_onnx_runtime(Choralim)
 if(CHORALIM_ENABLE_ONNX)

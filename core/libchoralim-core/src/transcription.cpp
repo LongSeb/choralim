@@ -585,6 +585,47 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
     return true;
 }
 
+// Align observations to attacks, never interpolating through a tracking gap.
+// The strongest local sample bounds confidence regardless of camera frame rate.
+void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> hints,
+                    double duration)
+{
+    if (hints.empty() || notes.empty())
+        return;
+
+    constexpr double radius = 0.12;
+    constexpr double fullWeightSec = 0.06;
+    struct Region {
+        double weight = 0, sum = 0, sumSquares = 0, strongest = 0;
+    };
+    std::vector<Region> regions(notes.size());
+    for (const auto& hint : hints) {
+        if (!(hint.timeSec >= 0 && hint.timeSec < duration && hint.fret >= 0 && hint.fret <= 24 &&
+              hint.confidence >= 0.5 && hint.confidence <= 1))
+            continue;
+        auto it = std::ranges::lower_bound(notes, hint.timeSec - radius, {}, &NoteObservation::onsetSec);
+        for (; it != notes.end() && it->onsetSec < hint.timeSec + radius; ++it) {
+            const double age = std::abs(it->onsetSec - hint.timeSec);
+            const double weight = hint.confidence * std::clamp((radius - age) / (radius - fullWeightSec), 0.0, 1.0);
+            auto& region = regions[static_cast<std::size_t>(it - notes.begin())];
+            region.weight += weight;
+            region.sum += weight * hint.fret;
+            region.sumSquares += weight * hint.fret * hint.fret;
+            region.strongest = std::max(region.strongest, weight);
+        }
+    }
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        const auto& region = regions[i];
+        if (region.weight == 0)
+            continue;
+        const double centre = region.sum / region.weight;
+        // Reject a jump between incompatible positions instead of inventing a
+        // hand in the middle. Allow about two frets of tracking scatter.
+        if (region.sumSquares / region.weight - centre * centre <= 4.0)
+            notes[i].hand = {centre, region.strongest};
+    }
+}
+
 // Two strongly identified fretted neighbours can establish a local hand
 // position. Leave a compatible melody note to the solver without pulling
 // it back towards a different fingering from earlier in the take.
@@ -722,7 +763,8 @@ bool detail::recoverCalibratedLine(std::span<const FeatureFrame> frames,
 }
 
 Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfile& profile,
-                               const std::filesystem::path& modelPath, int singleString)
+                               const std::filesystem::path& modelPath, int singleString,
+                               std::span<const FretHint> hints)
 {
     std::string error;
     if (!validateGuitarProfile(profile, &error))
@@ -734,6 +776,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         throw std::invalid_argument("Expected a non-empty recording with finite samples");
 
     Transcription result;
+    const double duration = static_cast<double>(mono48k.size()) / kAnalysisRate;
     bool usePhysics = modelPath.empty();
     bool standard = false;
     std::vector<NoteObservation> notes;
@@ -757,7 +800,6 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         }
 
         // Frame padding must never extend playback beyond the take.
-        const double duration = static_cast<double>(mono48k.size()) / kAnalysisRate;
         for (auto& note : notes) {
             note.onsetSec = std::max(0.0, note.onsetSec);
             note.offsetSec = std::min(duration, note.offsetSec);
@@ -861,6 +903,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             options.inharmonicityWeight = 2.0;
             options.maxEvidencePenalty = 4.0;
         }
+        alignFretHints(playable, hints, duration);
         result.notes = solveFretboard(playable, inferred ? *inferred : profile, options);
     }
     return result;

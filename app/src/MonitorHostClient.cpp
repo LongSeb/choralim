@@ -704,8 +704,11 @@ void MonitorHostClient::engageRt() noexcept
 //==============================================================================================
 // Audio thread
 //==============================================================================================
-bool MonitorHostClient::processRt(const float* input, float* outLeft, float* outRight, int numSamples) noexcept
+bool MonitorHostClient::processRt(const float* input, float* outLeft, float* outRight, int numSamples,
+                                  MonitorCapture* capture) noexcept
 {
+    if (capture)
+        capture->delay = 0;
     if (input == nullptr || numSamples <= 0 || (outLeft == nullptr && outRight == nullptr)
         || numSamples > static_cast<int>(host::kMonitorMaxBlockSamples))
         return false;
@@ -796,6 +799,7 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
         rtPending_ = 0;
         std::fill_n(delayedLeft_.begin(), delay, 0.0f);
         std::fill_n(delayedRight_.begin(), delay, 0.0f);
+        std::fill_n(delayedValid_.begin(), delay, 0);
         rtDropPending_ = false;
         rtFadeInRemaining_ = 0;
         rtFadeInTotal_ = 0;
@@ -836,6 +840,7 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
                 }
                 delayedLeft_[slot] = sampleL;
                 delayedRight_[slot] = sampleR;
+                delayedValid_[slot] = 1;
                 if (++write == delay)
                     write = 0;
             }
@@ -850,6 +855,7 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
             const float invFade = fadeLen > 0 ? (1.0f / static_cast<float>(fadeLen)) : 0.0f;
             for (int i = 0; i < frames; ++i) {
                 const auto slot = static_cast<std::size_t>(write);
+                delayedValid_[slot] = 0;
                 if (i < fadeLen) {
                     const float gain = static_cast<float>(fadeLen - 1 - i) * invFade;
                     delayedLeft_[slot] = startL * gain;
@@ -879,12 +885,21 @@ bool MonitorHostClient::processRt(const float* input, float* outLeft, float* out
     request.requestGeneration = rtGeneration_;
     rtPending_ += numSamples;
     shm.requestSeq.store(rtLastSeq_, std::memory_order_release);
+    if (capture)
+        capture->delay = static_cast<std::size_t>(delay)
+            + static_cast<std::size_t>(std::max(0, shm.liveLatencySamples.load(std::memory_order_relaxed)));
     float lastL = 0.0f;
     float lastR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
         const auto slot = static_cast<std::size_t>(rtHead_);
         lastL = delayedLeft_[slot];
         lastR = delayedRight_[slot];
+        if (capture) {
+            const auto frame = static_cast<std::size_t>(i);
+            capture->left[frame] = lastL;
+            capture->right[frame] = lastR;
+            capture->valid[frame] = delayedValid_[slot];
+        }
         if (outLeft != nullptr)
             outLeft[i] = lastL;
         if (outRight != nullptr)

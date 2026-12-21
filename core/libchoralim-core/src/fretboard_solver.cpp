@@ -282,10 +282,21 @@ std::vector<Candidate> makeCandidates(const NoteObservation& note, std::size_t i
                 timbreDistance += square((*note.decayDbPerS + *model.decay) / options.timbreDecayStdDbPerS);
             cost += options.timbreWeight * penalty(std::sqrt(timbreDistance) / model.timbreStdScale);
 
+            double positionCost = 0;
             if (options.style == PlayerStyle::Balanced)
-                cost += 0.06 * fret;
+                positionCost = 0.06 * fret;
             if (options.style == PlayerStyle::OpenPosition)
-                cost += 0.08 * fret + 0.28 * std::max(0, fret - 4);
+                positionCost = 0.08 * fret + 0.28 * std::max(0, fret - 4);
+            const auto& hand = note.hand;
+            if (hand.confidence > 0 && probability(hand.confidence) && nonnegative(hand.centre)
+                && hand.centre <= fretSlotsPerString - 1) {
+                // A hand spans several frets. Blend away the generic low-fret
+                // preference only near it. Even a perfect match is worth at
+                // most 2.5 nats over neutral, so strong audio can win.
+                const double support = hand.confidence * std::exp(-0.5 * square((fret - hand.centre) / 2.0));
+                positionCost -= support * (positionCost + 2.5);
+            }
+            cost += positionCost;
             candidates.push_back({slot, -cost});
         }
     }

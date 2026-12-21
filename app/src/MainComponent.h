@@ -13,6 +13,7 @@
 #include "PluginPicker.h"
 #endif
 #include "TakeSession.h"
+#include "StudioMedia.h"
 
 #include <choralim/shell/CalibrationBridge.h>
 
@@ -33,7 +34,7 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     bool hasUnsavedTake() const noexcept { return take_.hasUnsavedTakes(); }
-    bool projectBusy() const noexcept { return projectPending_; }
+    bool projectBusy() const noexcept { return projectPending_ || media_.busy(); }
 
 private:
     class StudioWebView;
@@ -65,6 +66,7 @@ private:
     std::unique_ptr<juce::PropertiesFile> settings_;
     AudioEngine engine_;
     TakeSession take_ { engine_.takeTransport() };
+    StudioMedia media_{take_};
     DeviceStatus deviceStatus_;
     juce::String theme_;
     juce::String audioError_;

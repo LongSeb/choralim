@@ -94,7 +94,8 @@ bool TakeSession::canAddTake() const noexcept
         bytes += other.audio.bytes();
     }
     if (result_)
-        bytes += (transport_.sourceSampleCount() + transport_.sampleCount()) * sizeof(float);
+        bytes += (transport_.sourceSampleCount() + transport_.sampleCount()) * sizeof(float)
+                 * (transport_.hasWetPlayback() ? 3u : 1u);
     return bytes <= TakeSet::kMaxTotalAudioBytes;
 }
 
@@ -123,6 +124,7 @@ void TakeSession::selectTake(int id)
     other.bpm = bpm;
     other.beats = beats;
     std::swap(other.profile, profile_);
+    std::swap(other.video, video_);
     std::swap(other.result, result_);
     std::swap(other.singleString, singleString_);
     std::swap(other.dirty, projectDirty_);
@@ -138,12 +140,14 @@ void TakeSession::selectTake(int id)
     error_.clear();
 }
 
-static TakeProject makeProject(std::vector<float> audio, double rate, const core::GuitarProfile& profile,
+static TakeProject makeProject(std::vector<float> audio, TakeTransport::Stereo wet, double rate,
+                               const core::GuitarProfile& profile,
                                int singleString, int bpm, int beats, const core::TabDocument& tab,
                                const TakeProject::Sections& sections)
 {
     TakeProject project;
     project.samples = std::move(audio);
+    project.wet = std::move(wet);
     project.sampleRate = rate;
     project.profile = profile;
     project.sections = sections;
@@ -160,15 +164,16 @@ TakeProject TakeSession::snapshotForProject() const
 {
     if (phase_ != Phase::ready || !result_)
         throw std::logic_error("Finish transcription before saving the project.");
-    return makeProject(transport_.copySamples(), transport_.sampleRate(), profile_, singleString_,
+    return makeProject(transport_.copySamples(), transport_.copyWetSamples(), transport_.sampleRate(),
+                       profile_, singleString_,
                        transport_.bpm(), transport_.beatsPerBar(), result_->tab, result_->sections);
 }
 
 std::size_t TakeSession::renderedSampleCount() const noexcept
 {
-    auto count = transport_.sampleCount();
+    auto count = transport_.sampleCount() * (transport_.hasWetPlayback() ? 3u : 1u);
     for (const auto& item : alternates_)
-        count += item.second.audio.renderedSamples().size();
+        count += item.second.audio.renderedSamples().size() + 2 * item.second.audio.renderedWet()[0].size();
     return count;
 }
 
@@ -194,7 +199,8 @@ TakeSet TakeSession::snapshotForSet() const
             break;
         const auto& take = it->second;
         const auto& result = take.result.value();
-        set.takes.push_back({makeProject(take.audio.renderedSamples(), take.audio.sampleRate(), take.profile,
+        set.takes.push_back({makeProject(take.audio.renderedSamples(), take.audio.renderedWet(),
+                                        take.audio.sampleRate(), take.profile,
                                         take.singleString, take.bpm, take.beats, result.tab, result.sections),
                              take.projectName, take.audio.positionSeconds()});
     }
@@ -236,7 +242,7 @@ TakeSession::Alternate TakeSession::prepareTake(TakeSet::Entry entry) const
     auto tab = core::TabDocument::restore(project.profile.instrument.stringCount, std::move(project.notes),
                                            rate, project.samples.size(), capacity);
     TakeTransport staged(transport_.maxDurationSeconds());
-    if (!staged.loadTake(std::move(project.samples), rate))
+    if (!staged.loadTake(std::move(project.samples), rate, std::move(project.wet)))
         throw std::runtime_error("Could not load the project's audio.");
     staged.seek(entry.positionSeconds);
     Alternate incoming;
@@ -270,9 +276,9 @@ void TakeSession::openSet(TakeSet set)
     auto samples = renderedSampleCount();
     int id = nextTakeId_;
     for (auto& entry : set.takes) {
-        if (samples > maxSetSamples || entry.project.samples.size() > maxSetSamples - samples)
+        if (samples > maxSetSamples || entry.project.audioSampleCount() > maxSetSamples - samples)
             throw std::logic_error("Save and close a take to stay within 512 MiB of open audio.");
-        samples += entry.project.samples.size();
+        samples += entry.project.audioSampleCount();
         incoming.emplace(id++, prepareTake(std::move(entry)));
     }
     const auto selected = nextTakeId_ + static_cast<int>(set.activeIndex);
@@ -306,9 +312,38 @@ TakeExport TakeSession::snapshotForExport(const juce::String& format) const
     throw std::logic_error("No take available for this export.");
 }
 
+void TakeSession::attachCamera(VideoPtr video)
+{
+    if (!recording() || video_)
+        throw std::logic_error("Start a new recording to attach a camera.");
+    video_ = std::move(video);
+}
+
+void TakeSession::importAudio(std::vector<float> audio, double rate, const core::CalibrationSnapshot& calibration,
+                              int singleString, const juce::String& name, VideoPtr video)
+{
+    if (hasTake() || calibration.active || !canAddTake())
+        throw std::logic_error("Finish calibration and choose a new take to import media.");
+    auto profile = calibration.profile;
+    if (!core::validateGuitarProfile(profile) || singleString < 0 || singleString > profile.instrument.stringCount)
+        throw std::invalid_argument("Select a valid tuning and string for this performance.");
+    const auto parked = renderedSampleCount();
+    if (parked > maxSetSamples || audio.size() > maxSetSamples - parked)
+        throw std::logic_error("Close another take to stay within 512 MiB of open audio.");
+    if (!transport_.loadTake(std::move(audio), rate))
+        throw std::invalid_argument("Choose a file with up to five minutes of playable audio.");
+    profile_ = std::move(profile);
+    takeId_ = nextTakeId_++;
+    singleString_ = singleString;
+    projectName_ = name;
+    projectDirty_ = true;
+    video_ = std::move(video);
+    transcribe();
+}
+
 TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
                                          const core::GuitarProfile& profile, int singleString,
-                                         std::size_t capacity)
+                                         std::size_t capacity, VideoPtr video)
 {
     if (audio.empty() || !(rate >= 8000 && rate <= 384000))
         throw std::invalid_argument("No usable audio was recorded.");
@@ -331,7 +366,8 @@ TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
         }
     }
 #endif
-    auto transcription = core::transcribeGuitar(samples, profile, model, singleString);
+    const auto hints = video ? video->analyzeHand() : std::vector<core::FretHint>{};
+    auto transcription = core::transcribeGuitar(samples, profile, model, singleString, hints);
     auto marks = core::detectTechniques(samples, transcription.notes);
     // The timeline is measured in samples of the captured take, not of the analysis rate,
     // so clip edits map one to one onto the audio the transport plays and exports.
@@ -350,7 +386,7 @@ void TakeSession::transcribe()
         if (samples.empty())
             throw std::runtime_error("No audio captured. Check the input and record again.");
         pending_ = std::async(std::launch::async, analyze, std::move(samples), transport_.sampleRate(),
-                              profile_, singleString_, transport_.capacitySamples());
+                              profile_, singleString_, transport_.capacitySamples(), video_);
         phase_ = Phase::transcribing;
     } catch (const std::exception& e) {
         error_ = juce::String::fromUTF8(e.what());
@@ -456,7 +492,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         singleString_ = selected;
         phase_ = Phase::recording;
     } else if (action == "stop" && recording()) {
-        transport_.stopRecording();
+        transport_.stopRecording(true);
         transcribe();
         return 0;
     } else if (recording() || phase_ == Phase::transcribing) {
@@ -466,6 +502,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
     } else if (action == "clear") {
         takeId_ = 0;
         transport_.clear();
+        video_.reset();
         result_.reset();
         projectDirty_ = false;
         projectName_.clear();
@@ -690,8 +727,24 @@ juce::var TakeSession::state(bool full) const
     if (result_)
         obj.setProperty("provider", result_->provider);
     obj.setProperty("durationSec", transport_.durationSeconds());
-    obj.setProperty("positionSec", transport_.positionSeconds());
+    const auto position = transport_.positionSeconds();
+    obj.setProperty("positionSec", position);
+    obj.setProperty("hasVideo", video_ != nullptr);
+    // A WebView camera take also needs source time after edits.
+    if (result_) {
+        // Resolve the playhead against the original movie after a cut, paste or move.
+        const auto rate = transport_.sampleRate();
+        auto remaining = static_cast<std::size_t>(std::llround(position * rate));
+        for (const auto& clip : result_->tab.clips()) {
+            if (remaining < clip.length || &clip == &result_->tab.clips().back()) {
+                obj.setProperty("sourceSec", static_cast<double>(clip.sourceStart + std::min(remaining, clip.length)) / rate);
+                break;
+            }
+            remaining -= clip.length;
+        }
+    }
     obj.setProperty("playing", transport_.isPlaying());
+    obj.setProperty("wetPlayback", transport_.hasWetPlayback());
     obj.setProperty("error", error_.isEmpty() ? shell::toJuceString(transport_.error()) : error_);
     obj.setProperty("canUndo", result_ && result_->tab.canUndo());
     obj.setProperty("canRedo", result_ && result_->tab.canRedo());

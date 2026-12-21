@@ -133,6 +133,94 @@ TEST_CASE("Offline E4 keeps alternate fingerings when overtone patterns overlap"
     }
 }
 
+TEST_CASE("Local hand regions distinguish E4 plucks without filling tracking gaps",
+          "[transcription][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(3.0));
+    addStringPluck(audio, profile, 2, 5, 0.2, 0.65, 0.16, kStandardPartials);
+    addStringPluck(audio, profile, 2, 5, 1.2, 1.65, 0.16, kStandardPartials);
+    addStringPluck(audio, profile, 3, 9, 2.2, 2.65, 0.16, kStandardPartials);
+    const std::array hints{cc::FretHint{2.22, 10.25, 0.95}, cc::FretHint{0.19, 4.0, 0.95}};
+    const auto baseline = cc::transcribeGuitar(audio, profile);
+    const auto guided = cc::transcribeGuitar(audio, profile, {}, 0, hints);
+    REQUIRE(baseline.notes.size() == 3);
+    REQUIRE(guided.notes.size() == baseline.notes.size());
+    CHECK(guided.rejectedCandidates == baseline.rejectedCandidates);
+    for (std::size_t i = 0; i < guided.notes.size(); ++i) {
+        const auto& before = baseline.notes[i];
+        const auto& after = guided.notes[i];
+        CAPTURE(i, before.position.stringNumber, before.position.confidence,
+                after.position.stringNumber, after.position.confidence);
+        CHECK(std::abs(centsDelta(after.note.pitchHz, cc::Tuning::midiToHz(64))) < 30);
+        CHECK(after.note.pitchHz == before.note.pitchHz);
+        CHECK(after.note.onsetSec == before.note.onsetSec);
+        REQUIRE(after.note.fletcherB.has_value());
+        CHECK(after.note.fletcherB == before.note.fletcherB);
+        CHECK_FALSE(after.note.fretPrior.has_value());
+        if (i == 1) {
+            CHECK(after.position.stringNumber == before.position.stringNumber);
+            CHECK(after.position.confidence == before.position.confidence);
+        } else {
+            CHECK(after.position.stringNumber != before.position.stringNumber);
+            CHECK(after.position.stringNumber == (i == 0 ? 2 : 3));
+            CHECK(after.position.fret == (i == 0 ? 5 : 9));
+        }
+    }
+}
+
+TEST_CASE("Unusable hand samples leave audio-only notes and alternatives unchanged",
+          "[transcription][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(0.8));
+    addStringPluck(audio, profile, 2, 5, 0.2, 0.65, 0.16, kStandardPartials);
+    const auto baseline = cc::transcribeGuitar(audio, profile);
+    REQUIRE(baseline.notes.size() == 1);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const cc::FretHint invalid[]{{0.2, 5, 0.49}, {0.2, 5, 1.1}, {0.2, -1, 1}, {0.2, 25, 1},
+                                 {nan, 5, 1}, {0.2, nan, 1}, {0.2, 5, nan}, {0.4, 5, 1}};
+    const cc::FretHint conflict[]{{0.2, 4, 1}, {0.2, 14, 1}};
+    const auto checkUnchanged = [&](std::span<const cc::FretHint> hints) {
+        const auto result = cc::transcribeGuitar(audio, profile, {}, 0, hints);
+        REQUIRE(result.notes.size() == baseline.notes.size());
+        CHECK(result.rejectedCandidates == baseline.rejectedCandidates);
+        const auto& before = baseline.notes.front();
+        const auto& after = result.notes.front();
+        CHECK(after.note.hand.confidence == 0);
+        CHECK(after.note.pitchHz == before.note.pitchHz);
+        CHECK(after.note.onsetSec == before.note.onsetSec);
+        CHECK(after.note.offsetSec == before.note.offsetSec);
+        const auto checkPosition = [](cc::Fingering a, cc::Fingering b) {
+            CHECK(a.stringNumber == b.stringNumber);
+            CHECK(a.fret == b.fret);
+            CHECK(a.confidence == b.confidence);
+        };
+        checkPosition(before.position, after.position);
+        REQUIRE(before.alternatives.size() == after.alternatives.size());
+        for (std::size_t i = 0; i < before.alternatives.size(); ++i)
+            checkPosition(before.alternatives[i], after.alternatives[i]);
+    };
+    checkUnchanged({});
+    checkUnchanged(invalid);
+    checkUnchanged(conflict);
+}
+
+TEST_CASE("Hand observations cannot trigger a note or redirect a selected string",
+          "[transcription][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(0.8));
+    const std::array hints{cc::FretHint{0.2, 9, 1}};
+    CHECK(cc::transcribeGuitar(audio, profile, {}, 0, hints).notes.empty());
+    addStringPluck(audio, profile, 2, 5, 0.2, 0.65, 0.16, kStandardPartials);
+    const auto result = cc::transcribeGuitar(audio, profile, {}, 2, hints);
+    REQUIRE(result.notes.size() == 1);
+    CHECK(result.notes[0].position.stringNumber == 2);
+    CHECK(result.notes[0].position.fret == 5);
+    CHECK(result.notes[0].alternatives.empty());
+}
+
 TEST_CASE("Offline transcription distinguishes silence from invalid input", "[transcription]")
 {
     auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
@@ -474,6 +562,32 @@ TEST_CASE("Uncalibrated wound-G acoustic transcription solves mid-neck positions
 }
 
 #ifdef CHORALIM_ENABLE_ONNX
+TEST_CASE("A hand region can resolve a neural string ambiguity without changing the model prior",
+          "[transcription][onnx][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    // Three attacks keep the standard model on its neural path. At D3 it
+    // favours the low E string but also hears support for the played A string.
+    std::vector<float> audio(toSamples(3.0));
+    for (int i = 0; i < 3; ++i)
+        addStringPluck(audio, profile, 5, 5 + i, 0.2 + i, 0.65 + i, 0.16, kStandardPartials);
+    const std::array hints{cc::FretHint{0.21, 5.5, 0.95}};
+    const auto baseline = cc::transcribeGuitar(audio, profile, CHORALIM_STANDARD_MODEL);
+    const auto guided = cc::transcribeGuitar(audio, profile, CHORALIM_STANDARD_MODEL, 0, hints);
+    REQUIRE(baseline.notes.size() == 3);
+    REQUIRE(guided.notes.size() == baseline.notes.size());
+    const auto& before = baseline.notes.front();
+    const auto& after = guided.notes.front();
+    REQUIRE(before.note.fretPrior.has_value());
+    REQUIRE(after.note.fretPrior.has_value());
+    CHECK(before.position.stringNumber == 6);
+    CHECK(after.position.stringNumber == 5);
+    CHECK(after.position.fret == 5);
+    CHECK(after.note.pitchHz == before.note.pitchHz);
+    for (std::size_t slot = 0; slot < cc::kFretSlots; ++slot)
+        CHECK(std::abs((*after.note.fretPrior)[slot] - (*before.note.fretPrior)[slot]) < 1e-4);
+}
+
 TEST_CASE("Standard model ignores unmeasured string stiffness and tone when placing a phrase",
           "[transcription][onnx]")
 {

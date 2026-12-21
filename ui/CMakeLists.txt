@@ -14,6 +14,13 @@ juce_add_binary_data(ChoralimWebUI
         styles/tabmap.css
         src/fretboard.js
         src/tabmap.js
+        src/workspaces.js
+        src/performance.js
+        src/webcamera.js
+        src/media.js
+        styles/media.css
+        styles/workspaces.css
+        styles/performance.css
         src/bridge.js
         src/monitor.js
 )

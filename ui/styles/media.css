@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.take-media {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+#takeCamera[aria-pressed="true"] {
+  color: var(--accent-primary-soft);
+  background: var(--accent-primary-wash);
+  border-color: var(--border-hairline-accent);
+}
+
+#takeMediaNote {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#takeMediaNote.has-warning { color: var(--telemetry-warn); }

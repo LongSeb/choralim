@@ -5,7 +5,8 @@
 //   * reports 0 samples of latency (Insert Slot 1 before an amp sim),
 //   * passes audio through bit-identically,
 //   * performs zero heap allocations inside processBlock(),
-//   * forwards channel 0 (Dry DI) to the DualPathRouter Tap A ring exactly,
+//   * routes dry input for explicit calibration and gates one-shot take capture,
+//   * turns a live mock-host guitar take into playable tablature off the callback,
 //   * recalls an embedded, fully calibrated 7-string GuitarProfile from DAW
 //     session state on a machine without the *.choralim-profile.json file,
 //   * returns to an uncalibrated state (no profile, no profile ID) when the
@@ -29,6 +30,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +39,7 @@
 #include <numbers>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace cc = choralim::core;
@@ -216,8 +219,8 @@ TEST_CASE("ChoralimPluginProcessor forwards exact channel-0 Dry DI to Tap A", "[
     ProcessorFixture fx;
     fx.prepare();
 
-    // The plugin ships with a lossless Tap A (0 dB trim, DC filter off), so the
-    // DAW's channel 0 must arrive sample-for-sample with no configuration.
+    // Only opening the tuner enables this ring. It is independent of recording.
+    fx.processor->setCalibrationListening(true);
     const auto& router = fx.processor->getRouter();
     REQUIRE(router.getInputTrimDb() == 0.0f);
     REQUIRE_FALSE(router.isDcFilterEnabled());
@@ -496,4 +499,306 @@ TEST_CASE("ChoralimPluginProcessor returns to an uncalibrated state (no profile,
 
     restoreState(*fx.processor, uncalibrated);
     checkUncalibrated(*fx.processor);
+}
+
+namespace
+{
+struct InsertPlayHead final : juce::AudioPlayHead {
+    bool available = true;
+    PositionInfo current;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        if (available)
+            return current;
+        return {};
+    }
+    void transport(bool playing, bool recording)
+    {
+        current.setIsPlaying(playing);
+        current.setIsRecording(recording);
+    }
+};
+
+PluginTake::Snapshot awaitResult(const ChoralimPluginProcessor& processor)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    auto result = processor.getTake();
+    while (result.phase == PluginTake::Phase::transcribing && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        result = processor.getTake();
+    }
+    return result;
+}
+} // namespace
+
+TEST_CASE("Insert capture requires both an explicit instance arm and a live recording playhead",
+          "[plugin][capture][rt]")
+{
+    const ScopedSilentViolationHandler silent;
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    ProcessorFixture other;
+    fx.prepare();
+    other.prepare();
+    auto& p = *fx.processor;
+    auto run = [&] {
+        const auto r = runGuardedBlocks(p, fx.bufferChannels(), fx.inputs());
+        CHECK(r.allocations == 0);
+        CHECK(r.outputBitIdentical);
+        CHECK(p.getLatencySamples() == 0);
+    };
+    host.transport(true, true);
+    p.setPlayHead(&host);
+    other.processor->setPlayHead(&host);
+    run();
+    CHECK(p.getTake().phase == PluginTake::Phase::idle);
+    CHECK(p.getTake().samples == 0);
+    CHECK(p.getRouter().tapAAvailableSamples() == 0);
+    CHECK(p.getTelemetrySnapshot().totalSamplesProcessed == 0);
+
+    const auto saved = saveState(p);
+    REQUIRE(p.armTake(false));
+    CHECK_FALSE(p.armTake(false));
+    CHECK(saveState(p) == saved);
+    p.setPlayHead(nullptr);
+    run();
+    p.setPlayHead(&host);
+    host.available = false;
+    run();
+    host.available = true;
+    host.transport(false, true);
+    run();
+    host.transport(true, false);
+    run();
+    CHECK(p.getTake().phase == PluginTake::Phase::armed);
+    CHECK(p.getTake().samples == 0);
+
+    host.transport(true, true);
+    run();
+    REQUIRE(p.getTake().phase == PluginTake::Phase::recording);
+    REQUIRE(p.getTake().samples == kBlocks * kBlockSize);
+    CHECK(p.getRouter().tapAAvailableSamples() == 0);
+    CHECK(saveState(p) == saved);
+    const auto second = runGuardedBlocks(*other.processor, other.bufferChannels(), other.inputs());
+    CHECK(second.outputBitIdentical);
+    CHECK(other.processor->getTake().samples == 0);
+    host.available = false;
+    run();
+    host.available = true;
+    run(); // A later punch cannot reuse consent.
+    CHECK(p.getTake().samples == kBlocks * kBlockSize);
+    restoreState(p, saved);
+    run();
+    CHECK(p.getTake().phase == PluginTake::Phase::idle);
+    CHECK(p.getTake().samples == 0);
+    CHECK(p.getTake().tab.isEmpty());
+}
+
+TEST_CASE("A live Drop A punch on input 2 is resampled and solved with the armed profile",
+          "[plugin][capture][transcription]")
+{
+    constexpr int rate = 44100;
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    auto& p = *fx.processor;
+    REQUIRE(fx.inputs() == 2);
+    p.setRateAndBufferSizeDetails(rate, 512);
+    p.prepareToPlay(rate, 512);
+    p.setTapAInputChannel(1);
+    p.setPlayHead(&host);
+    host.transport(true, true);
+    p.getCalibrationSession().loadProfile(cc::makeDefaultGuitarProfile(cc::Tuning::fromPreset("drop-a-7")));
+    REQUIRE(p.armTake(false));
+    p.getCalibrationSession().loadProfile(cc::makeDefaultGuitarProfile(cc::Tuning{}));
+
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> buffer(2, 512);
+    for (int offset = 0; offset < rate; offset += 512) {
+        const int count = std::min(512, rate - offset);
+        buffer.setSize(2, count, false, false, true);
+        buffer.clear();
+        for (int i = 0; i < count; ++i) {
+            if (offset + i < rate / 5)
+                continue;
+            const double t = static_cast<double>(offset + i - rate / 5) / rate;
+            for (int k = 1; k <= 8; ++k)
+                buffer.addSample(1, i, static_cast<float>(
+                    0.25 * std::sin(2.0 * std::numbers::pi * 55.0 * k * t) * std::exp(-1.8 * t) / k));
+        }
+        host.current.setTimeInSamples(12345 + offset);
+        p.processBlock(buffer, midi);
+    }
+    host.transport(false, false);
+    p.processBlock(buffer, midi);
+    const auto result = awaitResult(p);
+    INFO(result.error.toStdString());
+    REQUIRE(result.phase == PluginTake::Phase::ready);
+    CHECK(result.samples == rate);
+    CHECK(result.sampleRate == rate);
+    CHECK(result.tuning == "drop-a-7");
+    CHECK(result.channel == 1);
+    CHECK(result.notes == 1);
+    CHECK(result.tab.contains("7|-0-"));
+    CHECK_FALSE(p.armTake(false));
+    p.clearTake();
+    CHECK(p.getTake().tab.isEmpty());
+}
+
+TEST_CASE("Host boundaries stop an insert punch without collecting another sample",
+          "[plugin][capture][transport]")
+{
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    fx.prepare();
+    auto& p = *fx.processor;
+    host.transport(true, true);
+    p.setPlayHead(&host);
+    juce::AudioBuffer<float> buffer(fx.bufferChannels(), kBlockSize);
+    buffer.clear();
+    buffer.setSample(0, 0, 0.125f);
+    juce::MidiBuffer midi;
+    REQUIRE(p.armTake(false));
+    host.current.setTimeInSamples(1000);
+    p.processBlock(buffer, midi);
+    REQUIRE(p.getTake().samples == kBlockSize);
+    host.current.setTimeInSamples(1000 + kBlockSize);
+    SECTION("bypass") { p.processBlockBypassed(buffer, midi); }
+    SECTION("offline render") {
+        p.setNonRealtime(true);
+        p.processBlock(buffer, midi);
+        p.setNonRealtime(false);
+    }
+    SECTION("playback continues after punch-out") {
+        host.transport(true, false);
+        p.processBlock(buffer, midi);
+    }
+    SECTION("record enabled while stopped") {
+        host.transport(false, true);
+        p.processBlock(buffer, midi);
+    }
+    SECTION("lost playhead") {
+        p.setPlayHead(nullptr);
+        p.processBlock(buffer, midi);
+    }
+    SECTION("loop wrap") {
+        host.current.setTimeInSamples(200);
+        p.processBlock(buffer, midi);
+    }
+    SECTION("input change") { p.setTapAInputChannel(1); }
+    SECTION("reset") { p.reset(); }
+    SECTION("reprepare") { p.prepareToPlay(96000, 512); }
+    SECTION("resource release") { p.releaseResources(); }
+    SECTION("explicit finish") { p.finishTake(); }
+    host.transport(true, true);
+    p.setPlayHead(&host);
+    p.processBlock(buffer, midi);
+    CHECK(buffer.getSample(0, 0) == 0.125f);
+    CHECK(p.getTake().samples == kBlockSize);
+    CHECK(p.getTake().sampleRate == kSampleRate);
+    CHECK(p.getTake().phase != PluginTake::Phase::recording);
+}
+
+TEST_CASE("Insert arms only with a valid real-time configuration and forgets waiting consent",
+          "[plugin][capture][transport]")
+{
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    auto& p = *fx.processor;
+    CHECK_FALSE(p.armTake(false));
+    p.prepareToPlay(0, 512);
+    CHECK_FALSE(p.armTake(false));
+    fx.prepare();
+    p.setNonRealtime(true);
+    CHECK_FALSE(p.armTake(false));
+    p.setNonRealtime(false);
+    p.setCalibrationListening(true);
+    CHECK_FALSE(p.armTake(false));
+    p.setCalibrationListening(false);
+    REQUIRE(p.armTake(false));
+    p.finishTake();
+    host.transport(true, true);
+    p.setPlayHead(&host);
+    juce::AudioBuffer<float> buffer(fx.bufferChannels(), kBlockSize);
+    buffer.clear();
+    juce::MidiBuffer midi;
+    p.processBlock(buffer, midi);
+    CHECK(p.getTake().phase == PluginTake::Phase::idle);
+    CHECK(p.getTake().samples == 0);
+}
+
+TEST_CASE("The insert clips an oversized last block exactly at the take limit",
+          "[plugin][capture][limit]")
+{
+    constexpr int rate = 8000;
+    constexpr int capacity = rate * PluginTake::maxSeconds;
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    auto& p = *fx.processor;
+    host.transport(true, true);
+    p.setPlayHead(&host);
+    p.setRateAndBufferSizeDetails(rate, 512);
+    p.prepareToPlay(rate, 512);
+    REQUIRE(p.armTake(false));
+    juce::AudioBuffer<float> buffer(2, capacity + 17);
+    buffer.clear();
+    juce::MidiBuffer midi;
+    p.processBlock(buffer, midi);
+    const auto limited = p.getTake();
+    CHECK(limited.samples == capacity);
+    CHECK(limited.phase != PluginTake::Phase::recording);
+    p.processBlock(buffer, midi);
+    CHECK(p.getTake().samples == capacity);
+    p.clearTake();
+    CHECK(p.getTake().samples == 0);
+}
+
+TEST_CASE("Companion mode requires fresh per-track pulses during the same DAW punch", "[plugin][capture][rt]")
+{
+    const ScopedSilentViolationHandler silent;
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    fx.prepare();
+    auto& p = *fx.processor;
+    auto* gate = p.getParameters()[0];
+    REQUIRE(gate->getName(64) == "Choralim track gate");
+    p.setPlayHead(&host);
+    host.transport(true, true);
+    const auto run = [&](float value) {
+        gate->setValueNotifyingHost(value);
+        const auto result = runGuardedBlocks(p, fx.bufferChannels(), fx.inputs());
+        CHECK(result.allocations == 0);
+        CHECK(result.outputBitIdentical);
+    };
+    run(0.5f);
+    run(1.0f);
+    REQUIRE(p.armTake());
+    run(1.0f);
+    run(1.0f);
+    run(0.0f);
+    CHECK(p.getTake().samples == 0);
+    run(0.5f); // A single pulse on an earlier punch must expire on stop.
+    host.transport(true, false);
+    run(1.0f);
+    run(0.5f);
+    host.transport(true, true);
+    run(1.0f);
+    CHECK(p.getTake().samples == 0);
+    run(0.5f);
+    CHECK(p.getTake().samples == kBlocks * kBlockSize);
+    run(1.0f);
+    const auto recorded = p.getTake().samples;
+    REQUIRE(recorded == 2 * kBlocks * kBlockSize);
+    SECTION("An explicit track disarm closes this punch immediately") {
+        run(0.0f);
+        CHECK(p.getTake().samples == recorded);
+    }
+    SECTION("A frozen companion cannot run past its signal lifetime") {
+        run(1.0f);
+        CHECK(p.getTake().samples <= recorded + static_cast<std::size_t>(kSampleRate * 0.2) - kBlocks * kBlockSize);
+    }
+    const auto stopped = p.getTake().samples;
+    run(0.5f);
+    run(1.0f);
+    CHECK(p.getTake().samples == stopped);
+    CHECK(p.getTake().phase != PluginTake::Phase::recording);
 }

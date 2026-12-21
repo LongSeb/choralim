@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Keep the header and reset reachable even with a tall dock and seven strings. */
+:is(#workspace-record, #workspace-tablature) .workspace-subbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+}
+.layout-control {
+  position: relative;
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border-emphasis);
+}
+.workspace-subbar .layout-control .layout-trigger {
+  font-size: 12px;
+  padding-inline: var(--space-2);
+  gap: 6px;
+}
+.workspace-subbar .layout-control .layout-trigger[aria-expanded="true"] {
+  color: var(--accent-primary-soft);
+  border-color: var(--border-hairline-accent);
+  background: var(--accent-primary-wash);
+}
+#layoutOptions {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  width: 330px;
+  max-height: calc(100vh - var(--topbar-height) - 70px);
+  overflow-y: auto;
+  padding: var(--space-4);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius-sm);
+  font: 12px/1.4 var(--font-sans);
+}
+.layout-heading, .layout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.layout-heading strong {
+  font: 600 15px var(--font-display);
+  letter-spacing: -.02em;
+  color: var(--ink-primary);
+}
+#layoutOptions button, #layoutOptions select {
+  padding: 4px 8px;
+  min-height: 28px;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-emphasis);
+  background: var(--surface-1);
+}
+#layoutOptions .layout-reset {
+  color: var(--ink-secondary);
+  background: none;
+  border-color: transparent;
+}
+#layoutOptions :is(button, select):hover {
+  color: var(--ink-primary);
+  border-color: var(--border-bright);
+  background: var(--surface-4);
+}
+.layout-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: var(--space-3) 0 var(--space-4);
+}
+#layoutOptions [data-preset] {
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  padding-block: 9px 6px;
+}
+#layoutOptions [aria-pressed="true"] {
+  color: var(--accent-primary-soft);
+  background: var(--accent-primary-wash);
+  border-color: var(--border-hairline-accent);
+  box-shadow: inset 0 -2px var(--accent-primary);
+}
+.layout-presets span {
+  width: 36px;
+  height: 20px;
+  border: 1px solid currentColor;
+  padding: 2px;
+}
+.layout-presets span::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: currentColor;
+  opacity: .75;
+}
+[data-preset="Studio"] span::before {
+  height: 9px;
+  border-top: 3px solid currentColor;
+  padding-top: 2px;
+  box-sizing: content-box;
+  background-clip: content-box;
+}
+[data-preset="Pitch"] span::before {
+  width: 10px;
+  padding-left: 2px;
+  border-left: 18px solid currentColor;
+  box-sizing: content-box;
+  background-clip: content-box;
+}
+.layout-panels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 6px 0 var(--space-3);
+  margin: 0 0 10px;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.layout-panels legend {
+  padding: 0;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.layout-panels label {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+#layoutOptions input {
+  margin: 0;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+.layout-panels input { width: 15px; height: 15px; }
+.layout-panels label:hover { color: var(--ink-primary); }
+.layout-row { min-height: 36px; }
+.layout-row select { width: 169px; color: var(--ink-primary); }
+.layout-row input { width: 116px; }
+.layout-row label { margin-right: auto; }
+.layout-row output { width: 45px; text-align: right; color: var(--accent-primary-soft); }
+.layout-feedback:not(:empty) { display: block; margin-top: var(--space-2); }
+
+/* Keep measure entry (G), sections, selection feedback and transport available. */
+.hide-overview #tabMap .tab-map-lane,
+.hide-clips #clipTools,
+.hide-waveform .wave-height,
+.hide-inspector :is(.tab-selection, .tab-voicing),
+.hide-fretboard :is(#tabFretboard, #neckGuide),
+.hide-inspector.hide-fretboard #tabInspector { display: none; }
+.hide-overview #tabMap .tab-map-caption { margin-bottom: 0; }
+
+/* Without a dock the timeline keeps its native flex sizing. */
+.workspace-dock { display: contents; }
+:is(.workspace-dock, #tabPreview):where(:has(> #performancePanel:not([hidden]))) {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(min-content, 1fr) var(--dock-size);
+  gap: 1px;
+  background: var(--border-emphasis);
+}
+:is(.workspace-dock, #tabPreview)[data-dock="top"] {
+  grid-template-rows: var(--dock-size) minmax(min-content, 1fr);
+}
+:is(.workspace-dock, #tabPreview)[data-dock="left"] {
+  grid-template: minmax(min-content, 1fr) / var(--dock-size) minmax(0, 1fr);
+}
+:is(.workspace-dock, #tabPreview)[data-dock="right"] {
+  grid-template: minmax(min-content, 1fr) / minmax(0, 1fr) var(--dock-size);
+}
+:is([data-dock="top"], [data-dock="left"]) > #performancePanel { order: -1; }
+#workspace-record .workspace-dock .timeline-stage { min-height: 172px; }
+#workspace-tablature .workspace-dock .timeline-stage {
+  min-height: calc(7 * var(--row) + var(--ruler) + clamp(36px, 7vh, 70px) + 14px);
+}
+#workspace-tablature.hide-waveform .workspace-dock .timeline-stage {
+  min-height: calc(7 * var(--row) + var(--ruler) + 14px);
+}

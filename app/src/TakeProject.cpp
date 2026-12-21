@@ -29,6 +29,7 @@ static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
 constexpr std::array<std::uint8_t, 8> kMagic{'C', 'H', 'R', 'L', 'M', 'P', 'R', 'J'};
 constexpr std::uint32_t kHeaderSize = 36u;
 constexpr std::uint32_t kSectionsFlag = 1u;
+constexpr std::uint32_t kWetStereoFlag = 2u;
 constexpr std::uint32_t kHeaderCrcOffset = 32u;
 constexpr std::uint32_t kTrailerSize = 4u;
 constexpr std::uint32_t kMinMetadataBytes = 24u;
@@ -47,7 +48,7 @@ constexpr std::uint64_t kMaxTakeOverheadBytes =
     static_cast<std::uint64_t>(kMaxProfileBytes) +
     static_cast<std::uint64_t>(kTrailerSize);
 constexpr std::uint64_t kMaxProjectFileBytes =
-    kMaxTakeOverheadBytes + kMaxTotalSamples * sizeof(float);
+    kMaxTakeOverheadBytes + TakeSet::kMaxTotalAudioBytes;
 constexpr std::size_t kAudioChunkSamples = 16384u;
 constexpr double kMaxNoteOffsetSec = TakeProject::kMaxDurationSeconds + 10.0;
 
@@ -523,10 +524,16 @@ PreparedTakeProject prepareTakeProject(const TakeProject& project)
                          project.bpm,
                          project.beatsPerBar);
 
-    for (float s : project.samples) {
-        if (!std::isfinite(s))
-            throw std::runtime_error("Project audio contains non-finite samples.");
-    }
+    const bool stereo = !project.wet[0].empty() || !project.wet[1].empty();
+    if (stereo && (project.wet[0].size() != project.samples.size()
+                   || project.wet[1].size() != project.samples.size()))
+        throw std::runtime_error("Stereo playback must match the dry recording length.");
+    if (project.audioSampleCount() > TakeSet::kMaxTotalAudioBytes / sizeof(float))
+        throw std::runtime_error("Project audio exceeds the 512 MiB limit.");
+    for (const auto* channel : {&project.samples, &project.wet[0], &project.wet[1]})
+        for (float s : *channel)
+            if (!std::isfinite(s))
+                throw std::runtime_error("Project audio contains non-finite samples.");
 
     const int stringCount = static_cast<int>(project.profile.instrument.stringCount);
     std::vector<const core::TabNote*> activeNotes;
@@ -605,7 +612,8 @@ PreparedTakeProject prepareTakeProject(const TakeProject& project)
     // Build 36-byte checksummed header.
     std::copy(kMagic.begin(), kMagic.end(), prepared.header.begin());
     storeU32LE(prepared.header.data() + 8u, TakeProject::kFormatVersion);
-    storeU32LE(prepared.header.data() + 12u, project.sections.empty() ? 0u : kSectionsFlag);
+    storeU32LE(prepared.header.data() + 12u, (project.sections.empty() ? 0u : kSectionsFlag)
+                                              | (stereo ? kWetStereoFlag : 0u));
     storeU32LE(prepared.header.data() + 16u, static_cast<std::uint32_t>(meta.size()));
     storeU32LE(prepared.header.data() + 20u, static_cast<std::uint32_t>(prepared.profileJson.size()));
     storeU64LE(prepared.header.data() + 24u, static_cast<std::uint64_t>(project.samples.size()));
@@ -616,7 +624,7 @@ PreparedTakeProject prepareTakeProject(const TakeProject& project)
         static_cast<std::uint64_t>(kHeaderSize) +
         static_cast<std::uint64_t>(meta.size()) +
         static_cast<std::uint64_t>(prepared.profileJson.size()) +
-        static_cast<std::uint64_t>(project.samples.size()) * sizeof(float) +
+        static_cast<std::uint64_t>(project.audioSampleCount()) * sizeof(float) +
         static_cast<std::uint64_t>(kTrailerSize);
 
     return prepared;
@@ -624,7 +632,7 @@ PreparedTakeProject prepareTakeProject(const TakeProject& project)
 
 juce::Result writePreparedTakeProject(juce::OutputStream& stream,
                                       const PreparedTakeProject& prepared,
-                                      const std::vector<float>& samples,
+                                      const TakeProject& project,
                                       Crc32* outerCrc)
 {
     if (!writeChunk(stream, prepared.header.data(), prepared.header.size(), outerCrc))
@@ -639,14 +647,13 @@ juce::Result writePreparedTakeProject(juce::OutputStream& stream,
         return juce::Result::fail("Could not write guitar profile.");
 
     std::vector<std::uint8_t> chunkBuf(kAudioChunkSamples * sizeof(float));
-    std::size_t offset = 0u;
-    while (offset < samples.size()) {
-        const std::size_t count = std::min(kAudioChunkSamples, samples.size() - offset);
-        const std::size_t byteCount = count * sizeof(float);
-        encodeFloatChunkLE(samples.data() + offset, count, chunkBuf.data());
-        if (!writeChunk(stream, chunkBuf.data(), byteCount, &payloadCrc, outerCrc))
-            return juce::Result::fail("Could not write project audio.");
-        offset += count;
+    for (const auto* channel : {&project.samples, &project.wet[0], &project.wet[1]}) {
+        for (std::size_t offset = 0; offset < channel->size(); offset += kAudioChunkSamples) {
+            const auto count = std::min(kAudioChunkSamples, channel->size() - offset);
+            encodeFloatChunkLE(channel->data() + offset, count, chunkBuf.data());
+            if (!writeChunk(stream, chunkBuf.data(), count * sizeof(float), &payloadCrc, outerCrc))
+                return juce::Result::fail("Could not write project audio.");
+        }
     }
 
     std::array<std::uint8_t, kTrailerSize> trailer{};
@@ -677,7 +684,7 @@ TakeProject readTakeProjectBody(juce::InputStream& stream,
         throw std::runtime_error("Unsupported Choralim project version " + std::to_string(version) + ".");
 
     const std::uint32_t flags = loadU32LE(header.data() + 12u);
-    if ((flags & ~kSectionsFlag) != 0u)
+    if ((flags & ~(kSectionsFlag | kWetStereoFlag)) != 0u)
         throw std::runtime_error("Unsupported Choralim project flags.");
 
     const std::uint32_t metaBytes = loadU32LE(header.data() + 16u);
@@ -691,7 +698,8 @@ TakeProject readTakeProjectBody(juce::InputStream& stream,
     if (sampleCount == 0u || sampleCount > kMaxTotalSamples)
         throw std::runtime_error("Project file sample count is out of bounds.");
 
-    const std::uint64_t audioBytes = sampleCount * sizeof(float);
+    const bool stereo = (flags & kWetStereoFlag) != 0u;
+    const std::uint64_t audioBytes = sampleCount * sizeof(float) * (stereo ? 3u : 1u);
     if (audioBytes > maxAudioBytes)
         throw std::runtime_error("Take set audio exceeds the 512 MiB limit.");
 
@@ -816,15 +824,16 @@ TakeProject readTakeProjectBody(juce::InputStream& stream,
         throw std::runtime_error("Project metadata contains unexpected trailing bytes.");
 
     project.samples.resize(static_cast<std::size_t>(sampleCount));
+    if (stereo)
+        for (auto& channel : project.wet)
+            channel.resize(project.samples.size());
     std::vector<std::uint8_t> chunkBuf(kAudioChunkSamples * sizeof(float));
-    std::size_t offset = 0u;
-    const auto totalSamples = static_cast<std::size_t>(sampleCount);
-    while (offset < totalSamples) {
-        const std::size_t count = std::min(kAudioChunkSamples, totalSamples - offset);
-        const std::size_t byteCount = count * sizeof(float);
-        readChunk(stream, chunkBuf.data(), byteCount, "audio samples", &payloadCrc, outerCrc);
-        decodeFloatChunkLE(chunkBuf.data(), count, project.samples.data() + offset);
-        offset += count;
+    for (auto* channel : {&project.samples, &project.wet[0], &project.wet[1]}) {
+        for (std::size_t offset = 0; offset < channel->size(); offset += kAudioChunkSamples) {
+            const auto count = std::min(kAudioChunkSamples, channel->size() - offset);
+            readChunk(stream, chunkBuf.data(), count * sizeof(float), "audio samples", &payloadCrc, outerCrc);
+            decodeFloatChunkLE(chunkBuf.data(), count, channel->data() + offset);
+        }
     }
 
     std::array<std::uint8_t, kTrailerSize> trailer{};
@@ -856,7 +865,7 @@ juce::Result TakeProject::write(const juce::File& target) const
     try {
         const auto prepared = prepareTakeProject(*this);
         return writeAtomic(target, [&](juce::OutputStream& stream) {
-            return writePreparedTakeProject(stream, prepared, samples, nullptr);
+            return writePreparedTakeProject(stream, prepared, *this, nullptr);
         });
     } catch (const std::exception& e) {
         return juce::Result::fail(juce::String::fromUTF8(e.what()));
@@ -888,7 +897,7 @@ TakeProject TakeProject::read(const juce::File& file)
     auto project = readTakeProjectBody(*stream,
                                        header,
                                        fileSize,
-                                       kMaxTotalSamples * sizeof(float),
+                                       TakeSet::kMaxTotalAudioBytes,
                                        nullptr,
                                        std::nullopt);
     if (!stream->isExhausted())
@@ -924,7 +933,7 @@ juce::Result TakeSet::write(const juce::File& target) const
                                      entry.project.sampleRate);
 
             const std::uint64_t takeAudioBytes =
-                static_cast<std::uint64_t>(entry.project.samples.size()) * sizeof(float);
+                static_cast<std::uint64_t>(entry.project.audioSampleCount()) * sizeof(float);
             if (takeAudioBytes > kMaxTotalAudioBytes - totalAudioBytes)
                 return juce::Result::fail("Take set audio exceeds the 512 MiB limit.");
             totalAudioBytes += takeAudioBytes;
@@ -960,7 +969,7 @@ juce::Result TakeSet::write(const juce::File& target) const
 
             for (std::size_t i = 0; i < takes.size(); ++i) {
                 if (const auto r = writePreparedTakeProject(stream, preparedTakes[i],
-                                                            takes[i].project.samples, &setPayloadCrc);
+                                                            takes[i].project, &setPayloadCrc);
                     r.failed())
                     return r;
             }
@@ -1131,7 +1140,7 @@ TakeSet TakeSet::read(const juce::File& file)
                                            &setPayloadCrc,
                                            entry.positionSeconds);
         const std::uint64_t takeAudioBytes =
-            static_cast<std::uint64_t>(project.samples.size()) * sizeof(float);
+            static_cast<std::uint64_t>(project.audioSampleCount()) * sizeof(float);
         if (takeAudioBytes > remainingAudioBytes)
             throw std::runtime_error("Take set audio exceeds the 512 MiB limit.");
         remainingAudioBytes -= takeAudioBytes;

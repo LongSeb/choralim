@@ -8,6 +8,12 @@ import xml.etree.ElementTree as ET
 # CMake can omit these suites when Python, host helpers or plugin targets are
 # absent. An unrelated passing core test must not make that build releasable.
 REQUIRED = {
+    "package.preview",
+    "companion.fl",
+    "plugin.Companion mode requires fresh per-track pulses during the same DAW punch",
+    "plugin.Only real worker returns are eligible for recording, including plugin latency",
+    "plugin.Imported performances retain their video clock through trims, undo and take changes",
+    "plugin.Audio import preserves mono samples and averages stereo through the final block",
     "bench.cli",
     "bench.metrics",
     "bench.mic-stress",

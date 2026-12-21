@@ -246,9 +246,20 @@ MainComponent::MainComponent()
                                       [this](const Args& args, Completion completion) {
                                           projectFile(args.isEmpty() ? juce::var{} : args[0], std::move(completion));
                                       })
+                  .withNativeFunction("mediaCommand",
+                                      [this](const Args& args, Completion completion) {
+                                          const auto action = args.isEmpty() ? juce::String{} : args[0].getProperty("action", {}).toString();
+                                          if ((projectPending_ || exportCallback_) && action != "disable" && action != "preview") {
+                                              completion(exportResponse("Finish the file operation first.", false));
+                                              return;
+                                          }
+                                          media_.command(args.isEmpty() ? juce::var{} : args[0],
+                                              calibrationSession().getSnapshot(), engine_.getDeviceStatus().sampleRate,
+                                              std::move(completion));
+                                      })
                   .withNativeFunction("takeCommand",
                                       [this](const Args& args, Completion completion) {
-                                          if (projectPending_) {
+                                          if (projectBusy()) {
                                               auto response = take_.state();
                                               response.getDynamicObject()->setProperty("error", "Finish the project file operation first.");
                                               completion(response);
@@ -260,7 +271,7 @@ MainComponent::MainComponent()
                                                               !device->getActiveOutputChannels().isZero();
                                           const auto rate = status.isOpen && status.inputChannelActive
                                                           ? status.sampleRate : 0.0;
-                                          completion(take_.command(args.isEmpty() ? juce::var{} : args[0],
+                                          completion(media_.takeCommand(args.isEmpty() ? juce::var{} : args[0],
                                               calibrationSession().getSnapshot(), rate, output));
                                       })
                  #if CHORALIM_WITH_MONITOR
@@ -356,6 +367,7 @@ void MainComponent::revealWebView()
 void MainComponent::timerCallback()
 {
     ++timerTicks_;
+    media_.tick();
    #if CHORALIM_WITH_MONITOR
     if (timerTicks_ % kTelemetryWorkerDivider == 0)
         pluginPicker_->tick();
@@ -431,8 +443,8 @@ void MainComponent::projectFile(const juce::var& request, ExportCallback complet
     const auto action = request.getProperty("action", {}).toString();
     const bool all = action == "saveAll";
     const bool save = all || action == "save";
-    if (exportCallback_ || (!save && action != "open")) {
-        completion(exportResponse(exportCallback_ ? "Finish the current export first." : "Unknown project action.", false));
+    if (media_.busy() || exportCallback_ || (!save && action != "open")) {
+        completion(exportResponse(media_.busy() || exportCallback_ ? "Finish the file operation first." : "Unknown project action.", false));
         return;
     }
     if (!save && !take_.canOpenProject()) {
@@ -498,7 +510,7 @@ void MainComponent::projectFile(const juce::var& request, ExportCallback complet
 void MainComponent::exportTake(const juce::var& request, ExportCallback completion)
 {
     const auto format = request.getProperty("format", {}).toString();
-    if (exportCallback_) {
+    if (media_.busy() || exportCallback_) {
         completion(exportResponse("An export is already in progress.", false));
         return;
     }
@@ -710,6 +722,7 @@ juce::var MainComponent::createStatePayload() const
     state->setProperty("activeProfileId", activeProfileId_);
     state->setProperty("version", juce::String { core::kVersionString });
     state->setProperty("mode", kMode);
+    state->setProperty("media", StudioMedia::capabilities());
     state->setProperty("take", take_.state());
     return juce::var { state.get() };
 }

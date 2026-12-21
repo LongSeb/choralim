@@ -212,6 +212,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm test
+          node --test ../../plugin/bridges/live/choralim-track-gate.test.cjs
 
   # ============================================================================
   # Native C++20 DSP Build, Catch2 Unit Tests & Offline Golden-WAV Gate

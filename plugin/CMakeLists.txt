@@ -4,8 +4,7 @@
 # ChoralimPlugin_VST3 and, on macOS, ChoralimPlugin_AU).
 #
 # Designed for Insert Slot 1 before an amp sim: reports 0 samples of latency, passes the DAW
-# track through bit-identically, and taps channel 0 as the pristine Dry DI into
-# choralim::core::DualPathRouter (Tap A).
+# track through bit-identically, and captures one selected dry channel only with explicit consent.
 
 # Shared JUCE shell code (calibration bridge, profile store, Tap A worker, WebUI resources) lives
 # with the standalone app so both targets compile the same header-only implementation, even when
@@ -49,14 +48,30 @@ juce_add_plugin(ChoralimPlugin
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_AUTO_MANIFEST FALSE
     VST3_CATEGORIES Fx Analyzer
     AU_MAIN_TYPE kAudioUnitType_Effect
     NEEDS_WEB_BROWSER TRUE
     NEEDS_CURL FALSE
     ${_choralim_plugin_extra_args})
 
+# The manifest helper loads the binary, so its runtime DLLs must already exist.
+choralim_stage_onnx_runtime(ChoralimPlugin_VST3)
+juce_enable_vst3_manifest_step(ChoralimPlugin)
+
+if(APPLE)
+    include(AUTransport.cmake)
+endif()
+
+juce_add_binary_data(ChoralimInsertUI
+    HEADER_NAME "ChoralimInsertUI.h"
+    NAMESPACE ChoralimInsertUI
+    SOURCES insert.html insert.css insert.js)
+
 target_sources(ChoralimPlugin
     PRIVATE
+        src/PluginTake.h
+        src/PluginTake.cpp
         src/PluginProcessor.h
         src/PluginProcessor.cpp
         src/PluginEditor.h
@@ -90,6 +105,7 @@ endif()
 target_link_libraries(ChoralimPlugin
     PRIVATE
         ChoralimWebUI
+        ChoralimInsertUI
         juce::juce_audio_basics
         juce::juce_audio_processors
         juce::juce_audio_utils

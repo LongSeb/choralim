@@ -4,6 +4,7 @@
 #include "AudioRoutingPolicy.h"
 #include "CoreAudioRouting.h"
 #include "MonitorHostClient.h"
+#include "TakeProject.h"
 
 #include <choralim/core/rt_safety.hpp>
 
@@ -46,6 +47,7 @@ AudioEngine::AudioEngine()
 {
 #if CHORALIM_WITH_MONITOR
     monitor_ = std::make_unique<MonitorHostClient>();
+    monitorCapture_ = std::make_unique<MonitorCapture>();
 #endif
 #if JUCE_MAC
     // Register our project-owned CoreAudio routing type before any AudioDeviceManager scan so
@@ -235,6 +237,7 @@ void AudioEngine::setMonitorEnabled(bool enabled) noexcept
 {
     router_->setMonitorPassthroughEnabled(enabled);
 #if CHORALIM_WITH_MONITOR
+    takeTransport_->setWetCaptureLimit(enabled ? TakeSet::kMaxTotalAudioBytes / (3 * sizeof(float)) : 0);
     if (!enabled) monitor_->resetPipeline();
 #endif
 }
@@ -686,17 +689,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
         TakeTransport* transport;
         double sampleRate;
         bool inputConnected;
+        bool oversized;
         float* monitorScratch;      // conditioned DI for the hosted monitor effect
         std::size_t monitorFill;
     };
 
     TakeCaptureContext captureCtx { takeTransport_.get(), currentSampleRate, inputConnected,
+                                    static_cast<std::size_t>(numSamples) > kMonitorScratchSamples,
                                     monitorScratch_.get(), 0 };
     const core::TapACapture tapACapture {
         &captureCtx,
         [](void* ctx, std::span<const float> chunk) noexcept {
             auto* c = static_cast<TakeCaptureContext*>(ctx);
-            c->transport->processCapture(chunk.data(), chunk.size(), c->sampleRate, c->inputConnected);
+            if (c->oversized) {
+                // No monitor processing for oversized callbacks, but keep every dry chunk.
+                c->transport->processCapture(chunk.data(), chunk.size(), c->sampleRate, c->inputConnected);
+                return;
+            }
             // The router delivers the block in order as consecutive chunks.
             const std::size_t room = kMonitorScratchSamples - std::min(c->monitorFill, kMonitorScratchSamples);
             const std::size_t n = std::min(room, chunk.size());
@@ -715,6 +724,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
                           metadata,
                           &tapACapture);
 
+    TakeTransport::WetInput wet {};
 #if CHORALIM_WITH_MONITOR
     // Tap B live monitor: replace the dry passthrough with the hosted effect's wet output. Skipped
     // entirely while the monitor is muted (the router has already written silence), and falls back
@@ -722,9 +732,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
     if (monitor_ != nullptr && router_->isMonitorPassthroughEnabled()
         && captureCtx.monitorFill == static_cast<std::size_t>(numSamples)
         && static_cast<std::size_t>(numSamples) <= kMonitorScratchSamples) {
-        (void) monitor_->processRt(monitorScratch_.get(), monitorLeft, monitorRight, numSamples);
+        auto* capture = takeTransport_->isRecording() ? monitorCapture_.get() : nullptr;
+        (void) monitor_->processRt(monitorScratch_.get(), monitorLeft, monitorRight, numSamples, capture);
+        if (capture && capture->delay != 0)
+            wet = {capture->left.data(), capture->right.data(), capture->delay, capture->valid.data()};
     }
 #endif
+
+    // Both paths belong to one RT transaction. Never print playback or the click.
+    if (!captureCtx.oversized)
+        takeTransport_->processCapture(monitorScratch_.get(), captureCtx.monitorFill, currentSampleRate,
+                                       inputConnected, wet);
 
     // Mix recorded take playback and standalone metronome clicks additively onto outputs 0/1
     // (preserving monitor passthrough when unmuted, and audible even while monitor is muted).

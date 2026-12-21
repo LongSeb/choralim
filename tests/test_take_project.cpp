@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "TakeProject.h"
+#include "TakeSession.h"
 
 #include <choralim/core/tuning.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -1305,4 +1306,107 @@ TEST_CASE("TakeProject and TakeSet preserve dead notes ('x'), underlying frets, 
     CHECK(loadedSet.takes[1].project.notes[0].offsetSec == 0.875);
     CHECK(loadedSet.takes[1].project.notes[1].technique == "x");
     CHECK(loadedSet.takes[1].project.notes[1].position->fret == 12);
+}
+
+TEST_CASE("Stereo playback survives single projects and mixed dry and wet sets", "[take][project][wet]")
+{
+    TempDirGuard temp;
+    const auto file = temp.child("tone.choralim");
+    auto project = makeSampleProject();
+    project.sections.emplace(1, "Intro");
+    REQUIRE(project.write(file).wasOk());
+    const auto dryBytes = loadBytes(file);
+    const auto dry = ca::TakeProject::read(file);
+    REQUIRE(dry.wet[0].empty());
+    REQUIRE(dry.wet[1].empty());
+    project.wet[0].assign(project.samples.size(), -.25f);
+    project.wet[1].assign(project.samples.size(), .125f);
+    project.wet[1].back() = .75f;
+    REQUIRE(project.write(file).wasOk());
+    auto bytes = loadBytes(file);
+    REQUIRE(bytes.size() == dryBytes.size() + 2 * project.samples.size() * sizeof(float));
+    const auto reopened = ca::TakeProject::read(file);
+    CHECK(reopened.sections == project.sections);
+    CHECK(reopened.samples == project.samples);
+    CHECK(reopened.wet == project.wet);
+    ca::TakeSet set;
+    set.takes.push_back({dry, "Dry", 0.0});
+    set.takes.push_back({reopened, "Amp", 0.125});
+    set.activeIndex = 1;
+    const auto bundle = temp.child("mixed.choralimset");
+    REQUIRE(set.write(bundle).wasOk());
+    const auto loaded = ca::TakeSet::read(bundle);
+    REQUIRE(loaded.takes.size() == 2);
+    CHECK(loaded.activeIndex == 1);
+    CHECK(loaded.takes.front().project.wet[0].empty());
+    CHECK(loaded.takes.back().project.wet == project.wet);
+    CHECK(loaded.takes.back().project.samples == dry.samples);
+    CHECK(loaded.takes.back().positionSeconds == 0.125);
+
+    SECTION("Malformed stereo cannot replace the valid file") {
+        project.wet[1].back() = std::numeric_limits<float>::infinity();
+        CHECK(project.write(file).failed());
+        project.wet[1].pop_back();
+        CHECK(project.write(file).failed());
+        project.wet[1].clear();
+        CHECK(project.write(file).failed());
+        CHECK(loadBytes(file) == bytes);
+    }
+    SECTION("The right channel is checksummed and validated even with a repaired checksum") {
+        bytes[bytes.size() - kTrailerSize - 1] ^= 1;
+        saveBytes(file, bytes);
+        CHECK_THROWS(ca::TakeProject::read(file));
+        writeU32LE(bytes.data() + bytes.size() - kTrailerSize - sizeof(float), 0x7fc00000u);
+        fixHeaderAndPayloadCrcs(bytes);
+        saveBytes(file, bytes);
+        CHECK_THROWS(ca::TakeProject::read(file));
+    }
+    SECTION("A stereo flag alone cannot claim audio outside the file") {
+        bytes = dryBytes;
+        writeU32LE(bytes.data() + 12u, 3u);
+        fixHeaderAndPayloadCrcs(bytes);
+        saveBytes(file, bytes);
+        CHECK_THROWS(ca::TakeProject::read(file));
+    }
+}
+
+TEST_CASE("Session switching, editing, saving and reopening retain the recorded tone and dry export",
+          "[take][project][wet]")
+{
+    TempDirGuard temp;
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    auto project = makeSampleProject();
+    project.notes.clear();
+    project.wet[0].assign(project.samples.size(), .25f);
+    project.wet[1].assign(project.samples.size(), -.125f);
+    session.openProject(project, "Amp");
+    const auto edit = session.command(juce::JSON::parse(R"({"action":"trim","startSec":0.1,"endSec":0.4})"),
+                                      {}, 48000, true);
+    REQUIRE(edit["error"].toString().isEmpty());
+    REQUIRE(static_cast<bool>(edit["wetPlayback"]));
+    const auto rendered = session.snapshotForProject();
+    REQUIRE(rendered.samples.size() == 14400);
+    CHECK(rendered.wet[0][4000] == .25f);
+    CHECK(rendered.wet[1][4000] == -.125f);
+    CHECK(session.snapshotForExport("wav").audio == rendered.samples);
+    project.wet = {};
+    session.openProject(std::move(project), "Clean");
+    REQUIRE_FALSE(transport.hasWetPlayback());
+    const auto bundle = temp.child("takes.choralimset");
+    REQUIRE(session.snapshotForSet().write(bundle).wasOk());
+    ca::TakeTransport restored;
+    ca::TakeSession reopened(restored);
+    reopened.openSet(ca::TakeSet::read(bundle));
+    REQUIRE_FALSE(restored.hasWetPlayback());
+    const auto active = reopened.command(juce::JSON::parse(R"({"action":"selectTake","takeId":1})"),
+                                          {}, 48000, true);
+    REQUIRE(static_cast<bool>(active["wetPlayback"]));
+    CHECK(restored.copySamples() == rendered.samples);
+    CHECK(restored.copyWetSamples() == rendered.wet);
+    REQUIRE(restored.play(.1));
+    float l = 0, r = 0;
+    restored.processPlayback(&l, &r, 1, 48000);
+    CHECK(l == .25f);
+    CHECK(r == -.125f);
 }

@@ -28,7 +28,7 @@ async function openStudio(t, mode, manualFrames = false, take) {
   const calls = [];
   const listeners = new Map();
   const replies = {
-    getInitialState: { mode, deviceOpen: true, theme: "royal-purple", sampleRate: 48000, bufferSize: 128, take },
+    getInitialState: { mode, deviceOpen: true, theme: "royal-purple", sampleRate: 48000, bufferSize: 128, take, media: { camera: true, tracking: true, video: true } },
     getAudioDevices: {
       mode, deviceTypes: ["WASAPI"], currentDeviceType: "WASAPI",
       inputDevices: ["Guitar"], currentInputDevice: "Guitar",
@@ -70,6 +70,12 @@ async function openStudio(t, mode, manualFrames = false, take) {
   };
   window.eval(readUI("src/fretboard.js"));
   window.eval(readUI("src/tabmap.js"));
+  window.HTMLMediaElement.prototype.load = () => {};
+  window.HTMLMediaElement.prototype.pause = () => {};
+  window.eval(readUI("src/workspaces.js"));
+  window.eval(readUI("src/performance.js"));
+  window.eval(readUI("src/webcamera.js"));
+  window.eval(readUI("src/media.js"));
   window.eval(readUI("src/bridge.js"));
   await settle();
   const doc = window.document;
@@ -1832,4 +1838,25 @@ test("Take chooser switches the same bank in Record and Tab and parks edits for 
   assert.equal(id("scoreNotes").querySelectorAll("button").length, 3);
   takeEvent(takeState({ ...bank, revision: 8, phase: "recording" }));
   assert.equal(record.disabled, true);
+});
+
+test("Record exposes import without an audio device and connects the pitch panel to the native tuner", async t => {
+  const { id, doc, replies, calls, telemetry, calibration, takeEvent } =
+    await openStudio(t, "standalone", false, takeState({ takeId: 0 }));
+  id("tab-record").click();
+  doc.querySelector('[data-preset="Pitch"]').click();
+  assert.equal(id("performancePanel").hidden, false);
+  calibration({ liveTuner: { valid: true, frequencyHz: 440 } });
+  assert.equal(doc.querySelector(".perf-meter strong").textContent, "A4");
+  telemetry({ inputChannelActive: false });
+  assert.equal(id("takeRecord").disabled, true);
+  assert.equal(id("takeImport").disabled, false);
+  replies.mediaCommand = { ok: true, video: false, take: takeState({ takeId: 1, phase: "transcribing", revision: 1 }) };
+  id("takeImport").click();
+  await settle();
+  assert.deepEqual(calls.filter(c => c.name === "mediaCommand").map(c => c.params[0].action), ["choose", "import"]);
+  assert.equal(id("takePhase").textContent, "Transcribing");
+  takeEvent(readyTake({ takeId: 1, wetPlayback: true }));
+  assert.equal(id("takeWav").textContent, "Save dry WAV");
+  assert.match(id("takeSource").textContent, /Recorded tone/);
 });

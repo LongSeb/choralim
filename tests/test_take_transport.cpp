@@ -1629,3 +1629,150 @@ TEST_CASE("TakeTransport::loadTake and timeline swaps are race-free under a conc
     rt.join();
     CHECK(transport.sampleCount() == 0);
 }
+
+TEST_CASE("Stereo monitor returns align to dry DI, skip pre-roll and never print the click",
+          "[take][transport][wet]")
+{
+    constexpr double rate = 48000;
+    ca::TakeTransport transport(0.01);
+    transport.setWetCaptureLimit(480);
+    transport.setMetronome(true, 120, 4);
+    REQUIRE(transport.startRecording(rate));
+    const std::array<float, 8> dry { .125f, .25f, .375f, .5f, .625f, .75f, .875f, 1.f };
+    std::array<float, 8> left { 1.f, 1.f, -.5f, 0.f, -.25f, -.125f, -.5f, -.25f };
+    std::array<float, 8> right { 1.f, 1.f, .25f, 0.f, .125f, .25f, .5f, .125f };
+    const std::array<std::uint8_t, 8> valid { 1, 1, 1, 1, 0, 1, 1, 1 };
+    cc::resetRealTimeAllocationCount();
+    {
+        const cc::RTAllocGuard guard;
+        transport.processCapture(dry.data(), dry.size(), rate, true, {left.data(), right.data(), 2, valid.data()});
+        transport.processPlayback(left.data(), right.data(), dry.size(), rate);
+    }
+    CHECK(cc::getRealTimeAllocationCount() == 0);
+    CHECK(left[3] != 0.f); // audible click in the device mix
+    CHECK(transport.copyWetSamples()[0].empty());
+    transport.stopRecording();
+    CHECK(transport.hasWetPlayback());
+    CHECK(transport.copySamples() == std::vector<float>(dry.begin(), dry.end()));
+    const auto wet = transport.copyWetSamples();
+    // A real zero is a gate, an invalid reply and the undrained two-frame tail use dry.
+    CHECK(wet[0] == std::vector<float>{-.5f, 0.f, dry[2], -.125f, -.5f, -.25f, dry[6], dry[7]});
+    CHECK(wet[1] == std::vector<float>{.25f, 0.f, dry[2], .25f, .5f, .125f, dry[6], dry[7]});
+    transport.setMetronome(false, 120, 4);
+    REQUIRE(transport.play());
+    left.fill(.125f);
+    right.fill(-.125f);
+    {
+        const cc::RTAllocGuard guard;
+        transport.processPlayback(left.data(), right.data(), left.size(), rate);
+    }
+    CHECK(cc::getRealTimeAllocationCount() == 0);
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        CHECK(left[i] == wet[0][i] + .125f);
+        CHECK(right[i] == wet[1][i] - .125f);
+    }
+    REQUIRE(transport.play());
+    left.fill(0.f);
+    transport.processPlayback(left.data(), left.data(), left.size(), rate);
+    CHECK(left[0] == -.125f);
+    transport.clear();
+    CHECK_FALSE(transport.hasWetPlayback());
+}
+
+TEST_CASE("Stereo edits and parked takes share the dry timeline, fades and playhead", "[take][transport][wet]")
+{
+    constexpr double rate = 48000;
+    ca::TakeTransport transport(0.1);
+    const auto dry = makeSignal(2400, rate);
+    ca::TakeTransport::Stereo stereo {dry, dry};
+    for (auto& s : stereo[0]) s *= -.5f;
+    for (auto& s : stereo[1]) s *= .25f;
+    REQUIRE_FALSE(transport.loadTake(dry, rate, {dry, {}}));
+    REQUIRE(transport.loadTake(dry, rate, stereo));
+    struct Segment { std::size_t sourceStart, length; };
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{1200, 900}, {0, 800}, {0, 800}}, 400));
+    const auto edited = transport.copySamples();
+    const auto wet = transport.copyWetSamples();
+    REQUIRE(edited.size() == 2500);
+    REQUIRE(wet[0].size() == edited.size());
+    REQUIRE(wet[1].size() == edited.size());
+    for (std::size_t i = 0; i < edited.size(); ++i) {
+        REQUIRE(wet[0][i] == -.5f * edited[i]);
+        REQUIRE(wet[1][i] == .25f * edited[i]);
+    }
+    ca::TakeTransport::StoredTake parked;
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    CHECK_FALSE(transport.hasWetPlayback());
+    CHECK(parked.renderedWet() == wet);
+    CHECK(parked.bytes() >= 3 * (dry.size() + edited.size()) * sizeof(float));
+    REQUIRE(transport.loadTake(dry, rate));
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    REQUIRE(transport.hasWetPlayback());
+    CHECK(transport.positionSample() == 400);
+    REQUIRE(transport.play(transport.positionSeconds()));
+    float l = 0, r = 0;
+    transport.processPlayback(&l, &r, 1, rate);
+    CHECK(l == wet[0][400]);
+    CHECK(r == wet[1][400]);
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, dry.size()}}, 0));
+    CHECK(transport.copyWetSamples() == stereo);
+    CHECK(transport.copySamples() == dry);
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    CHECK_FALSE(transport.hasWetPlayback());
+    CHECK(transport.copyWetSamples()[0].empty());
+}
+
+TEST_CASE("Unavailable and over-budget monitor returns preserve the entire dry take", "[take][transport][wet]")
+{
+    ca::TakeTransport transport(0.01);
+    transport.setWetCaptureLimit(4);
+    const std::array<float, 4> dry { .25f, .5f, .25f, .5f };
+    const std::array<std::uint8_t, 4> valid {1, 1, 1, 1};
+    REQUIRE(transport.startRecording(48000));
+    transport.processCapture(dry.data(), dry.size(), 48000);
+    transport.stopRecording();
+    CHECK_FALSE(transport.hasWetPlayback());
+    REQUIRE(transport.startRecording(48000));
+    for (int block = 0; block < 2; ++block)
+        transport.processCapture(dry.data(), dry.size(), 48000, true, {dry.data(), dry.data(), 1, valid.data()});
+    transport.stopRecording();
+    CHECK_FALSE(transport.hasWetPlayback());
+    CHECK(transport.copySamples().size() == 8);
+    CHECK(transport.copyWetSamples()[0].empty());
+}
+
+TEST_CASE("Explicit stop collects delayed stereo without extending dry capture", "[take][transport][wet]")
+{
+    ca::TakeTransport transport(1.0);
+    transport.setWetCaptureLimit(48000);
+    REQUIRE(transport.startRecording(48000));
+    std::array<float, 64> dry{}, left{}, right{};
+    std::array<std::uint8_t, 64> valid{};
+    left.fill(-.25f);
+    right.fill(.125f);
+    valid.fill(1);
+    const auto callback = [&] {
+        transport.processCapture(dry.data(), dry.size(), 48000, true,
+                                 {left.data(), right.data(), 81, valid.data()});
+    };
+    callback();
+    callback();
+    std::atomic<bool> ready{false};
+    std::thread audio([&] {
+        ready.store(true);
+        while (transport.isRecording()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            callback();
+        }
+    });
+    while (!ready.load())
+        std::this_thread::yield();
+    transport.stopRecording(true);
+    audio.join();
+    const auto wet = transport.copyWetSamples();
+    REQUIRE(wet[0].size() == transport.sampleCount());
+    REQUIRE(wet[1].size() == transport.sampleCount());
+    CHECK(std::all_of(wet[0].begin(), wet[0].end(), [](float s) { return s == -.25f; }));
+    CHECK(std::all_of(wet[1].begin(), wet[1].end(), [](float s) { return s == .125f; }));
+    CHECK(transport.copySamples() == std::vector<float>(wet[0].size(), 0.f));
+}

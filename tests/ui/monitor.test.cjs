@@ -64,7 +64,7 @@ test("chooser cancellation, scan, load, editor and removal preserve dry recordin
   assert.equal(doc.querySelector(".monitor-bus-diagram").hidden, true);
   const monitor = id("tapBMonitorBtn");
   monitor.addEventListener("click", () => assert.fail("insert must never toggle monitoring"));
-  assert.match(id("tapBLane").textContent, /recording stays dry/i);
+  assert.match(id("tapBLane").textContent, /transcription uses dry DI/i);
   action("choose").focus();
   await click("choose", empty);
   assert.equal(doc.activeElement, action("choose"));

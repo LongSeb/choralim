@@ -10,6 +10,8 @@
 #include <choralim/core/tab_document.hpp>
 #include <juce_core/juce_core.h>
 
+#include <choralim/core/transcription.hpp>
+#include <memory>
 #include <future>
 #include <optional>
 #include <vector>
@@ -22,6 +24,19 @@ namespace choralim::app {
 // undo history, and the transport renders those clips from the untouched capture.
 class TakeSession {
 public:
+    // Video is scoped to the open take. Portable projects never embed camera
+    // footage or serialize a local path. Analysis runs on the take worker.
+    struct Video {
+        virtual ~Video() = default;
+        virtual std::vector<core::FretHint> analyzeHand() = 0;
+    };
+    using VideoPtr = std::shared_ptr<Video>;
+    int activeId() const noexcept { return takeId_; }
+    bool ready() const noexcept { return phase_ == Phase::ready; }
+    VideoPtr video() const { return video_; }
+    void attachCamera(VideoPtr video);
+    void importAudio(std::vector<float> audio, double rate, const core::CalibrationSnapshot& calibration,
+                     int singleString, const juce::String& name, VideoPtr video = {});
     explicit TakeSession(TakeTransport& transport) : transport_(transport) {}
     juce::var command(const juce::var& request, const core::CalibrationSnapshot& calibration,
                       double inputRate, bool outputAvailable);
@@ -56,6 +71,7 @@ private:
     // A portable project saves one document. A set saves all open documents.
     struct Alternate {
         TakeTransport::StoredTake audio;
+        VideoPtr video;
         core::GuitarProfile profile;
         std::optional<Result> result;
         juce::String projectName;
@@ -73,7 +89,7 @@ private:
     enum class Rollback { abandon, redo, undo };
     static std::vector<float> waveformPeaks(const TakeTransport& transport);
     static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile,
-                          int singleString, std::size_t capacity);
+                          int singleString, std::size_t capacity, VideoPtr video);
     /// Renders the document's clips into the transport after a timeline-changing edit,
     /// undo or redo, and reverts the document if the audio cannot follow.
     void syncTimeline(const core::TimelineEditResult& edit, Rollback rollback);
@@ -88,6 +104,7 @@ private:
     Phase phase_ = Phase::empty;
     core::GuitarProfile profile_;
     int singleString_ = 0;
+    VideoPtr video_;
     std::future<Result> pending_;
     std::optional<Result> result_;
     juce::String error_;

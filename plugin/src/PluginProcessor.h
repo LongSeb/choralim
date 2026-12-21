@@ -4,9 +4,9 @@
 //
 //  * Reports 0 samples of latency and never writes to channels that carry DAW input, so the track
 //    passes through bit-identically.
-//  * The selected input channel (default 0) is tapped as the pristine Dry DI into choralim::core::DualPathRouter (Tap A), with
-//    the host's AudioPlayHead (tempo, PPQ, time signature, transport) captured per block in an
-//    AudioBlockMetadata record — all without heap allocation, locks, I/O or exceptions.
+//  * Live calibration uses Tap A only while explicitly open. Recording takes
+//    the selected raw input before trim and DC filtering. Neither path is
+//    enabled by default. Only the host transport is observed while idle.
 //
 // Threading contract
 //  * processBlock                         : host audio thread.
@@ -23,6 +23,9 @@
 // later re-calibrated or deleted. setStateInformation prefers that embedded profile, falls back to
 // the saved profile id on disk, and otherwise resets to an uncalibrated session with no id.
 #pragma once
+
+#include "PluginTake.h"
+#include "TrackGate.h"
 
 #include <choralim/core/audio_block_metadata.hpp>
 #include <choralim/core/calibration_session.hpp>
@@ -54,6 +57,17 @@ public:
 
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
     using juce::AudioProcessor::processBlock;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlockBypassed;
+    void reset() override;
+    void setNonRealtime(bool offline) noexcept override;
+
+    bool armTake(bool requireTrack = true);
+    bool requiresTrack() const noexcept { return (consent_.load() & 1u) != 0; }
+    void finishTake() noexcept { take_.finish(); }
+    void clearTake() { take_.clear(); }
+    [[nodiscard]] PluginTake::Snapshot getTake() const { return take_.snapshot(); }
+    void setCalibrationListening(bool listen) noexcept { calibrationListening_.store(listen); }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -99,7 +113,7 @@ public:
     void setTheme(const juce::String& theme) noexcept;
     [[nodiscard]] juce::String getTheme() const;
 
-    /// 0-based DAW input channel fed to Tap A (clamped on the audio thread to the bus width).
+    /// 0-based DAW input channel. Changing it ends an active take.
     void setTapAInputChannel(int channelIndex) noexcept;
     [[nodiscard]] int getTapAInputChannel() const noexcept;
 
@@ -119,11 +133,13 @@ public:
     /// True while the processor-owned calibration worker thread is running.
     [[nodiscard]] bool isAnalysisWorkerRunning() const noexcept;
 
-    /// Host transport captured with the most recent Tap A block (bpm 0 when unknown).
+    /// Host transport from the latest callback, independent of the calibration ring.
     struct HostTransport {
         double bpm = 0.0;
         bool isPlaying = false;
         bool isRecording = false;
+        bool known = false;
+        bool bypassed = false;
     };
     [[nodiscard]] HostTransport getLastHostTransport() const noexcept;
 
@@ -145,6 +161,14 @@ private:
     std::atomic<int> themeIndex_ { 0 }; // 0 = obsidian-amber, 1 = royal-purple
     std::atomic<std::uint64_t> stateRevision_ { 0 };
     std::atomic<int> tapAInputChannel_ { 0 };
+    std::atomic<bool> calibrationListening_ { false };
+    std::atomic<double> hostBpm_ { 0 };
+    enum class Transport { unknown, bypassed, stopped, playing, recording };
+    std::atomic<Transport> transport_ { Transport::unknown };
+    PluginTake take_;
+    juce::AudioParameterFloat* trackSignal_ = nullptr; // owned by AudioProcessor
+    TrackGate trackGate_;
+    std::atomic<std::uint64_t> consent_{1}; // new generation on each arm, bit 0 requires track pulses
 
     // Message / state-serialization threads only (never touched from processBlock).
     mutable juce::CriticalSection profileStateLock_;

@@ -32,14 +32,17 @@ const juce::Identifier kStatePlucksPerString { "calibrationPlucksPerString" };
 
 /// Copies the host transport into the Tap A metadata record. juce::AudioPlayHead::PositionInfo
 /// and juce::Optional are plain value types, so this never allocates.
-void readPlayHead(juce::AudioPlayHead* playHead, choralim::core::AudioBlockMetadata& metadata) noexcept
+bool readPlayHead(juce::AudioPlayHead* playHead, choralim::core::AudioBlockMetadata& metadata,
+                  std::optional<std::int64_t>& samplePosition) noexcept
 {
     if (playHead == nullptr)
-        return;
+        return false;
 
     const auto position = playHead->getPosition();
     if (!position.hasValue())
-        return;
+        return false;
+    if (const auto time = position->getTimeInSamples(); time.hasValue())
+        samplePosition = *time;
 
     if (const auto bpm = position->getBpm(); bpm.hasValue() && std::isfinite(*bpm) && *bpm > 0.0)
         metadata.bpm = *bpm;
@@ -56,6 +59,7 @@ void readPlayHead(juce::AudioPlayHead* playHead, choralim::core::AudioBlockMetad
 
     metadata.isPlaying = position->getIsPlaying();
     metadata.isRecording = position->getIsRecording();
+    return true;
 }
 
 } // namespace
@@ -72,6 +76,9 @@ ChoralimPluginProcessor::ChoralimPluginProcessor()
                                                             *calibrationSession_,
                                                             sampleRate_))
 {
+    trackSignal_ = new juce::AudioParameterFloat(juce::ParameterID{"choralimTrackGate", 1},
+        "Choralim track gate", juce::NormalisableRange<float>{0.0f, 1.0f}, 0.0f);
+    addParameter(trackSignal_);
     setLatencySamples(0);
 
     // Insert-slot defaults: Tap A is the untouched DAW signal, no monitor bus (the DAW owns the
@@ -96,6 +103,10 @@ void ChoralimPluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
 {
     // DualPathRouter::prepare() must not race the worker; the host guarantees processBlock is
     // not running here.
+    take_.prepare(sampleRate);
+    if (getTotalNumInputChannels() == 1)
+        setTapAInputChannel(0);
+    transport_.store(Transport::unknown);
     stopWorker();
 
     const double effectiveSampleRate = (std::isfinite(sampleRate) && sampleRate > 0.0)
@@ -117,7 +128,45 @@ void ChoralimPluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
 
 void ChoralimPluginProcessor::releaseResources()
 {
+    take_.prepare(0);
+    transport_.store(Transport::unknown);
     stopWorker();
+}
+
+bool ChoralimPluginProcessor::armTake(bool requireTrack)
+{
+    const auto snapshot = calibrationSession_->getSnapshot();
+    const auto channel = getTapAInputChannel();
+    if (snapshot.active || calibrationListening_.load() || isNonRealtime() ||
+        transport_.load() == Transport::bypassed ||
+        isSuspended() || channel >= getTotalNumInputChannels())
+        return false;
+    if (take_.phase() != PluginTake::Phase::idle)
+        return false;
+    // Only explicit editor actions can issue consent. Never store the signal
+    // or a pending arm in the DAW's project state.
+    consent_.store(((consent_.load() + 2) & ~std::uint64_t{1}) | (requireTrack ? 1u : 0u));
+    return take_.arm(channel, snapshot.profile);
+}
+
+void ChoralimPluginProcessor::reset()
+{
+    take_.finish();
+    transport_.store(Transport::unknown);
+}
+
+void ChoralimPluginProcessor::setNonRealtime(bool offline) noexcept
+{
+    juce::AudioProcessor::setNonRealtime(offline);
+    if (offline)
+        reset();
+}
+
+void ChoralimPluginProcessor::processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&)
+{
+    // Matched buses need no writes, including when bypass is automated.
+    take_.finish();
+    transport_.store(Transport::bypassed);
 }
 
 bool ChoralimPluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -143,8 +192,6 @@ void ChoralimPluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
 
     const int numSamples = buffer.getNumSamples();
     const int numBufferChannels = buffer.getNumChannels();
-    if (numSamples <= 0 || numBufferChannels <= 0)
-        return;
 
     const int numInputChannels = getTotalNumInputChannels();
 
@@ -154,25 +201,49 @@ void ChoralimPluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     for (int channel = std::max(numInputChannels, 0); channel < lastOutputChannel; ++channel)
         buffer.clear(channel, 0, numSamples);
 
-    if (numInputChannels <= 0)
+    if (isNonRealtime() || isSuspended() || numBufferChannels <= 0 || numInputChannels <= 0) {
+        reset();
+        return;
+    }
+
+    choralim::core::AudioBlockMetadata metadata;
+    metadata.sampleRate = sampleRate_.load(std::memory_order_relaxed);
+    metadata.numSamples = static_cast<std::uint32_t>(numSamples);
+    metadata.bpm = 0;
+    std::optional<std::int64_t> position;
+    const bool known = readPlayHead(getPlayHead(), metadata, position);
+    const bool recording = known && metadata.isPlaying && metadata.isRecording;
+    hostBpm_.store(metadata.bpm, std::memory_order_relaxed);
+    transport_.store(!known ? Transport::unknown : recording ? Transport::recording :
+                     metadata.isPlaying ? Transport::playing : Transport::stopped);
+
+    const auto channel = getTapAInputChannel();
+    if (channel >= std::min(numInputChannels, numBufferChannels)) {
+        take_.finish();
+        return; // Never silently select another channel for a take.
+    }
+    // Never combine a heartbeat from a previous punch with a new one.
+    if (!recording)
+        trackGate_ = {};
+    if (!recording && take_.phase() == PluginTake::Phase::recording)
+        take_.finish(false);
+    if (numSamples <= 0)
         return;
 
-    choralim::core::AudioBlockMetadata metadata; // trivially copyable, stack only
-    metadata.sampleRate = getSampleRate();
-    metadata.numSamples = static_cast<std::uint32_t>(numSamples);
-    metadata.pdcSamples = 0;
-    readPlayHead(getPlayHead(), metadata);
+    const auto* input = buffer.getReadPointer(channel);
+    // A DAW's global Record flag says nothing about this particular track.
+    // append also requires a live one-shot arm on this instance.
+    if (recording && (take_.phase() == PluginTake::Phase::armed ||
+                      take_.phase() == PluginTake::Phase::recording)) {
+        const auto consent = consent_.load();
+        if ((consent & 1u) == 0 || trackGate_.allow(trackSignal_->get(), numSamples, metadata.sampleRate, consent))
+            take_.append({input, static_cast<std::size_t>(numSamples)}, channel, position);
+        else
+            take_.finish(false);
+    }
 
-    const int tapChannel = std::clamp(tapAInputChannel_.load(std::memory_order_relaxed),
-                                      0,
-                                      std::min(numInputChannels, numBufferChannels) - 1);
-
-    // Tap A only: the monitor outputs are nullptr, so the router never writes to the DAW buffer.
-    router_->processBlock(buffer.getReadPointer(tapChannel),
-                         nullptr,
-                         nullptr,
-                         static_cast<std::uint32_t>(numSamples),
-                         metadata);
+    if (calibrationListening_.load(std::memory_order_relaxed))
+        router_->processBlock(input, nullptr, nullptr, metadata.numSamples, metadata);
 }
 
 //==============================================================================================
@@ -213,6 +284,7 @@ void ChoralimPluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void ChoralimPluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    take_.clear();
     const auto xml = getXmlFromBinary(data, sizeInBytes);
     if (xml == nullptr)
         return;
@@ -293,7 +365,9 @@ juce::String ChoralimPluginProcessor::getTheme() const
 
 void ChoralimPluginProcessor::setTapAInputChannel(int channelIndex) noexcept
 {
-    tapAInputChannel_.store(std::clamp(channelIndex, 0, 1), std::memory_order_relaxed);
+    const auto channel = std::clamp(channelIndex, 0, getTotalNumInputChannels() == 1 ? 0 : 1);
+    if (tapAInputChannel_.exchange(channel) != channel)
+        take_.finish();
 }
 
 int ChoralimPluginProcessor::getTapAInputChannel() const noexcept
@@ -339,12 +413,12 @@ bool ChoralimPluginProcessor::isAnalysisWorkerRunning() const noexcept
 ChoralimPluginProcessor::HostTransport ChoralimPluginProcessor::getLastHostTransport() const noexcept
 {
     HostTransport transport;
-    if (worker_ != nullptr) {
-        const auto stats = worker_->getStats();
-        transport.bpm = stats.consumedBlocks > 0 ? stats.hostBpm : 0.0;
-        transport.isPlaying = stats.hostIsPlaying;
-        transport.isRecording = stats.hostIsRecording;
-    }
+    const auto state = transport_.load();
+    transport.bypassed = state == Transport::bypassed;
+    transport.known = !transport.bypassed && state != Transport::unknown;
+    transport.bpm = transport.known ? hostBpm_.load(std::memory_order_relaxed) : 0.0;
+    transport.isRecording = state == Transport::recording;
+    transport.isPlaying = transport.isRecording || state == Transport::playing;
     return transport;
 }
 

@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Offline benchmark entry point. Standard output is reserved for a single JSON document.
+#include "../src/AudioImport.h"
+
 #include <choralim/core/transcription.hpp>
 #include <choralim/core/tuning.hpp>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
-#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace cc = choralim::core;
 
 namespace {
 constexpr auto usage = "Usage: choralim-cli transcribe --input take.wav "
-                       "[--profile guitar.json | --preset e-standard] [--model file.onnx] [--string 1..7]";
+                       "[--profile guitar.json | --preset e-standard] [--model file.onnx] [--string 1..7] "
+                       "[--fret-hints hints.json]";
 
 struct Options {
-    juce::String input, profile, preset, model, singleString;
+    juce::String input, profile, preset, model, singleString, fretHints;
 };
 
 Options parse(const juce::StringArray& args)
@@ -35,6 +38,7 @@ Options parse(const juce::StringArray& args)
                    : key == "--profile" ? &options.profile
                    : key == "--preset" ? &options.preset
                    : key == "--string" ? &options.singleString
+                   : key == "--fret-hints" ? &options.fretHints
                    : key == "--model" ? &options.model : nullptr;
         if (!dest || dest->isNotEmpty() || value.isEmpty() || value.startsWith("--"))
             throw std::invalid_argument(usage);
@@ -72,82 +76,53 @@ cc::GuitarProfile loadProfile(const Options& options)
     throw std::invalid_argument("Unknown tuning preset: " + preset);
 }
 
-// JUCE fills unread samples with zeros. A truncated take must not look like
-// a successful transcription of silence. Check bounds before decoding.
-void checkWavLength(juce::FileInputStream& input)
+std::vector<cc::FretHint> loadFretHints(const juce::String& path)
 {
-    const auto size = input.getTotalLength();
-    const auto tag = [&input] {
-        char bytes[4];
-        if (input.read(bytes, 4) != 4)
-            throw std::invalid_argument("Truncated WAV header");
-        return std::string(bytes, 4);
-    };
-    const auto container = tag();
-    const auto length = [&input] { return static_cast<juce::uint32>(input.readInt()); };
-    juce::int64 end = 8LL + length();
-    if (tag() != "WAVE" || (container != "RIFF" && container != "RF64"))
-        throw std::invalid_argument("Expected a WAV file");
-    juce::int64 extendedDataSize = 0;
-    if (container == "RF64") {
-        if (tag() != "ds64" || length() < 28 || size < 48)
-            throw std::invalid_argument("Invalid RF64 length header");
-        const auto riffSize = input.readInt64();
-        if (riffSize < 40 || riffSize > size - 8)
-            throw std::invalid_argument("Truncated RF64 recording");
-        end = 8 + riffSize;
-        extendedDataSize = input.readInt64();
+    if (path.isEmpty())
+        return {};
+    const auto file = resolve(path);
+    if (!file.existsAsFile())
+        throw std::invalid_argument("Fret hints file not found");
+    if (file.getSize() > 8 * 1024 * 1024)
+        throw std::invalid_argument("Fret hints file exceeds 8 MiB");
+    const auto data = juce::JSON::parse(file);
+    const auto* entries = data.getArray();
+    if (!entries)
+        throw std::invalid_argument("Expected a JSON array of fret hints");
+
+    std::vector<cc::FretHint> hints;
+    hints.reserve(static_cast<std::size_t>(entries->size()));
+    for (const auto& entry : *entries) {
+        const auto number = [&entry](const char* key) {
+            const auto& value = entry[key];
+            if (!(value.isInt() || value.isInt64() || value.isDouble()) ||
+                !std::isfinite(static_cast<double>(value)))
+                throw std::invalid_argument(std::string("Expected numeric fret hint field: ") + key);
+            return static_cast<double>(value);
+        };
+        const cc::FretHint hint{number("timeSec"), number("fret"), number("confidence")};
+        if (hint.timeSec < 0 || hint.fret < 0 || hint.fret > 24 ||
+            hint.confidence < 0 || hint.confidence > 1)
+            throw std::invalid_argument("Expected nonnegative timeSec, fret 0..24 and confidence 0..1");
+        hints.push_back(hint);
     }
-    if (end > size)
-        throw std::invalid_argument("Truncated WAV recording");
-    for (juce::int64 pos = 12; pos <= end - 8;) {
-        if (!input.setPosition(pos))
-            break;
-        const auto id = tag();
-        juce::int64 bytes = length();
-        if (id == "data" && container == "RF64")
-            bytes = extendedDataSize;
-        if (bytes < 0 || bytes > end - pos - 8)
-            throw std::invalid_argument("Truncated WAV chunk");
-        if (id == "data" && bytes > 0 && input.setPosition(0))
-            return;
-        pos += 8 + bytes + (bytes & 1);
-    }
-    throw std::invalid_argument("Missing or empty WAV data");
+    return hints;
 }
 
-juce::AudioBuffer<float> readInput(const juce::File& file)
+std::vector<float> readInput(const juce::File& file)
 {
     auto stream = file.createInputStream();
     if (!stream)
         throw std::invalid_argument("Cannot open input WAV");
-    checkWavLength(*stream);
+    choralim::app::audio_import_detail::checkContainerLength(*stream, true);
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(stream.release(), true));
     if (!reader || reader->numChannels != 1 || reader->lengthInSamples <= 0
         || !(reader->sampleRate >= 44100 && reader->sampleRate <= 192000))
         throw std::invalid_argument("Expected a non-empty mono WAV at 44.1 to 192 kHz");
 
-    const double ratio = reader->sampleRate / cc::kAnalysisRate;
-    const auto length = std::ceil(static_cast<double>(reader->lengthInSamples) / ratio);
-    // This offline implementation retains the full spectrogram in memory.
-    if (length > 600 * cc::kAnalysisRate)
-        throw std::invalid_argument("Split recordings longer than 10 minutes before analysis");
-    juce::AudioBuffer<float> output(1, static_cast<int>(length));
-    if (ratio == 1.0) {
-        if (!reader->read(&output, 0, output.getNumSamples(), 0, true, false))
-            throw std::runtime_error("Failed to decode WAV");
-    } else {
-        constexpr int block = 4096;
-        juce::AudioFormatReaderSource source(reader.get(), false);
-        juce::ResamplingAudioSource converter(&source, false, 1);
-        converter.setResamplingRatio(ratio);
-        converter.prepareToPlay(block, cc::kAnalysisRate);
-        for (int i = 0; i < output.getNumSamples(); i += block)
-            converter.getNextAudioBlock({&output, i, std::min(block, output.getNumSamples() - i)});
-        converter.releaseResources();
-    }
-    return output;
+    // The offline analysis retains the full spectrogram in memory.
+    return choralim::app::audio_import_detail::decode(*reader, cc::kAnalysisRate, 600.0);
 }
 
 juce::var position(const cc::Fingering& pos)
@@ -204,15 +179,15 @@ int main(int argc, char** argv)
         }
         const auto options = parse(args);
         const auto profile = loadProfile(options);
-        const auto audio = readInput(resolve(options.input));
-        const std::span<const float> samples(audio.getReadPointer(0),
-                                             static_cast<std::size_t>(audio.getNumSamples()));
+        const auto hints = loadFretHints(options.fretHints);
+        const auto samples = readInput(resolve(options.input));
        #if JUCE_WINDOWS
         const std::filesystem::path model(options.model.toWideCharPointer());
        #else
         const std::filesystem::path model(options.model.toStdString());
        #endif
-        std::cout << serialize(cc::transcribeGuitar(samples, profile, model, options.singleString.getIntValue())) << '\n';
+        const auto take = cc::transcribeGuitar(samples, profile, model, options.singleString.getIntValue(), hints);
+        std::cout << serialize(take) << '\n';
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

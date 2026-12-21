@@ -4,6 +4,7 @@
 #include <choralim/host/MonitorSharedMemory.h>
 #include "MonitorPaths.h"
 #include "MonitorHostClient.h"
+#include "TakeTransport.h"
 #include <choralim/core/rt_safety.hpp>
 
 #include <algorithm>
@@ -196,10 +197,50 @@ TEST_CASE("A stalled insert cannot block the device or replay a late block", "[m
     CHECK(shm->requestSeq.load() == 2);
 }
 
-TEST_CASE("The device client delays wet audio one buffer across short blocks and survives a worker exit", "[monitor][fixture]")
+TEST_CASE("Only real worker returns are eligible for recording, including plugin latency", "[monitor][wet]")
 {
-    const auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
-    if (path.isEmpty()) SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto shm = std::make_unique<host::MonitorShmBlock>();
+    MonitorHostClient client;
+    MonitorClientTest::connect(client, *shm);
+    shm->liveLatencySamples.store(17);
+    choralim::app::MonitorCapture capture;
+    std::array<float, 128> dry{}, out{};
+    const auto process = [&] {
+        return client.processRt(dry.data(), out.data(), nullptr, 128, &capture);
+    };
+    REQUIRE(process());
+    CHECK(capture.delay == 145);
+    CHECK(std::none_of(capture.valid.begin(), capture.valid.begin() + 128, [](auto v) { return v != 0; }));
+    auto& reply = shm->audio(1);
+    reply.responseNumSamples = 128;
+    reply.responseGeneration = 1;
+    reply.outputLeft[17] = -.25f;
+    reply.outputRight[17] = .75f;
+    shm->responseSeq.store(1);
+    REQUIRE(process());
+    CHECK(capture.delay == 145);
+    CHECK(capture.valid[17] == 1);
+    CHECK(capture.left[17] == -.25f);
+    CHECK(capture.right[17] == .75f); // stereo capture on a mono output device
+    shm->audio(2).responseNumSamples = 0;
+    shm->responseSeq.store(2);
+    REQUIRE(process());
+    CHECK(capture.valid[17] == 0);
+    REQUIRE(process()); // missed deadline, concealment only
+    CHECK(capture.delay == 0);
+    client.setBypassed(true);
+    CHECK_FALSE(process());
+    CHECK(capture.delay == 0);
+}
+
+TEST_CASE("The device client delays wet audio one buffer across short blocks and survives a worker exit", "[monitor][fixture][wet]")
+{
+    auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
+    const bool halfGain = path.isNotEmpty();
+    if (!halfGain)
+        path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_WET_VST3", {});
+    if (path.isEmpty()) SKIP("Set CHORALIM_TEST_GAIN_VST3 or CHORALIM_TEST_WET_VST3.");
     juce::ScopedJuceInitialiser_GUI juceInit;
     MonitorHostClient client;
     client.setStreamFormat(48000, 128);
@@ -219,18 +260,34 @@ TEST_CASE("The device client delays wet audio one buffer across short blocks and
     INFO(client.state()["error"].toString().toStdString());
     REQUIRE(active);
     CHECK(static_cast<int>(client.state()["pipelineSamples"]) == 128);
-    CHECK(std::abs(client.insertDelayMs() - 128.0 / 48.0) < 0.001);
+    const int delay = 128 + static_cast<int>(client.state()["latencySamples"]);
+    CHECK(std::abs(client.insertDelayMs() - delay / 48.0) < 0.001);
     std::array<float, 128> dry{}, left{}, right{};
     const auto signal = [](int i) { return i < 0 ? 0.0f : static_cast<float>((i % 241) - 120) / 256.0f; };
+    choralim::app::TakeTransport take(1.0);
+    take.setWetCaptureLimit(48000);
+    REQUIRE(take.startRecording(48000));
+    choralim::app::MonitorCapture capture;
     int pos = 0;
-    for (int n : {128, 61, 42, 128, 128, 12, 67, 128}) {
+    std::vector<float> heardL, heardR;
+    std::vector<int> blocks {128, 61, 42, 128, 128, 12, 67, 128};
+    if (!halfGain)
+        blocks.resize(128, 128);
+    for (int n : blocks) {
         for (int i = 0; i < n; ++i) dry[static_cast<std::size_t>(i)] = signal(pos + i);
-        REQUIRE(client.processRt(dry.data(), left.data(), right.data(), n));
+        REQUIRE(client.processRt(dry.data(), left.data(), right.data(), n, &capture));
+        REQUIRE(capture.delay == static_cast<std::size_t>(delay));
+        take.processCapture(dry.data(), static_cast<std::size_t>(n), 48000, true,
+                            {capture.left.data(), capture.right.data(), capture.delay, capture.valid.data()});
         for (int i = 0; i < n; ++i) {
             const auto slot = static_cast<std::size_t>(i);
             REQUIRE(dry[slot] == signal(pos + i));
-            REQUIRE(left[slot] == 0.5f * signal(pos + i - 128));
-            REQUIRE(right[slot] == left[slot]);
+            if (halfGain) {
+                REQUIRE(left[slot] == 0.5f * signal(pos + i - 128));
+                REQUIRE(right[slot] == left[slot]);
+            }
+            heardL.push_back(left[slot]);
+            heardR.push_back(right[slot]);
         }
         pos += n;
         const auto until = std::chrono::steady_clock::now() + 1s;
@@ -238,6 +295,7 @@ TEST_CASE("The device client delays wet audio one buffer across short blocks and
             std::this_thread::sleep_for(1ms);
         REQUIRE(MonitorClientTest::ready(client));
     }
+    take.stopRecording();
     client.setBypassed(true);
     CHECK(client.insertDelayMs() == 0.0);
     left = dry;
@@ -252,6 +310,24 @@ TEST_CASE("The device client delays wet audio one buffer across short blocks and
     left = dry;
     CHECK_FALSE(client.processRt(dry.data(), left.data(), nullptr, 128));
     CHECK(left == dry);
+
+    // No helper is available now. Replaying the take still reproduces the VST3.
+    REQUIRE(take.hasWetPlayback());
+    REQUIRE(take.play());
+    const auto source = take.copySamples();
+    std::vector<float> replayL(source.size()), replayR(source.size());
+    take.processPlayback(replayL.data(), replayR.data(), source.size(), 48000);
+    bool different = false;
+    for (int i = 0; i < pos; ++i) {
+        const auto frame = static_cast<std::size_t>(i);
+        REQUIRE(source[frame] == signal(i));
+        const auto heard = frame + static_cast<std::size_t>(delay);
+        // A forced stop (no drain) retains dry DI for the unavailable tail.
+        REQUIRE(replayL[frame] == (heard < heardL.size() ? heardL[heard] : source[frame]));
+        REQUIRE(replayR[frame] == (heard < heardR.size() ? heardR[heard] : source[frame]));
+        different |= replayL[frame] != source[frame] || replayR[frame] != source[frame];
+    }
+    CHECK(different);
 }
 
 TEST_CASE("Multi-slot IPC snapshot preserves 6 slots, headroom sanitization, and client state shape", "[monitor]")

@@ -3,7 +3,7 @@
 // TakeProject — compact, portable, versioned `.choralim` project codec.
 // TakeSet     — portable, versioned `.choralimset` multi-take bundle codec.
 //
-// Stores rendered mono dry audio, active edited notes (tombstones stripped on
+// Stores rendered mono dry audio, optional stereo playback, active edited notes (tombstones stripped on
 // write), guitar calibration profile, single-string mode, meter/tempo, and
 // optional multi-take names/playheads in bounded, checksummed binary containers
 // saved atomically via juce::TemporaryFile.
@@ -14,6 +14,7 @@
 #include <choralim/core/take_limits.hpp>
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -40,6 +41,12 @@ struct TakeProject {
     using Sections = std::map<int, juce::String>;
     static constexpr std::size_t kMaxSections = 64;
     Sections sections;
+    // Optional planar stereo after the mono DI, same sample count and clock.
+    std::array<std::vector<float>, 2> wet;
+    [[nodiscard]] std::size_t audioSampleCount() const noexcept
+    {
+        return samples.size() + wet[0].size() + wet[1].size();
+    }
     static void validateSection(int bar, const juce::String& name);
 
     juce::Result write(const juce::File& target) const;

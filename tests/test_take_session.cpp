@@ -1170,3 +1170,51 @@ TEST_CASE("Dead notes ('x') suppress pitched alternatives and low-confidence war
         verifyReopenedAndRevert(reopened);
     }
 }
+
+TEST_CASE("Imported performances retain their video clock through trims, undo and take changes", "[capture][video]")
+{
+    struct Video final : ca::TakeSession::Video {
+        bool analyzed = false;
+        std::vector<cc::FretHint> analyzeHand() override
+        {
+            analyzed = true;
+            return {{0.15, 6, 0.9}};
+        }
+    };
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    auto clip = std::make_shared<Video>();
+    auto send = [&](const juce::var& req) { return session.command(req, snapshot, 0, false); };
+    auto audio = std::vector<float>(48000);
+    REQUIRE_THROWS(session.importAudio({}, 48000, snapshot, 0, "Bad"));
+    REQUIRE_THROWS(session.importAudio(audio, 48000, snapshot, 7, "Bad"));
+    REQUIRE_FALSE(session.hasTake());
+    session.importAudio(audio, 48000, snapshot, 0, "Performance", clip);
+    CHECK(session.hasUnsavedTakes());
+    REQUIRE_THROWS(session.importAudio(audio, 48000, snapshot, 0, "Replacement"));
+    REQUIRE(finishAnalysis(session)["phase"].toString() == "ready");
+    CHECK(clip->analyzed);
+    CHECK(session.video() == clip);
+    auto trim = request("trim");
+    trim.getDynamicObject()->setProperty("startSec", 0.25);
+    trim.getDynamicObject()->setProperty("endSec", 0.75);
+    REQUIRE(send(trim)["error"].toString().isEmpty());
+    auto seek = request("seek");
+    seek.getDynamicObject()->setProperty("seconds", 0.125);
+    CHECK(static_cast<double>(send(seek)["sourceSec"]) == 0.375);
+    REQUIRE(send(request("undo"))["error"].toString().isEmpty());
+    CHECK(static_cast<double>(send(seek)["sourceSec"]) == 0.125);
+    const auto id = session.activeId();
+    auto select = request("selectTake");
+    select.getDynamicObject()->setProperty("takeId", 0);
+    REQUIRE(send(select)["phase"].toString() == "empty");
+    CHECK_FALSE(session.video());
+    select.getDynamicObject()->setProperty("takeId", id);
+    REQUIRE(static_cast<bool>(send(select)["hasVideo"]));
+    CHECK(session.video() == clip);
+    send(request("clear"));
+    CHECK_FALSE(session.video());
+    CHECK(clip.use_count() == 1);
+}

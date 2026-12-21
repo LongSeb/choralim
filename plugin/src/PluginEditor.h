@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// ChoralimPluginEditor — mounts the shared ChoralimWebUI studio shell inside a JUCE 8
-// WebBrowserComponent with the same native bridge as the standalone app (mode: "plugin").
+// Compact DAW insert with the shared tuner/calibration workspace available on demand.
 #pragma once
 
 #include "PluginProcessor.h"
@@ -25,6 +24,11 @@ private:
     class StudioWebView;
 
     void timerCallback() override;
+    void emitInsertState(bool copied = false);
+    void insertCommand(const juce::String& command);
+    bool setupVisible_ = false;
+    juce::String displayedTab_;
+    juce::String commandError_;
 
     [[nodiscard]] juce::var createStatePayload() const;
     [[nodiscard]] juce::var createTelemetryPayload() const;

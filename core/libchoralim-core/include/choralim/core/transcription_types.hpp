@@ -44,6 +44,11 @@ struct NoteObservation {
     std::optional<double> spectralTiltDbPerOct, attackHfRatioDb, decayDbPerS;
     std::optional<std::array<float, kFretSlots>> fretPrior;
     bool legato = false;
+    // Local hand estimate at this attack, independent of neural slot probabilities.
+    struct FretRegion {
+        double centre = 0;
+        double confidence = 0;
+    } hand;
 };
 
 struct Fingering {
