@@ -18,7 +18,8 @@
 //     that only overflows because of held notes. On output, earlier notes
 //     end when the new attack requires their string, reach or fretting finger.
 //   * Emission: neural fret prior + calibrated log-space Fletcher B likelihood
-//     + diagonal timbre Mahalanobis + exact-Hz pitch fit + player-style prior.
+//     + diagonal timbre Mahalanobis + exact-Hz pitch fit + player-style prior
+//     + optional one-to-one fingertip assignment for each chord.
 //   * Transition: millimetre hand shift scaled by max(dt, 80 ms)^0.6, string
 //     crossing, legato same-string bonus; transitions vanish across rests
 //     longer than phraseRestSec (independent phrases).

@@ -33,6 +33,17 @@ struct ModelFrame {
     std::array<float, 6> articulation{};
 };
 
+/// Fractional estimate of the playable fret under one fingertip. Zero confidence
+/// means absent. A string estimate is optional (1 = highest, 0 = unknown).
+struct FretContact {
+    double fret = 0;
+    double confidence = 0;
+    double stringNumber = 0;
+    double stringConfidence = 0;
+};
+
+using FretContacts = std::array<FretContact, 4>; // index, middle, ring, little
+
 struct NoteObservation {
     double onsetSec = 0;
     double offsetSec = 0;
@@ -48,6 +59,7 @@ struct NoteObservation {
     struct FretRegion {
         double centre = 0;
         double confidence = 0;
+        FretContacts contacts{};
     } hand;
 };
 

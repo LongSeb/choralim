@@ -1,0 +1,141 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.hand-controls {
+  display: flex;
+  pointer-events: auto;
+}
+.perf-map[hidden] ~ .hand-controls { margin-left: auto; }
+.hand-controls button {
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--ink-secondary);
+  font: 500 12px/16px var(--font-sans);
+  cursor: pointer;
+}
+.hand-controls button[aria-pressed="true"] {
+  color: var(--accent-primary);
+  box-shadow: inset 0 -2px var(--accent-primary);
+}
+.hand-controls button:hover:enabled { background: var(--surface-4); }
+.hand-controls button:disabled { color: var(--ink-disabled); box-shadow: none; cursor: default; }
+.hand-controls button + button { margin-left: var(--space-1); padding: 0 6px; }
+.hand-controls svg {
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.is-mapping .hand-controls, .is-mapping .hand-layer { display: none; }
+
+.hand-layer {
+  container: hand / size;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.hand-pose, .hand-lens svg, .hand-lens canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.hand-layer svg {
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke: var(--border-recess);
+}
+.hand-bones, .hand-joints, .hand-tips { vector-effect: non-scaling-stroke; }
+/* Each use inherits the same geometry with a slimmer foreground stroke. */
+.hand-bones { stroke-width: var(--hand-weight, 3px); }
+.hand-joints { stroke-width: var(--hand-weight, 5px); }
+.hand-tips { stroke-width: var(--hand-weight, 11px); }
+.hand-line { --hand-weight: 1.25px; stroke: var(--telemetry-di); }
+.hand-dot { --hand-weight: 3px; stroke: var(--ink-primary); }
+.hand-touch { --hand-weight: 8px; stroke: var(--accent-primary); }
+.hand-centre { --hand-weight: 4px; stroke: var(--bg-void); }
+
+.hand-detail {
+  position: absolute;
+  bottom: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+[data-performance="split"] .hand-detail.on-left {
+  right: auto;
+  left: var(--space-2);
+  align-items: flex-start;
+}
+.hand-lens {
+  position: relative;
+  width: min(240px, 34cqw, 48cqh, 100cqh - 120px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid var(--ink-secondary);
+  box-shadow: 0 0 0 3px var(--border-recess), 0 0 0 4px var(--border-bright);
+  background: var(--surface-recessed);
+}
+
+.hand-contacts {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid var(--border-emphasis);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+.hand-contacts span {
+  display: grid;
+  grid-auto-rows: 16px;
+  justify-items: center;
+  min-width: 35px;
+}
+.hand-contacts span:first-child { min-width: 24px; justify-items: start; }
+.hand-contacts b { font: 500 10px/16px var(--font-sans); color: var(--ink-secondary); }
+.hand-contacts i {
+  font: 600 12px/16px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-primary-soft);
+}
+.hand-contacts i:last-child { color: var(--ink-primary); }
+.hand-contacts .uncertain { border-bottom: 2px solid var(--telemetry-warn); }
+.hand-contacts:not(.has-strings) span > :last-child { display: none; }
+/* Changing contact counts should never move the centre of the lens. */
+.hand-lens:not([hidden]) + .hand-contacts:not(.has-strings) { margin-bottom: 16px; }
+.hand-detail:has(.hand-contacts[hidden]) .hand-lens { margin-bottom: 66px; }
+
+/* Narrow overlay mode has pitch above and tab below the video. */
+@container performance (width < 680px) {
+  [data-performance="overlay"] .hand-detail {
+    bottom: 50%;
+    transform: translateY(50%);
+    flex-direction: row;
+    align-items: center;
+  }
+  [data-performance="overlay"] .hand-detail .hand-lens { width: min(24cqw, 26cqh); margin-bottom: 0; }
+}
+@container hand (width < 400px) {
+  .hand-contacts { gap: 0; }
+  .hand-contacts span { min-width: 34px; }
+  [data-performance="overlay"] .hand-detail { flex-direction: column; align-items: flex-end; }
+  .hand-bones { stroke-width: var(--hand-weight, 2px); }
+  .hand-line { --hand-weight: 1px; }
+  .hand-joints { stroke-width: var(--hand-weight, 3px); }
+  .hand-dot { --hand-weight: 1.75px; }
+  .hand-tips { stroke-width: var(--hand-weight, 8px); }
+  .hand-touch { --hand-weight: 6px; }
+  .hand-centre { --hand-weight: 3px; }
+}
+@container hand (width < 188px) or (height < 112px) {
+  .hand-contacts { display: none; }
+}

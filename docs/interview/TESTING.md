@@ -20,7 +20,7 @@ Stop testing with sensitive material if the wrong input is captured. Save the st
 
 - [ ] **Import local files.** Try WAV, MP3 and an H.264 movie. Cancel once, then try a damaged file. Expect a clear error and intact prior takes.
 - [ ] **Test camera consent.** Deny access first. Audio should still work. Allow it, preview, record and stop. Verify the camera indicator turns off and save the silent clip before closing.
-- [ ] **Challenge hand placement.** On Mac, compare the same take with and without a neck map. Repeat with the nut cropped and the hand obscured. Log fixes and new errors separately.
+- [ ] **Challenge hand placement.** On Mac, compare the same take with and without a neck map. Repeat with the nut cropped and the hand obscured. Log fixes and new errors separately. [Check the four corners, hand overlay, seek behavior and per-movie consent](../qa/HAND_TRACKING.md).
 - [ ] **Check synchronization.** Scrub early and late in a clip, edit a phrase and try split and overlay layouts. Watch for drift or doubled audio. Resize, hide, relaunch and reset panels.
 - [ ] **Protect the other track.** Use disposable signals A and B. In companion mode arm insert A only. Record DAW track B alone. A must stay empty. Retry during playback, bounce and with the companion absent.
 - [ ] **Check a valid punch.** Disable automation recording. With a working companion, arm track A and its insert. Record A. Check disarm, a second pass without rearming, a 60-second limit and no take after project reload.

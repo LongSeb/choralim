@@ -15,11 +15,13 @@ namespace choralim::core {
 /// Approximate centre of the fretting hand, in fractional frets from the nut.
 /// Time is relative to the start of the dry channel. Valid frets span [0, 24].
 /// Confidence is in [0, 1]. Samples below 0.5 or 120 ms or more from an
-/// attack have no direct effect on that note.
+/// attack have no direct effect on that note. Optional fingertip observations
+/// replace centre scoring. Individual contacts below 0.35 confidence are ignored.
 struct FretHint {
     double timeSec = 0;
     double fret = 0;
     double confidence = 0;
+    FretContacts contacts{};
 };
 
 struct Transcription {

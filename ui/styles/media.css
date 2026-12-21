@@ -5,7 +5,8 @@
   gap: var(--space-1);
 }
 
-#takeCamera[aria-pressed="true"] {
+#takeCamera[aria-pressed="true"],
+#takeOpenAI.is-active {
   color: var(--accent-primary-soft);
   background: var(--accent-primary-wash);
   border-color: var(--border-hairline-accent);
@@ -20,4 +21,50 @@
   overflow-wrap: anywhere;
 }
 
-#takeMediaNote.has-warning { color: var(--telemetry-warn); }
+#takeMediaNote.has-warning,
+.movie-review .has-warning { color: var(--telemetry-warn); }
+
+.movie-review {
+  width: 440px;
+  max-height: 90vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+#takeReviewMovie { margin: var(--space-1) 0 var(--space-4); }
+#takeReviewMovie .tracking { display: block; }
+
+.movie-review label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+  padding-block: var(--space-3);
+  cursor: pointer;
+}
+
+.movie-review input[type="radio"] {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--accent-primary);
+}
+
+.movie-review strong {
+  display: block;
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.movie-review :checked + span strong { color: var(--accent-primary-soft); }
+.movie-review label:has(:disabled) { cursor: default; }
+.movie-review :disabled + span strong { color: var(--ink-muted-elevated); }
+.movie-review .key-hint { display: block; margin-top: var(--space-1); }
+.movie-review code { font-family: var(--font-mono); user-select: text; }
+
+.movie-review section {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline-start: calc(13px + var(--space-2));
+}

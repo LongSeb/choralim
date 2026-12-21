@@ -28,6 +28,15 @@ include(Catch)
 
 find_package(Threads REQUIRED)
 
+if(APPLE AND CHORALIM_BUILD_APP)
+    add_executable(choralim-review-tests test_openai_review.mm ../app/src/OpenAIHandReview.mm)
+    target_include_directories(choralim-review-tests PRIVATE ../app/src ../core/libchoralim-core/include)
+    target_link_libraries(choralim-review-tests PRIVATE "-framework Foundation" "-framework AppKit")
+    target_compile_options(choralim-review-tests PRIVATE -fobjc-arc -std=c++20 -UNDEBUG)
+    add_test(NAME media.openai-review COMMAND choralim-review-tests)
+    set_tests_properties(media.openai-review PROPERTIES TIMEOUT 20)
+endif()
+
 # Applies the project-wide warning / sanitizer helpers when the root defines them.
 function(choralim_configure_test_target target)
     target_compile_features(${target} PRIVATE cxx_std_20)
@@ -172,6 +181,8 @@ if(CHORALIM_BUILD_PLUGIN)
         ../app/src/TakeSession.cpp
         test_take_session.cpp
         test_audio_import.cpp
+        test_neck_motion.cpp
+        test_hand_geometry.cpp
         test_take_transport.cpp
         rt_alloc_hook.cpp
         test_plugin_processor.cpp

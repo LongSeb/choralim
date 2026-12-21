@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Offline benchmark entry point. Standard output is reserved for a single JSON document.
 #include "../src/AudioImport.h"
+#include "../src/HandAnnotations.h"
 
 #include <choralim/core/transcription.hpp>
 #include <choralim/core/tuning.hpp>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
-#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -85,28 +85,7 @@ std::vector<cc::FretHint> loadFretHints(const juce::String& path)
         throw std::invalid_argument("Fret hints file not found");
     if (file.getSize() > 8 * 1024 * 1024)
         throw std::invalid_argument("Fret hints file exceeds 8 MiB");
-    const auto data = juce::JSON::parse(file);
-    const auto* entries = data.getArray();
-    if (!entries)
-        throw std::invalid_argument("Expected a JSON array of fret hints");
-
-    std::vector<cc::FretHint> hints;
-    hints.reserve(static_cast<std::size_t>(entries->size()));
-    for (const auto& entry : *entries) {
-        const auto number = [&entry](const char* key) {
-            const auto& value = entry[key];
-            if (!(value.isInt() || value.isInt64() || value.isDouble()) ||
-                !std::isfinite(static_cast<double>(value)))
-                throw std::invalid_argument(std::string("Expected numeric fret hint field: ") + key);
-            return static_cast<double>(value);
-        };
-        const cc::FretHint hint{number("timeSec"), number("fret"), number("confidence")};
-        if (hint.timeSec < 0 || hint.fret < 0 || hint.fret > 24 ||
-            hint.confidence < 0 || hint.confidence > 1)
-            throw std::invalid_argument("Expected nonnegative timeSec, fret 0..24 and confidence 0..1");
-        hints.push_back(hint);
-    }
-    return hints;
+    return choralim::app::parseHandAnnotations(juce::JSON::parse(file), true);
 }
 
 std::vector<float> readInput(const juce::File& file)

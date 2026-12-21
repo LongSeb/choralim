@@ -76,12 +76,22 @@ if(CHORALIM_BUILD_HOST)
     target_sources(Choralim PRIVATE src/MonitorHostClient.h src/MonitorHostClient.cpp)
 endif()
 if(APPLE)
-    target_sources(Choralim PRIVATE src/StudioCamera.mm src/VideoAnalysis.mm)
-    set_source_files_properties(src/StudioCamera.mm src/VideoAnalysis.mm PROPERTIES
+    target_sources(Choralim PRIVATE src/StudioCamera.mm src/VideoAnalysis.mm src/OpenAIHandReview.mm)
+    set_source_files_properties(src/StudioCamera.mm src/VideoAnalysis.mm src/OpenAIHandReview.mm PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
     target_link_libraries(Choralim PRIVATE "-framework AVFoundation" "-framework CoreMedia"
         "-framework CoreVideo" "-framework CoreImage" "-framework CoreGraphics" "-framework ImageIO"
-        "-framework Vision" "-framework Foundation")
+        "-framework Foundation")
+    if(CHORALIM_ENABLE_ONNX)
+        target_link_libraries(Choralim PRIVATE choralim_onnxruntime)
+        set(_hands "${CMAKE_CURRENT_SOURCE_DIR}/../models/hands")
+        set(_hand_assets
+            "${_hands}/palm_detection_mediapipe_2023feb.onnx"
+            "${_hands}/handpose_estimation_mediapipe_2023feb.onnx"
+            "${_hands}/LICENSE" "${_hands}/README.md")
+        target_sources(Choralim PRIVATE src/HandModel.cpp ${_hand_assets})
+        set_source_files_properties(${_hand_assets} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/hands)
+    endif()
 elseif(WIN32)
     target_sources(Choralim PRIVATE src/VideoAnalysisWin.cpp)
     target_link_libraries(Choralim PRIVATE mfuuid ole32)

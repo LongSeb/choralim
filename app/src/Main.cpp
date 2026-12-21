@@ -3,6 +3,9 @@
 // Choralim Studio — JUCEApplication entry point and obsidian main window.
 
 #include "MainComponent.h"
+#if JUCE_MAC
+#include "OpenAIHandReview.h"
+#endif
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -67,6 +70,9 @@ public:
 
     void initialise(const juce::String& /*commandLine*/) override
     {
+#if JUCE_MAC
+        initializeOpenAIReview();
+#endif
         mainWindow_ = std::make_unique<MainWindow>(getApplicationName());
     }
 

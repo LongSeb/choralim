@@ -250,6 +250,67 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.transcribe("--fret-hints", path, "--string", "2"),
                          self.transcribe("--string", "2"))
 
+    def test_finger_contacts_guide_fingering_independently_of_frame_centre(self):
+        pluck(self.wav, 48000, pitch=329.628)
+        path = self.wav.with_suffix(".hints.json")
+        little = {"finger": 4, "fret": 9.1, "confidence": 1, "stringNumber": 3.1}
+        index = {"finger": 1, "fret": 5, "confidence": 0.12, "stringNumber": 0}
+        frames = [{"timeSec": 0.22, "contacts": [little, index]},
+                  {"timeSec": 0.18, "contacts": [index, little], "fret": 5, "confidence": 1}]
+
+        def guided():
+            path.write_text(json.dumps(frames), encoding="utf-8")
+            return self.transcribe("--fret-hints", path)["notes"]
+
+        notes = guided()
+        self.assertEqual([(n["stringNumber"], n["fret"]) for n in notes], [(3, 9)])
+        self.assertEqual(self.transcribe("--fret-hints", path, "--string", "2"),
+                         self.transcribe("--string", "2"))
+        little["stringConfidence"] = 1
+        self.assertEqual(guided(), notes)
+        little["stringConfidence"] = 0
+        fret_only = guided()
+        self.assertLess(fret_only[0]["confidence"], notes[0]["confidence"])
+        del little["stringConfidence"]
+        little["stringNumber"] = 0
+        self.assertEqual(guided(), fret_only)
+        for frame in frames:
+            frame["confidence"] = 0
+        self.assertEqual(guided(), self.transcribe()["notes"])
+
+    def test_invalid_finger_contacts_fail_without_predictions(self):
+        pluck(self.wav, 48000)
+        path = self.wav.with_suffix(".hints.json")
+        contact = {"finger": 1, "fret": 9, "confidence": 1, "stringNumber": 3}
+        frame = {"timeSec": 0.2, "contacts": [contact]}
+        invalid = [dict(frame, contacts=value) for value in
+                   (None, [], {}, [None], [dict(contact, confidence=0), contact], [contact] * 5)]
+        invalid.extend([dict(frame, timeSec=-1), dict(frame, fret=None), dict(frame, confidence=True),
+                        dict(frame, fret=9, confidence=1, contacts=[]), dict(frame, typo=1)])
+        for key in contact:
+            invalid.append(dict(frame, contacts=[{k: v for k, v in contact.items() if k != key}]))
+        for key, values in (("finger", [0, 1.5, 5, True]), ("fret", [0, 0.5, 24.1, "9"]),
+                            ("confidence", [-0.1, 1.1, False]), ("stringNumber", [-1, 0.5, 7.1, "3"]),
+                            ("stringConfidence", [-0.1, 1.1, None]), ("typo", [1])):
+            for value in values:
+                invalid.append(dict(frame, contacts=[dict(contact, **{key: value})]))
+        invalid.append(dict(frame, contacts=[dict(contact, stringNumber=0, stringConfidence=1)]))
+        for bad in invalid:
+            with self.subTest(frame=bad):
+                path.write_text(json.dumps([frame, bad]), encoding="utf-8")
+                self.transcribe("--fret-hints", path, success=False)
+
+    def test_hand_annotation_frame_limit(self):
+        pluck(self.wav, 48000)
+        path = self.wav.with_suffix(".hints.json")
+        contacts = [{"finger": i, "fret": fret, "confidence": 0, "stringNumber": 7}
+                    for i, fret in enumerate((1, 2, 3, 24), 1)]
+        frame = {"timeSec": 0, "contacts": contacts}
+        for count in (9000, 9001):
+            with self.subTest(count=count):
+                path.write_text(json.dumps([frame] * count), encoding="utf-8")
+                self.transcribe("--fret-hints", path, success=count == 9000)
+
     def test_invalid_fret_hints_fail_without_predictions(self):
         pluck(self.wav, 48000)
         path = self.wav.with_suffix(".hints.json")

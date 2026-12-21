@@ -2,6 +2,25 @@
 (() => {
   "use strict";
 
+  async function readAnnotations(file) {
+    if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > 2 * 1024 * 1024) {
+      throw new Error("Choose a nonempty JSON file up to 2 MiB.");
+    }
+    let data;
+    try {
+      data = JSON.parse(await file.text());
+    } catch {
+      throw new Error("Couldn’t read this file as JSON. Choose another file.");
+    }
+    const annotations = Array.isArray(data) ? data : data?.observations;
+    const neck = data?.neck;
+    if (!Array.isArray(annotations) || (neck != null && (typeof neck !== "object" || Array.isArray(neck)))) {
+      throw new Error("Expected an array of observations or an object with observations and an optional neck map.");
+    }
+    // Native validates the individual observations and fretboard coordinates.
+    return { annotations, neck, name: file.name };
+  }
+
   window.ChoralimMedia = function ({ invoke, update, announce, layouts, view, capabilities, refresh }) {
     const controls = document.querySelector("#takeTransport .take-controls");
     const sources = document.createElement("div");
@@ -24,6 +43,9 @@
     const choose = button(sources, "takeImport", "Import…", chooseFile);
     choose.title = capabilities.video ? "Import audio or video" : "Import audio";
     const toggle = button(sources, "takeCamera", "Camera", toggleCamera);
+    const model = typeof capabilities.openAIModel === "string" ? capabilities.openAIModel.trim() : "";
+    const review = model ? button(sources, "takeOpenAI", "OpenAI…", openReview) : null;
+    if (review) review.setAttribute("aria-haspopup", "dialog");
     const transcribe = button(sources, "takeTranscribe", "Transcribe", () => importFile(pending));
     const cancel = button(sources, "takeCancelImport", "Cancel", () => discard(pending));
     const save = button(controls, "takeSaveVideo", "Save video…", saveVideo);
@@ -32,6 +54,7 @@
     const note = document.createElement("span");
     note.id = "takeMediaNote";
     controls.append(note);
+    review?.setAttribute("aria-describedby", note.id);
     transcribe.setAttribute("aria-describedby", note.id);
     toggle.setAttribute("aria-describedby", note.id);
 
@@ -55,6 +78,11 @@
       toggle.title = camera ? "Turn off camera" : "Preview and record video with the next take";
       transcribe.hidden = pending?.stage !== "review";
       transcribe.disabled = busy;
+      if (review) {
+        review.hidden = transcribe.hidden;
+        review.disabled = busy;
+        review.classList.toggle("is-active", !!pending?.review);
+      }
       cancel.hidden = !["review", "reading"].includes(pending?.stage);
       save.hidden = !movie?.info?.camera;
       save.disabled = (!movie?.loaded && !movie?.failed) || !!movie?.saving || busy;
@@ -62,7 +90,12 @@
       retry.disabled = !!movie?.saving;
       let message = "";
       if (pending?.stage === "reading") message = "Loading video…";
-      if (pending?.stage === "review") message = pending.name + " · Video stays in this session." + marking;
+      if (pending?.stage === "review") {
+        const choice = pending.review;
+        message = pending.name + " · " + (choice?.openAI ? "Transcribe will send frames to OpenAI." :
+          choice ? "Local annotations · " + choice.name : "Video stays in this session.");
+        message += choice?.neck ? " Using the file’s neck map." : marking;
+      }
       if (pending?.stage === "importing") message = "Importing…";
       if (camera && !camera.failed) message = camera.stopping ? "Turning camera off…" :
         !camera.ready ? "Starting camera…" : phase === "recording" ? "Recording video" :
@@ -71,7 +104,8 @@
         movie.info?.camera ? "Session only · Save video separately without sound." :
         "Video stays in this session.";
       const warning = movie?.info?.warning;
-      const text = [message, warning, error].filter(Boolean).join(" ");
+      const summary = movie?.info?.review;
+      const text = [message, typeof summary === "string" && summary, warning, error].filter(Boolean).join(" ");
       if (note.textContent !== text) note.textContent = text;
       note.hidden = !text;
       note.classList.toggle("has-warning", !!(warning || error));
@@ -127,6 +161,7 @@
     async function discard(file, message = "") {
       if (file !== pending || file.stage === "discarding") return;
       file.stage = "discarding";
+      file.dialog?.close();
       if (file.preview) clearView();
       paint();
       try {
@@ -172,11 +207,118 @@
       }
     }
 
+    function openReview() {
+      const file = pending;
+      if (file?.stage !== "review" || file.dialog?.open) return;
+      const dialog = file.dialog = document.createElement("dialog");
+      dialog.className = "take-dialog movie-review";
+      dialog.setAttribute("aria-labelledby", "takeReviewTitle");
+      dialog.setAttribute("aria-describedby", "takeReviewMovie");
+      dialog.innerHTML = `
+        <h2 class="empty-stage-title" id="takeReviewTitle">OpenAI review</h2>
+        <p id="takeReviewMovie"><span></span>
+          <span class="tracking">Map the neck before transcription to see 21 hand landmarks.</span>
+        </p>
+        <label><input type="radio" name="review" id="takeReviewOff">
+          <span><strong>No extra review</strong></span>
+        </label>
+        <label><input type="radio" name="review" id="takeReviewAPI">
+          <span><strong>Send frames for this movie only</strong>
+            When you select Transcribe, Choralim sends up to 32 JPEG frames and fretboard coordinates
+            directly to the OpenAI API (<span class="mono"></span>). Frames may include faces.
+            No audio is sent. API charges may apply.
+            <span class="key-hint">Set <code>OPENAI_API_KEY</code> before launching Choralim to enable this option.</span>
+          </span>
+        </label>
+        <label><input type="radio" name="review" id="takeReviewLocal">
+          <span><strong>Use local annotations</strong>Choose an OpenAI-generated JSON file up to 2 MiB. Nothing is uploaded.</span>
+        </label>
+        <section>
+          <input type="file" id="takeAnnotations" accept=".json,application/json" hidden>
+          <button type="button" class="btn-hairline">Choose JSON…</button>
+          <span role="status"></span>
+        </section>
+        <div></div>`;
+      const [off, api, local, input] = dialog.querySelectorAll("input");
+      const status = dialog.querySelector('[role="status"]');
+      const actions = dialog.querySelector("div");
+      dialog.querySelector("#takeReviewMovie span").textContent = file.name;
+      dialog.querySelector(".mono").textContent = model;
+      dialog.querySelector(".tracking").hidden = !capabilities.tracking;
+      api.disabled = capabilities.openAIAvailable !== true;
+      const keyHint = dialog.querySelector(".key-hint");
+      keyHint.hidden = !api.disabled;
+      if (api.disabled && capabilities.openAIKeyPrompt) {
+        keyHint.textContent = "A session key enables this option until you quit.";
+        const add = button(dialog, "takeReviewKey", "Add API key…", async () => {
+          add.disabled = true;
+          try {
+            const reply = await request("reviewKey");
+            if (!reply.available) return;
+            capabilities.openAIAvailable = true;
+            api.disabled = false;
+            add.hidden = keyHint.hidden = true;
+            api.focus();
+          } catch (failure) {
+            status.textContent = failure.message;
+          } finally { add.disabled = false; }
+        });
+        dialog.insertBefore(add, local.closest("label"));
+      }
+      let attachment = file.review?.annotations ? file.review : null;
+      (attachment ? local : file.review?.openAI ? api : off).checked = true;
+      button(actions, "takeReviewCancel", "Cancel", () => dialog.close());
+      const apply = button(actions, "takeReviewApply", "Apply", () => {
+        if (file !== pending || file.stage !== "review" || !dialog.open) return;
+        file.review = local.checked ? attachment : api.checked && !api.disabled ? { openAI: true } : null;
+        dialog.close();
+        changed();
+      });
+      apply.className = "btn-primary-accent";
+      function sync() {
+        apply.disabled = local.checked && !attachment;
+        if (attachment) status.textContent = attachment.name + (attachment.neck ? " · Includes neck map" : "");
+      }
+      dialog.addEventListener("change", sync);
+      dialog.querySelector("section button").onclick = () => input.click();
+      input.onchange = async () => {
+        const selected = input.files[0];
+        if (!selected) return;
+        local.checked = true;
+        attachment = null;
+        status.classList.remove("has-warning");
+        status.textContent = "Reading annotations…";
+        sync();
+        try {
+          const result = await readAnnotations(selected);
+          if (!dialog.open || input.files[0] !== selected) return;
+          attachment = result;
+          sync();
+        } catch (failure) {
+          if (!dialog.open || input.files[0] !== selected) return;
+          status.classList.add("has-warning");
+          status.textContent = failure.message;
+          input.value = "";
+        }
+      };
+      dialog.onclose = () => {
+        dialog.remove();
+        if (file.dialog === dialog) file.dialog = null;
+      };
+      sync();
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
     async function importFile(file) {
+      const choice = file.review;
       file.stage = "importing";
       changed();
       try {
-        const result = await request("import", { singleString, neck: file.preview ? view.neck() : null });
+        const fields = { singleString, neck: file.preview ? choice?.neck ?? view.neck() : null };
+        if (choice?.openAI) fields.openAI = true;
+        else if (choice?.annotations) fields.annotations = choice.annotations;
+        const result = await request("import", fields);
         if (!result.take) throw new Error("No take received. Try importing again.");
         pending = null;
         if (file.preview) clearView();

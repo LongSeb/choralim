@@ -177,6 +177,67 @@
     };
   }
 
+  const fretPosition = fret => 1 - 2 ** (-fret / 12);
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const between = (a, b, t) => ({
+    x: (1 - t) * a.x + t * b.x, y: (1 - t) * a.y + t * b.y
+  });
+  const inFrame = p => p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+    p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1;
+
+  // The four corners run high to low on each wire. Signed areas of the
+  // opposite triangles are the homogeneous weights of a projected rectangle.
+  // A sign change means the outline folds over itself (either orientation is OK).
+  function neckWeights([a, b, c, d]) {
+    const area = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    const weights = [area(b, d, c), area(a, d, c), area(a, b, d), area(a, b, c)];
+    return weights.every(w => Math.abs(w) > 0.00001 && w * weights[0] > 0) ? weights : null;
+  }
+
+  function drawNeck(svg, points, first, last, strings) {
+    svg.replaceChildren();
+    function add(tag, attrs) {
+      const el = document.createElementNS(svg.namespaceURI, tag);
+      for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+      svg.append(el);
+    }
+    const pct = v => v * 100 + "%";
+    const line = (a, b, kind) => add("line", {
+      x1: pct(a.x), y1: pct(a.y), x2: pct(b.x), y2: pct(b.y), class: kind
+    });
+    if (points.length === 4) {
+      const w = neckWeights(points);
+      const edge = (i, j, t) => between(points[i], points[j], t * w[j] / ((1 - t) * w[i] + t * w[j]));
+      for (let i = 1; i < strings - 1; ++i) {
+        const t = i / (strings - 1);
+        line(edge(0, 1, t), edge(2, 3, t), "neck-string");
+      }
+      for (let fret = first + 1; fret < last; ++fret) {
+        const t = (fretPosition(fret) - fretPosition(first)) / (fretPosition(last) - fretPosition(first));
+        line(edge(0, 2, t), edge(1, 3, t), "neck-wire");
+      }
+      line(points[2], points[3], "neck-edge");
+      line(points[1], points[3], "neck-edge");
+    }
+    if (points.length >= 2) line(points[0], points[1], "neck-edge");
+    if (points.length >= 3) line(points[0], points[2], "neck-edge");
+    for (const p of points) add("circle", { cx: pct(p.x), cy: pct(p.y), r: 4 });
+  }
+
+  function copyNeck(neck) {
+    if (!neck) return null;
+    const { x0, y0, x12, y12, points, firstFret, lastFret, timeSec } = neck;
+    if (![x0, y0, x12, y12].every(Number.isFinite)) return null;
+    const result = { x0, y0, x12, y12 };
+    if (Array.isArray(points) && points.length === 4 && [...points].every(inFrame) &&
+        Number.isInteger(firstFret) && Number.isInteger(lastFret) &&
+        firstFret >= 0 && firstFret < lastFret && lastFret <= 24 && neckWeights(points)) {
+      Object.assign(result, { firstFret, lastFret, points: points.map(({ x, y }) => ({ x, y })),
+        timeSec: Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0 });
+    }
+    return result;
+  }
+
   window.ChoralimPerformance = function (root, canTrack = true) {
     root.classList.add("performance-view");
     root.innerHTML = `
@@ -186,7 +247,7 @@
             <video muted playsinline preload="auto" aria-label="Performance video"></video>
             <img hidden alt="Live camera preview" draggable="false">
             <button type="button" class="perf-target" hidden>
-              <i class="perf-nut" hidden></i><i class="perf-cross"></i>
+              <svg class="neck-grid" aria-hidden="true"></svg><i class="perf-cross"></i>
             </button>
             <i class="perf-marker" hidden></i>
           </div>
@@ -200,9 +261,20 @@
         <div class="perf-tools">
           <span class="perf-hand mono" hidden></span>
           <span class="perf-step" role="status"></span>
-          <select class="perf-origin" aria-label="First visible fret to mark" hidden>
-            <option value="0">Nut</option>
-          </select>
+          <div class="neck-options" hidden>
+            <select class="perf-origin" aria-label="First visible fret wire"></select>
+            <span>to</span>
+            <select class="neck-end" aria-label="Second visible fret wire"></select>
+            <select class="neck-mode" aria-label="Mapping method">
+              <option value="corners">4 corners</option>
+              <option value="quick">2 centers</option>
+            </select>
+          </div>
+          <div class="neck-actions" hidden>
+            <button type="button" class="neck-undo" title="Undo last point (Backspace)">Undo</button>
+            <button type="button" class="neck-reset">Reset</button>
+            <button type="button" class="neck-apply" hidden>Apply</button>
+          </div>
           <button type="button" class="perf-map" hidden>Map neck</button>
         </div>
       </div>
@@ -212,27 +284,106 @@
     const [frame, scrub, message, retry] = screen.children;
     const [seek, stamp] = scrub.children;
     const [movie, image, target, marker] = frame.children;
-    const [nut, cross] = target.children;
-    const [hand, step, origin, map] = tools.children;
-    for (let fret = 1; fret < 12; fret++) origin.add(new Option("Fret " + fret, fret));
-    origin.title = "If the nut is out of frame, choose a visible fret. Mark it first, then fret 12.";
+    const [grid, cross] = target.children;
+    const [hand, step, options, actions, map] = tools.children;
+    const [origin, , endWire, method] = options.children;
+    const [undo, reset, apply] = actions.children;
+    const skeleton = window.ChoralimHand?.(frame, movie, tools);
+    for (let fret = 0; fret <= 24; ++fret) {
+      if (fret < 24) origin.add(new Option(fret ? "Fret " + fret : "Nut (0)", fret));
+      if (fret > 0) endWire.add(new Option("Fret " + fret, fret));
+    }
+    options.title = "Choose two visible wires as far apart as possible.";
     const render = createScope(panel);
     let mode, take = {}, liveHz, reference;
     let blob, url, offset = 0, hints = [], attempt = null;
-    let calibration = null, first = null, cursor;
+    let calibration = null, points = [], cursor, frameTime;
     let ready = false;
     movie.muted = true;
     movie.playsInline = true;
 
     const sourceTime = () => Number.isFinite(take.sourceSec) ? take.sourceSec : take.positionSec || 0;
 
+    // Native transport reports the audio clock at about 30 Hz. Calibration,
+    // layout and command messages can replay the same snapshot in between.
+    // Let the decoder present frames continuously and sample drift only on
+    // fresh transport reports. Seeking every late block can starve WebKit.
+    let clock = null, frameRequest = null, pendingSeek = null, parked = null;
+
+    // Muting alone leaves WebKit waiting for the embedded audio device.
+    // Its track list is populated by loadeddata on imported MP4 files.
+    movie.addEventListener("loadeddata", () => {
+      for (const track of Array.from(movie.audioTracks || [])) track.enabled = false;
+    });
+
+    function followFrames() {
+      if (frameRequest !== null || !movie.requestVideoFrameCallback) return;
+      frameRequest = movie.requestVideoFrameCallback((_, frame) => {
+        frameRequest = null;
+        if (!clock || movie.paused) return;
+        showHand(true, frame.mediaTime + offset);
+        followFrames();
+      });
+    }
+
     function pause() {
+      clock = null;
+      if (frameRequest !== null) movie.cancelVideoFrameCallback?.(frameRequest);
+      frameRequest = null;
       if (!movie.paused || attempt) movie.pause();
       attempt = null;
     }
 
+    function jump(dest) {
+      // Finish decoding the current target before servicing the most recent
+      // scrub or splice. A long GOP can take many transport ticks to seek.
+      pendingSeek = null;
+      if (Math.abs(movie.currentTime - dest) <= 0.001) return;
+      if (movie.seeking) pendingSeek = dest;
+      else movie.currentTime = dest;
+    }
+
+    movie.addEventListener("seeked", () => {
+      if (pendingSeek !== null) jump(clock ? clock.dest : pendingSeek);
+    });
+
+    function advance(dest) {
+      const now = performance.now();
+      const position = take.positionSec || 0;
+      const elapsed = clock ? (now - clock.at) / 1000 : 0;
+      const delta = clock ? dest - clock.dest : 0;
+      const cut = clock && Math.abs(delta - (position - clock.position)) > 0.08;
+      if (!clock || clock.id !== take.takeId || cut || delta < -0.03 || delta > elapsed + 0.25) {
+        clock = { id: take.takeId, dest, position, at: now, settle: now + 300 };
+        jump(dest);
+        return;
+      }
+      if (!delta) return;
+      Object.assign(clock, { dest, position, at: now });
+      if (attempt || movie.seeking || movie.paused || movie.readyState < 2 || now < clock.settle)
+        return;
+
+      // WebKit can stall when playbackRate changes. Wait for drift to persist
+      // across several reports before seeking, then allow time to recover.
+      const error = dest - movie.currentTime;
+      if (Math.abs(error) < 0.08) {
+        clock.drift = null;
+        return;
+      }
+      if (!clock.drift || Math.sign(clock.drift.error) !== Math.sign(error)) {
+        clock.drift = { at: now, error };
+        return;
+      }
+      if (now - clock.drift.at < 140) return;
+      clock.drift = null;
+      clock.settle = now + 2500;
+      // Aim at the next presentation, not a frame that has already passed.
+      if (dest < movie.duration - 0.25) jump(dest + 1 / 30);
+    }
+
     function sync() {
       if (!blob || root.hidden || media.hidden || !image.hidden || !ready || !target.hidden) {
+        parked = pendingSeek = null;
         pause();
         return;
       }
@@ -240,10 +391,20 @@
       const time = take.phase === "empty" ? Number(seek.value) : sourceTime() - offset;
       const end = Number.isFinite(movie.duration) ? movie.duration : Infinity;
       const play = take.playing && time >= 0 && time < end;
-      if (!play) pause();
       const dest = clamp(time, 0, end);
-      if (Math.abs(movie.currentTime - dest) > (play ? 0.09 : 0.001)) movie.currentTime = dest;
-      if (!play || !movie.paused || attempt || !retry.hidden) return;
+      if (!play) {
+        pause();
+        if (parked !== dest) jump(dest);
+        parked = dest;
+        return;
+      }
+      parked = null;
+      advance(dest);
+      // The last video frame can precede the final audio block. Calling
+      // play() on an ended element would restart it at the beginning.
+      if (movie.ended) return;
+      followFrames();
+      if (!movie.paused || attempt || !retry.hidden) return;
       const request = movie.play();
       attempt = request;
       request?.catch(() => {
@@ -252,8 +413,12 @@
     }
 
     let lastHint;
-    function showHand(force = false) {
-      const t = sourceTime();
+    function showHand(force = false, t = sourceTime()) {
+      if (skeleton?.draw(t, ready && image.hidden && target.hidden && !media.hidden && !root.hidden)) {
+        lastHint = null;
+        marker.hidden = hand.hidden = true;
+        return;
+      }
       const i = lowerBound(hints, "timeSec", t);
       const before = hints[i - 1], after = hints[i];
       const nearest = !after || (before && t - before.timeSec <= after.timeSec - t) ? before : after;
@@ -282,22 +447,70 @@
       const reviewing = take.phase === "empty";
       scrub.hidden = mapping || !reviewing || !ready || !image.hidden || !Number.isFinite(movie.duration);
       if (!scrub.hidden) seek.max = Math.max(0, movie.duration - 0.04);
-      map.hidden = !ready || !canTrack || (take.phase && !reviewing && !hints.length);
-      map.title = take.phase === "ready" ? "Adjust the hand marker for playback only" : "Guide string and fret choices";
-      origin.hidden = !mapping || !!first;
+      const saved = take.phase === "ready" && calibration?.points;
+      map.hidden = !ready || !canTrack || (take.phase && !reviewing && !hints.length && !saved);
+      map.title = mapping ? "Cancel mapping (Escape)" : saved ? "Review the saved neck map" :
+        take.phase === "ready" ? "Adjust the hand marker for playback only" : "Guide string and fret choices";
+      options.hidden = !mapping || !!points.length;
+      actions.hidden = !mapping || !points.length;
+      apply.hidden = points.length !== 4;
       text(map, mapping ? "Cancel" : calibration ? "Remap neck" : "Map neck");
-      text(step, mapping ? first ? "2 / 2 · Mark fret 12" : "1 / 2 · Mark" : "");
-      const mark = first ? "fret 12" : origin.value === "0" ? "the nut" : "fret " + origin.value;
-      target.setAttribute("aria-label", "Mark " + mark + ". Use arrows to aim, Shift for larger steps, Enter to mark.");
-      nut.hidden = !first;
+      if (mapping) guide();
+      else text(step, "");
       showHand(true);
       sync();
     }
 
+    function guide() {
+      const first = Number(origin.value), last = Number(endWire.value);
+      const count = points.length;
+      const quick = method.value === "quick";
+      const preview = count === 4;
+      const fret = count < (quick ? 1 : 2) ? first : last;
+      const wire = fret ? "fret " + fret : "nut";
+      const strings = take.strings?.length === 7 ? 7 : 6;
+      const low = count % 2 === 1;
+      const midi = take.strings?.find(s => s.stringNumber === (low ? strings : 1))?.midiNote;
+      const pitch = Number.isInteger(midi) ? names[(midi % 12 + 12) % 12] : "E";
+      const string = quick ? "Center" : (low ? "Low " : "High ") + pitch;
+      const prompt = preview ? "Check grid · " + first + "–" + last :
+        (count + 1) + (quick ? "/2" : "/4") + " · " + string + " at " + wire;
+      text(step, prompt);
+      target.setAttribute("aria-label", preview ? "Show grid over the video" :
+        prompt + ". Aim with arrows, Shift for larger steps. Enter to mark, Backspace to undo, Escape to cancel.");
+      if (preview) target.setAttribute("aria-pressed", "true");
+      else target.removeAttribute("aria-pressed");
+      target.title = preview ? "Click to compare with the original frame" : "";
+      cross.hidden = preview;
+      drawNeck(grid, points, first, last, strings);
+    }
+
+    function aim(point) {
+      cursor = { ...point };
+      place(cross, cursor.x, cursor.y);
+      controls();
+      target.focus({ preventScroll: true });
+    }
+
     function finish() {
       target.hidden = true;
-      first = null;
+      points = [];
       controls();
+    }
+
+    function closeMap() {
+      finish();
+      map.focus({ preventScroll: true });
+    }
+
+    function centerLine(a, b) {
+      // Preserve the two-point bridge fields even when both references are
+      // cropped out. Only the legacy line extrapolates beyond the chosen span.
+      const start = fretPosition(Number(origin.value));
+      const span = fretPosition(Number(endWire.value)) - start;
+      const nut = between(a, b, -start / span);
+      const octave = between(a, b, (0.5 - start) / span);
+      return { x0: nut.x, y0: nut.y, x12: octave.x, y12: octave.y };
     }
 
     function updateFrame() {
@@ -305,56 +518,80 @@
       sync();
     }
     seek.addEventListener("input", updateFrame);
-    origin.addEventListener("change", controls);
+    options.addEventListener("change", event => {
+      if (Number(origin.value) >= Number(endWire.value)) {
+        if (event.target === origin) endWire.value = Number(origin.value) + 1;
+        else origin.value = Number(endWire.value) - 1;
+      }
+      controls();
+    });
     map.addEventListener("click", () => {
       if (map.hidden || !canTrack || !ready) return;
-      if (!target.hidden) return finish();
+      if (!target.hidden) return closeMap();
       target.hidden = false;
-      cursor = { x: 0.5, y: 0.5 };
-      place(cross, cursor.x, cursor.y);
-      controls();
-      target.focus({ preventScroll: true });
+      frameTime = image.hidden ? movie.currentTime : 0;
+      method.value = "corners";
+      if (calibration?.points) {
+        points = [...calibration.points];
+        origin.value = calibration.firstFret;
+        endWire.value = calibration.lastFret;
+        if (image.hidden) movie.currentTime = calibration.timeSec;
+      }
+      aim({ x: 0.5, y: 0.5 });
+    });
+
+    reset.addEventListener("click", () => {
+      points = [];
+      if (image.hidden) movie.currentTime = frameTime;
+      aim({ x: 0.5, y: 0.5 });
+    });
+    undo.addEventListener("click", () => {
+      if (points.length) aim(points.pop());
+    });
+    apply.addEventListener("click", () => {
+      if (points.length !== 4) return;
+      const [a, b, c, d] = points;
+      calibration = { ...centerLine(between(a, b, 0.5), between(c, d, 0.5)),
+        firstFret: Number(origin.value), lastFret: Number(endWire.value), points,
+        timeSec: image.hidden ? movie.currentTime : 0 };
+      closeMap();
     });
 
     target.addEventListener("click", event => {
       if (target.hidden) return;
+      if (points.length === 4) {
+        const show = target.getAttribute("aria-pressed") !== "true";
+        target.setAttribute("aria-pressed", String(show));
+        text(step, show ? "Check grid · " + origin.value + "–" + endWire.value : "Original · Show grid");
+        return;
+      }
       if (event.detail || event.clientX || event.clientY) {
         const r = target.getBoundingClientRect();
         if (!r.width || !r.height) return;
         cursor = { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height };
       }
-      const { x, y } = cursor;
-      if (x < 0 || x > 1 || y < 0 || y > 1) return;
-      if (!first) {
-        first = { x, y };
-        place(nut, x, y);
-        controls();
-      } else {
-        // The distance from fret f to 12 is (2^(1-f/12) - 1) times
-        // the nut-to-12 distance. The nut may lie outside a cropped frame.
-        const scale = 2 ** (1 - Number(origin.value) / 12) - 1;
-        const x0 = scale === 1 ? first.x : x + (first.x - x) / scale;
-        const y0 = scale === 1 ? first.y : y + (first.y - y) / scale;
-        if (Math.hypot(x0 - x, y0 - y) < 0.05) {
-          text(step, "Mark fret 12 farther away");
-          return;
-        }
-        if (x0 < -2 || x0 > 3 || y0 < -2 || y0 > 3) {
-          text(step, "Check the fret 12 position");
-          return;
-        }
-        calibration = { x0, y0, x12: x, y12: y };
-        finish();
-        map.focus({ preventScroll: true });
+      if (!inFrame(cursor)) return;
+      if (points.some(p => distance(p, cursor) < 0.005)) return text(step, "Marks too close");
+      if (method.value === "quick" && points.length) {
+        const line = centerLine(points[0], cursor);
+        if (Math.hypot(line.x0 - line.x12, line.y0 - line.y12) < 0.05 ||
+            Object.values(line).some(n => n < -2 || n > 3)) return text(step, "Check wire positions");
+        calibration = line;
+        return closeMap();
       }
+      if (points.length === 3 && !neckWeights([...points, cursor])) return text(step, "Check string order");
+      points.push({ ...cursor });
+      aim(cursor);
+      if (points.length === 4) apply.focus({ preventScroll: true });
     });
 
     media.addEventListener("keydown", event => {
       if (target.hidden) return;
       if (event.key === "Escape") {
-        finish();
-        map.focus({ preventScroll: true });
-      } else if (event.target === target && event.key.startsWith("Arrow")) {
+        closeMap();
+      } else if (event.key === "Backspace" && points.length) {
+        undo.click();
+      } else if (event.target === target && points.length < 4 && event.key.startsWith("Arrow")) {
         const delta = event.shiftKey ? 0.05 : 0.005;
         cursor.x = clamp(cursor.x + delta * ((event.key === "ArrowRight") - (event.key === "ArrowLeft")), 0, 1);
         cursor.y = clamp(cursor.y + delta * ((event.key === "ArrowDown") - (event.key === "ArrowUp")), 0, 1);
@@ -399,13 +636,15 @@
       hints = (samples || []).filter(h => Number.isFinite(h.timeSec) && h.timeSec >= 0 &&
         Number.isFinite(h.fret) && h.fret >= 0 && h.fret <= 24 && h.confidence > 0 && h.confidence <= 1)
         .sort((a, b) => a.timeSec - b.timeSec);
+      skeleton?.set(hints);
+      // A missing pose is a tracking gap. Never replace it with a centre dot.
+      hints = hints.filter(h => !h.points);
       if (!next || (blob && next !== blob)) {
         calibration = null;
         origin.value = "0";
+        endWire.value = "12";
       }
-      if (next && canTrack && neck && [neck.x0, neck.y0, neck.x12, neck.y12].every(Number.isFinite)) {
-        calibration = { x0: neck.x0, y0: neck.y0, x12: neck.x12, y12: neck.y12 };
-      }
+      if (next && canTrack && neck) calibration = copyNeck(neck);
       if (next && next === blob && image.hidden) return controls();
       image.hidden = true;
       image.removeAttribute("src");
@@ -440,8 +679,8 @@
 
     function refresh(force) {
       if (!root.hidden) render(take, liveHz, reference, force);
-      if (!media.hidden) showHand();
       sync();
+      if (!media.hidden && frameRequest === null) showHand();
     }
 
     function layout(next) {
@@ -472,6 +711,6 @@
     if (window.ResizeObserver) new ResizeObserver(() => refresh(true)).observe(panel);
     video(null);
     layout(root.hidden ? "hidden" : "pitch");
-    return { update, video, preview, layout, tracking, neck: () => calibration && { ...calibration } };
+    return { update, video, preview, layout, tracking, neck: () => copyNeck(calibration) };
   };
 })();

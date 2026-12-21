@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "StudioMedia.h"
 #include "AudioImport.h"
-#include "VideoAnalysis.h"
+#include "HandGeometry.h"
+#include "ReviewSampling.h"
+#include "HandAnnotations.h"
 #if JUCE_MAC
 #include "StudioCamera.h"
+#include "OpenAIHandReview.h"
 #endif
 #include <chrono>
 #include <cmath>
@@ -31,22 +34,6 @@ juce::var reply(const juce::String& error = {}, bool cancelled = false)
 bool movie(const juce::File& file)
 {
     return file.hasFileExtension("mov;mp4;m4v");
-}
-
-std::optional<NeckLine> readLine(const juce::var& value)
-{
-    if (!value.isObject()) return {};
-    const auto coordinate = [&](const char* key) {
-        auto n = value.getProperty(key, {});
-        const auto x = static_cast<double>(n);
-        if (!(n.isDouble() || n.isInt() || n.isInt64()) || !(x >= -2 && x <= 3))
-            throw std::invalid_argument("Mark the nut and the 12th fret inside the video.");
-        return x;
-    };
-    NeckLine line{coordinate("x0"), coordinate("y0"), coordinate("x12"), coordinate("y12")};
-    if (std::hypot(line.x0 - line.x12, line.y0 - line.y12) < 0.05)
-        throw std::invalid_argument("Move the guitar closer and mark the neck again.");
-    return line;
 }
 
 void describe(const juce::File& file, Object& data)
@@ -80,23 +67,28 @@ struct Clip final : TakeSession::Video {
     std::shared_future<void> closed = finalized.get_future().share();
     double offset = 0;
     juce::String warning;
-    Hints hints;
+    int strings = 6;
+    bool sendFrames = false;
+    Hints annotations;
+    std::vector<double> attacks;
+    TrackingResult tracked;
 
     Hints analyzeHand() override
     {
-        if (closed.wait_for(15s) != std::future_status::ready || cancel.load() || !line)
+        if (closed.wait_for(15s) != std::future_status::ready || cancel.load() || (!line && !sendFrames && annotations.empty()))
             return {};
 #if JUCE_MAC
         try {
-            hints = trackHands(file, *line, cancel);
-            for (auto& hint : hints) hint.timeSec += offset;
-            if (hints.empty() && warning.isEmpty())
+            tracked = analyzeHands(file, line, cancel, strings, std::exchange(sendFrames, false), annotations, attacks);
+            for (auto& hint : tracked.hints) hint.timeSec += offset;
+            for (auto& frame : tracked.frames) frame.hint.timeSec += offset;
+            if (tracked.hints.empty() && warning.isEmpty())
                 warning = "No clear fretting hand. Used audio alone.";
         } catch (const std::exception&) {
             warning = "Couldn’t read the fretting hand. Used audio alone.";
         }
 #endif
-        return hints;
+        return tracked.hints;
     }
 };
 
@@ -213,10 +205,25 @@ struct StudioMedia::Impl {
         stringNumber = static_cast<int>(request.getProperty("singleString", 0));
         rate = deviceRate >= 8000 && deviceRate <= 384000 ? deviceRate : 48000.0;
         incoming = movie(selected) ? std::make_shared<Clip>(selected, readLine(request["neck"])) : nullptr;
-        decode = std::async(std::launch::async, [file = selected, hz = rate] {
+#if JUCE_MAC
+        if (incoming) {
+            incoming->strings = tuning.profile.instrument.stringCount;
+            if (request.hasProperty("annotations")) incoming->annotations = parseHandAnnotations(request["annotations"]);
+            const auto consent = request.getProperty("openAI", false);
+            if (consent.isBool() && static_cast<bool>(consent)) {
+                if (!openAIAvailable() || request.hasProperty("annotations"))
+                    throw std::invalid_argument("Choose one available review method.");
+                incoming->sendFrames = true;
+            }
+        }
+#endif
+        decode = std::async(std::launch::async, [file = selected, hz = rate, clip = incoming] {
 #if JUCE_MAC || JUCE_WINDOWS
-            if (movie(file) || file.hasFileExtension("m4a;mp3"))
-                return decodeMovieAudio(file, hz, TakeProject::kMaxDurationSeconds);
+            if (movie(file) || file.hasFileExtension("m4a;mp3")) {
+                auto audio = decodeMovieAudio(file, hz, TakeProject::kMaxDurationSeconds);
+                if (clip && clip->sendFrames) clip->attacks = reviewTimes(audio, hz);
+                return audio;
+            }
 #endif
             return decodeAudioFile(file, hz, TakeProject::kMaxDurationSeconds);
         });
@@ -269,7 +276,14 @@ juce::var StudioMedia::capabilities()
     auto& data = *response.getDynamicObject();
 #if JUCE_MAC
     data.setProperty("camera", true);
+#ifdef CHORALIM_ENABLE_ONNX
     data.setProperty("tracking", true);
+#else
+    data.setProperty("tracking", false);
+#endif
+    data.setProperty("openAIModel", juce::String::fromUTF8(openAIModel().c_str()));
+    data.setProperty("openAIAvailable", openAIAvailable());
+    data.setProperty("openAIKeyPrompt", true);
 #elif JUCE_WINDOWS
     data.setProperty("webCamera", true);
 #endif
@@ -296,6 +310,12 @@ void StudioMedia::command(const juce::var& request, const core::CalibrationSnaps
         auto& data = *response.getDynamicObject();
         const auto action = request.getProperty("action", {}).toString();
         const auto id = static_cast<int>(request.getProperty("takeId", 0));
+#if JUCE_MAC
+        if (action == "reviewKey" && movie(m.selected) && !m.take.hasTake()) {
+            data.setProperty("available", promptForReviewKey());
+            return m.finish(response);
+        }
+#endif
         if (action == "choose") {
             if (m.take.hasTake()) throw std::logic_error("Choose a new take first.");
             m.selected = juce::File{};
@@ -317,23 +337,13 @@ void StudioMedia::command(const juce::var& request, const core::CalibrationSnaps
             data.setProperty("offsetSeconds", clip->offset);
             data.setProperty("camera", clip->camera);
             data.setProperty("warning", clip->warning);
-            if (clip->line) {
-                const auto neck = juce::var(new Object());
-                auto& coordinates = *neck.getDynamicObject();
-                coordinates.setProperty("x0", clip->line->x0);
-                coordinates.setProperty("y0", clip->line->y0);
-                coordinates.setProperty("x12", clip->line->x12);
-                coordinates.setProperty("y12", clip->line->y12);
-                data.setProperty("neck", neck);
-            }
+            if (clip->line) data.setProperty("neck", neckData(*clip->line));
+            data.setProperty("review", juce::String::fromUTF8(clip->tracked.review.c_str()));
             juce::Array<juce::var> hints;
-            for (const auto& hint : clip->hints) {
-                juce::var sample(new Object());
-                sample.getDynamicObject()->setProperty("timeSec", hint.timeSec);
-                sample.getDynamicObject()->setProperty("fret", hint.fret);
-                sample.getDynamicObject()->setProperty("confidence", hint.confidence);
-                hints.add(sample);
-            }
+            for (const auto& frame : clip->tracked.frames)
+                hints.add(handData(frame.hint, &frame.pose));
+            if (clip->tracked.frames.empty())
+                for (const auto& hint : clip->tracked.hints) hints.add(handData(hint));
             data.setProperty("hints", std::move(hints));
 #if JUCE_MAC
         } else if (action == "enable") {
@@ -369,6 +379,7 @@ juce::var StudioMedia::takeCommand(const juce::var& request, const core::Calibra
             if (!m.camera.ready() || m.recording)
                 return fail("The camera is not ready. Turn it off to record audio alone.");
             video = std::make_shared<Clip>(juce::File::createTempFile(".mov"), readLine(request["neck"]), true);
+            video->strings = snapshot.profile.instrument.stringCount;
 #else
             return fail("Camera capture is unavailable in this build.");
 #endif

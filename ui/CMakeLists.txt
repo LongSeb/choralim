@@ -15,6 +15,9 @@ juce_add_binary_data(ChoralimWebUI
         src/fretboard.js
         src/tabmap.js
         src/workspaces.js
+        src/hand.js
+        styles/hand.css
+        styles/neck.css
         src/performance.js
         src/webcamera.js
         src/media.js

@@ -3,7 +3,9 @@
 #include "TakeProject.h"
 
 #import <AVFoundation/AVFoundation.h>
-#import <Vision/Vision.h>
+#import <CoreImage/CoreImage.h>
+#include "OpenAIHandReview.h"
+#include "HandGeometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +41,7 @@ struct MovieReader {
     AVAssetTrack* track;
     double endSeconds;
 
-    MovieReader(const juce::File& file, AVMediaType type, NSDictionary* settings)
+    MovieReader(const juce::File& file, AVMediaType type, NSDictionary* settings, double start = 0)
     {
         if (!file.existsAsFile())
             throw std::runtime_error("The movie file could not be found.");
@@ -70,12 +72,13 @@ struct MovieReader {
         if (output == nil || ![reader canAddOutput:output])
             throw std::runtime_error("The movie track format is unsupported.");
         [reader addOutput:output];
+        if (start > 0) reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(start,60000),kCMTimePositiveInfinity);
         if (![reader startReading])
             fail("Could not decode the movie. Try H.264 video with AAC audio.", reader.error);
     }
 
     // Map the track's display axes to EXIF orientation, including mirrored
-    // phone videos. Vision returns landmarks in the resulting upright image.
+    // phone videos.
     CGImagePropertyOrientation orientation() const
     {
         const auto t = track.preferredTransform;
@@ -100,110 +103,210 @@ struct MovieReader {
 };
 #pragma clang diagnostic pop
 
-core::FretHint handRegion(VNHumanHandPoseObservation* hand, NeckLine line, double aspect, double time)
-{
-    // Scale both axes to units of picture height before projecting onto the
-    // neck. In units of nut-to-12 distance, fret 24 is at 1.5, the bridge at 2.
-    const double dx = (line.x12 - line.x0) * aspect;
-    const double dy = line.y12 - line.y0;
-    const double lengthSquared = dx * dx + dy * dy;
-    double weightedPosition = 0, weight = 0;
-    int count = 0;
-    for (auto joint : { VNHumanHandPoseObservationJointNameIndexTip,
-                        VNHumanHandPoseObservationJointNameMiddleTip,
-                        VNHumanHandPoseObservationJointNameRingTip,
-                        VNHumanHandPoseObservationJointNameLittleTip }) {
-        VNRecognizedPoint* tip = [hand recognizedPointForJointName:joint error:nil];
-        if (tip == nil || tip.confidence < 0.25f)
-            continue;
-        const double x = (tip.location.x - line.x0) * aspect;
-        const double y = 1.0 - tip.location.y - line.y0;
-        const double along = (x * dx + y * dy) / lengthSquared;
-        const double distance = std::abs(x * dy - y * dx) / lengthSquared;
-        if (!(along >= -0.05 && along <= 1.55 && distance <= 0.22))
-            continue;
-        const double score = tip.confidence * (1.0 - 0.4 * distance / 0.22);
-        weightedPosition += score * along;
-        weight += score;
-        ++count;
-    }
-    if (count < 2)
-        return {};
-    const double position = std::clamp(weightedPosition / weight, 0.0, 1.5);
-    return { time, -12.0 * std::log2(1.0 - position / 2.0),
-             std::min(1.0, weight / count) * (count == 2 ? 0.8 : 1.0) };
-}
+struct Pixels {
+    CIContext* context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    std::vector<std::uint8_t> pixels;
+    int width{}, height{};
 
+    CIImage* read(CVPixelBufferRef buffer, CGImagePropertyOrientation orientation)
+    {
+        auto* upright = [[CIImage imageWithCVPixelBuffer:buffer] imageByApplyingOrientation:orientation];
+        const auto size = upright.extent.size;
+        const double scale = std::min(1.,1280./std::max(size.width,size.height));
+        auto* image = [upright imageByApplyingTransform:CGAffineTransformMakeScale(scale,scale)];
+        width = static_cast<int>(std::round(image.extent.size.width));
+        height = static_cast<int>(std::round(image.extent.size.height));
+        if (width < 2 || height < 2) throw std::runtime_error("Invalid video dimensions.");
+        pixels.resize(static_cast<std::size_t>(width*height*4));
+        [context render:image toBitmap:pixels.data() rowBytes:static_cast<size_t>(width*4)
+                 bounds:CGRectMake(image.extent.origin.x,image.extent.origin.y,width,height)
+                 format:kCIFormatBGRA8 colorSpace:context.workingColorSpace];
+        return image;
+    }
+
+    std::string jpeg(CIImage* image)
+    {
+        auto color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        NSData* bytes = [context JPEGRepresentationOfImage:image colorSpace:color options:@{}];
+        CGColorSpaceRelease(color);
+        return bytes.length ? [bytes base64EncodedStringWithOptions:0].UTF8String : "";
+    }
+};
+
+#ifdef CHORALIM_ENABLE_ONNX
+void trackFrame(TrackingResult& result, const Pixels& image, const NeckLine& neck,
+                const NeckMotion& tracker, HandModel& model, double time, int strings)
+{
+    const auto w = image.width, h = image.height;
+    const auto* pixels = image.pixels.data();
+    const auto motion = tracker.estimate(pixels,w,h,w*4);
+    const auto dx = neck.x12-neck.x0, dy = neck.y12-neck.y0;
+    const double span = std::hypot(dx*w,dy*h);
+    const double margin = std::clamp(.4*span, .11*h, .25*h);
+    const auto roi = [&](double a, double b, int dimension, bool start) {
+        const auto p = start ? std::min(a,b)-margin/dimension : std::max(a,b)+margin/dimension;
+        return static_cast<float>(std::clamp(p,0.,1.));
+    };
+    model.setNeckAxis(static_cast<float>(dx),static_cast<float>(dy));
+    auto poses = model.detect(pixels,w,h,w*4,
+        roi(neck.x0,neck.x0+1.25*dx,w,true),roi(neck.y0,neck.y0+1.25*dy,h,true),
+        roi(neck.x0,neck.x0+1.25*dx,w,false),roi(neck.y0,neck.y0+1.25*dy,h,false));
+    HandFrame best{};
+    double bestScore = 0;
+    for (const auto& pose : poses) {
+        core::FretHint hint{time,0,pose.confidence};
+        int count = 0;
+        for (std::size_t i=0; i<4; ++i) {
+            auto contact = projectTip(neck,pose.points[8+4*i],w,h,motion,strings);
+            if (contact.confidence == 0) continue;
+            if (pose.ambiguous) {
+                contact.confidence *= .70;
+                contact.stringConfidence = 0;
+                contact.stringNumber = 0;
+            }
+            hint.contacts[i] = contact;
+            hint.fret += contact.fret;
+            ++count;
+        }
+        if (count == 0) continue;
+        hint.fret /= count;
+        // Without image registration, a moved neck makes precise contacts unsafe.
+        if (neck.mapped && motion.confidence == 0) hint.confidence *= .48;
+        const auto score = hint.confidence*(1+count*.25);
+        if (score > bestScore) {
+            best = {pose,hint};
+            bestScore = score;
+        }
+    }
+    if (bestScore > 0) result.frames.push_back(best);
+}
+#endif
+
+// Replace nearby geometric estimates with the actual reviewed observations.
+// Never propagate a contact through a change of hand position or a long gap.
+void fuse(TrackingResult& result, std::vector<core::FretHint> reviews)
+{
+    std::ranges::sort(reviews, {}, &core::FretHint::timeSec);
+    result.hints = reviews;
+    for (auto& frame : result.frames) {
+        const double t = frame.hint.timeSec;
+        auto it = std::ranges::lower_bound(reviews,t,{},&core::FretHint::timeSec);
+        if (it != reviews.begin() && (it == reviews.end() || t-(it-1)->timeSec < it->timeSec-t)) --it;
+        if (it != reviews.end() && std::abs(it->timeSec-t) <= .09) {
+            frame.hint = *it;
+            frame.hint.timeSec = t;
+        } else if (frame.hint.confidence >= .5) {
+            result.hints.push_back(frame.hint);
+        }
+    }
+    std::ranges::sort(result.hints,{},&core::FretHint::timeSec);
+}
 } // namespace
 
-std::vector<core::FretHint> trackHands(const juce::File& file, NeckLine line,
-                                        const std::atomic<bool>& cancel)
+TrackingResult analyzeHands(const juce::File& file, const std::optional<NeckLine>& line,
+                            const std::atomic<bool>& cancel, int strings, bool sendFrames,
+                            std::vector<core::FretHint> annotations, const std::vector<double>& attacks)
 {
     @autoreleasepool {
-        if (cancel.load())
-            return {};
-        const double length = std::hypot(line.x12 - line.x0, line.y12 - line.y0);
-        if (!(length >= 0.01 && std::isfinite(length)))
-            throw std::runtime_error("Mark two distinct positions for the nut and 12th fret.");
-        MovieReader movie(file, AVMediaTypeVideo, @{
-            (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        });
+        if (cancel.load()) return {};
+        const auto settings = @{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:
+                                  @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
+        MovieReader movie(file,AVMediaTypeVideo,settings);
         if (movie.endSeconds > TakeProject::kMaxDurationSeconds)
             throw std::runtime_error("Trim the movie to the maximum take length before tracking.");
         const auto orientation = movie.orientation();
-        auto* request = [[VNDetectHumanHandPoseRequest alloc] init];
-        request.maximumHandCount = 2;
-        std::vector<core::FretHint> hints;
+        TrackingResult result;
+        Pixels image;
+        bool local = false;
+#ifdef CHORALIM_ENABLE_ONNX
+        std::unique_ptr<HandModel> model;
+        NeckMotion tracker;
+        if (line) {
+#ifdef CHORALIM_VIDEO_PROBE
+            const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile("models/hands");
+#else
+            const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                .getParentDirectory().getSiblingFile("Resources").getChildFile("hands");
+#endif
+            try {
+                model = std::make_unique<HandModel>(folder.getFullPathName().toStdString());
+                local = true;
+            } catch (const std::exception&) {
+                result.review = "Local tracking model unavailable. ";
+            }
+            if (line->mapped && local) {
+                MovieReader reference(file,AVMediaTypeVideo,settings,std::min(line->timeSec,movie.endSeconds*.9999));
+                if (auto sample = reference.next()) {
+                    if (auto buffer = CMSampleBufferGetImageBuffer(sample.get())) {
+                        image.read(buffer,orientation);
+                        const auto [a,b,c,d] = line->points;
+                        const auto span = [&](HandPoint p, HandPoint q) {
+                            return std::hypot((p.x-q.x)*image.width,(p.y-q.y)*image.height);
+                        };
+                        tracker.setReference(image.pixels.data(),image.width,image.height,image.width*4,
+                            (a.x+b.x)/2,(a.y+b.y)/2,(c.x+d.x)/2,(c.y+d.y)/2,(span(a,b)+span(c,d))/2);
+                    }
+                }
+            }
+        }
+#endif
+        std::vector<ReviewFrame> frames;
+        const auto count = std::min<std::size_t>(32, attacks.size());
         double nextTime = 0;
-        while (!cancel.load()) {
+        while ((local || sendFrames) && !cancel.load()) {
             @autoreleasepool {
                 auto sample = movie.next();
-                if (!sample)
-                    break;
-                const double time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample.get()));
-                auto* image = CMSampleBufferGetImageBuffer(sample.get());
-                if (image == nullptr || !std::isfinite(time) || time < 0 || time + 1e-6 < nextTime)
-                    continue;
-                if (time >= TakeProject::kMaxDurationSeconds)
-                    throw std::runtime_error("Trim the movie to the maximum take length before tracking.");
-                // Advance on the movie clock, without accumulating frame rounding.
-                nextTime = (std::floor(time * 6.0 + 1e-5) + 1.0) / 6.0;
-                double aspect = static_cast<double>(CVPixelBufferGetWidth(image))
-                              / static_cast<double>(CVPixelBufferGetHeight(image));
-                if (orientation >= kCGImagePropertyOrientationLeftMirrored)
-                    aspect = 1.0 / aspect;
-                auto* handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:image
-                                               orientation:orientation options:@{}];
-                NSError* error = nil;
-                if (![handler performRequests:@[request] error:&error])
-                    fail("Vision could not analyze a movie frame.", error);
-                core::FretHint best;
-                for (VNHumanHandPoseObservation* hand in request.results) {
-                    const auto hint = handRegion(hand, line, aspect, time);
-                    if (hint.confidence > best.confidence)
-                        best = hint;
+                if (!sample) break;
+                const double t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample.get()));
+                auto buffer = CMSampleBufferGetImageBuffer(sample.get());
+                if (!buffer || !std::isfinite(t) || t+1e-6 < nextTime || t < 0) continue;
+                if (t >= TakeProject::kMaxDurationSeconds) break;
+                const bool review = sendFrames && frames.size() < count && t >= attacks[frames.size()];
+                if (!local && !review) continue;
+                nextTime = (std::floor(t*15+1e-5)+1)/15;
+                auto* upright = image.read(buffer,orientation);
+                if (review) {
+                    auto encoded = image.jpeg(upright);
+                    if (!encoded.empty()) frames.push_back({t,std::move(encoded)});
                 }
-                if (best.confidence > 0)
-                    hints.push_back(best);
+#ifdef CHORALIM_ENABLE_ONNX
+                if (local) trackFrame(result,image,*line,tracker,*model,t,strings);
+#endif
             }
         }
         if (cancel.load()) {
             [movie.reader cancelReading];
             return {};
         }
-        if (nextTime == 0)
-            throw std::runtime_error("The movie contains no readable frames.");
-        // An occlusion can make Vision briefly switch to the picking hand.
-        // Discount isolated jumps only when both nearby measurements agree.
-        for (std::size_t i = 1; i + 1 < hints.size(); ++i) {
-            const auto& before = hints[i - 1];
-            const auto& after = hints[i + 1];
-            if (after.timeSec - before.timeSec <= 0.5 && std::abs(after.fret - before.fret) < 2.0
-                && std::abs(hints[i].fret - before.fret) > 3.0 && std::abs(hints[i].fret - after.fret) > 3.0)
-                hints[i].confidence *= 0.4;
+        if (sendFrames) {
+            std::string geometry = std::to_string(strings)+" strings. Normalized x right y down from top left. ";
+            if (line) {
+                auto map = neckData(*line);
+                map.getDynamicObject()->removeProperty("timeSec");
+                geometry += "x0,y0 nut and x12,y12 twelfth fret. Points high then low string at firstFret, "
+                            "then high and low at lastFret. Allow for motion. "+juce::JSON::toString(map,true).toStdString();
+            }
+            try {
+                if (frames.empty()) throw std::runtime_error("No frames available for OpenAI review.");
+                annotations = reviewHands(frames,geometry,cancel);
+                result.review += "OpenAI reviewed "+std::to_string(frames.size())+" frames. "+
+                    std::to_string(annotations.size())+" with contacts.";
+            } catch (const std::runtime_error& e) {
+                result.review += e.what();
+            }
+        } else if (!annotations.empty()) {
+            result.review += "Local review loaded for "+std::to_string(annotations.size())+" frames.";
         }
-        return hints;
+        if (cancel.load()) return {};
+        fuse(result,std::move(annotations));
+        return result;
     }
+}
+
+std::vector<core::FretHint> trackHands(const juce::File& file, NeckLine line,
+                                        const std::atomic<bool>& cancel)
+{
+    return analyzeHands(file,line,cancel,6,false).hints;
 }
 
 std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, double maxSeconds)

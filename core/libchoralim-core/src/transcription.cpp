@@ -585,6 +585,59 @@ bool corroboratesLine(std::span<const FeatureFrame> frames, std::span<const Note
     return true;
 }
 
+// One observation per 30 ms for each fingertip. Repeating a video frame cannot
+// make its location more certain. A single sighting gets reduced weight.
+using FingerWindow = std::array<FretContact, 8>;
+
+FretContact consensus(const FingerWindow& frames)
+{
+    // Find a majority within approximately one fret. Two equally plausible
+    // positions during a shift should never create a contact halfway between.
+    double total = 0, best = 0, centre = 0;
+    constexpr double tolerance = 1.2;
+    for (const auto& a : frames) {
+        if (!a.confidence)
+            continue;
+        total += a.confidence;
+        double support = 0;
+        for (const auto& b : frames)
+            if (std::abs(a.fret - b.fret) <= tolerance)
+                support += b.confidence;
+        if (support > best) {
+            centre = a.fret;
+            best = support;
+        }
+    }
+    if (best == 0 || best < 0.6 * total)
+        return {};
+
+    double fret = 0, peak = 0, stringWeight = 0, string = 0, stringSquared = 0;
+    for (const auto& c : frames) {
+        if (!c.confidence || std::abs(c.fret - centre) > tolerance)
+            continue;
+        fret += c.fret * c.confidence;
+        peak = std::max(peak, c.confidence);
+        if (c.stringNumber >= 1 && c.stringNumber <= 7
+            && c.stringConfidence > 0 && c.stringConfidence <= 1) {
+            const double weight = c.confidence * c.stringConfidence;
+            stringWeight += weight;
+            string += weight * c.stringNumber;
+            stringSquared += weight * c.stringNumber * c.stringNumber;
+        }
+    }
+    // Sparse reviews may have just one sample at an attack. An explicit
+    // string observation is stronger than a single projected fingertip.
+    const double persistence = std::min(1.0, std::max(0.6, stringWeight / best) + 0.4 * (best - peak) / peak);
+    FretContact result{fret / best, peak * persistence * (best / total)};
+    if (stringWeight > 0) {
+        result.stringNumber = string / stringWeight;
+        const double variance = std::max(0.0, stringSquared / stringWeight
+                                              - result.stringNumber * result.stringNumber);
+        result.stringConfidence = stringWeight / best * std::exp(-2.0 * variance);
+    }
+    return result;
+}
+
 // Align observations to attacks, never interpolating through a tracking gap.
 // The strongest local sample bounds confidence regardless of camera frame rate.
 void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> hints,
@@ -593,36 +646,65 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
     if (hints.empty() || notes.empty())
         return;
 
+    std::vector<const FretHint*> timeline;
+    for (const auto& hint : hints) {
+        if (hint.timeSec >= 0 && hint.timeSec < duration && hint.fret >= 0 && hint.fret <= 24 &&
+            hint.confidence >= 0.5 && hint.confidence <= 1)
+            timeline.push_back(&hint);
+    }
+    std::ranges::sort(timeline, {}, &FretHint::timeSec);
+
     constexpr double radius = 0.12;
     constexpr double fullWeightSec = 0.06;
-    struct Region {
+    auto first = timeline.begin();
+    for (auto& note : notes) {
+        while (first != timeline.end() && (*first)->timeSec <= note.onsetSec - radius)
+            ++first;
+
+        std::array<FingerWindow, FretContacts{}.size()> fingers{};
+        bool hasContacts = false;
         double weight = 0, sum = 0, sumSquares = 0, strongest = 0;
-    };
-    std::vector<Region> regions(notes.size());
-    for (const auto& hint : hints) {
-        if (!(hint.timeSec >= 0 && hint.timeSec < duration && hint.fret >= 0 && hint.fret <= 24 &&
-              hint.confidence >= 0.5 && hint.confidence <= 1))
-            continue;
-        auto it = std::ranges::lower_bound(notes, hint.timeSec - radius, {}, &NoteObservation::onsetSec);
-        for (; it != notes.end() && it->onsetSec < hint.timeSec + radius; ++it) {
-            const double age = std::abs(it->onsetSec - hint.timeSec);
-            const double weight = hint.confidence * std::clamp((radius - age) / (radius - fullWeightSec), 0.0, 1.0);
-            auto& region = regions[static_cast<std::size_t>(it - notes.begin())];
-            region.weight += weight;
-            region.sum += weight * hint.fret;
-            region.sumSquares += weight * hint.fret * hint.fret;
-            region.strongest = std::max(region.strongest, weight);
+        for (auto it = first; it != timeline.end() && (*it)->timeSec < note.onsetSec + radius; ++it) {
+            const auto& hint = **it;
+            const double delta = hint.timeSec - note.onsetSec;
+            const double age = std::abs(delta);
+            const double w = hint.confidence * std::clamp((radius - age) / (radius - fullWeightSec), 0.0, 1.0);
+            weight += w;
+            sum += w * hint.fret;
+            sumSquares += w * hint.fret * hint.fret;
+            strongest = std::max(strongest, w);
+            for (std::size_t i = 0; i < fingers.size(); ++i) {
+                auto c = hint.contacts[i];
+                if (c.fret == 0 && c.confidence == 0)
+                    continue;
+                hasContacts = true;
+                if (!(c.fret > 0 && c.fret <= 24 && c.confidence >= 0.35 && c.confidence <= 1))
+                    continue;
+                // Finger movement is faster than a hand shift. Prefer frames
+                // close to the attack even inside the legacy full-weight range.
+                // A reviewed frame's confidence is already the strongest
+                // contact score. Avoid multiplying that probability twice.
+                if (c.stringConfidence >= .6 && c.stringConfidence <= 1 && c.stringNumber >= 1 && c.stringNumber <= 7)
+                    c.confidence = std::min(c.confidence, hint.confidence)
+                        * std::clamp((radius - age) / .04, 0., 1.);
+                else
+                    c.confidence *= w * std::exp(-0.5 * (age / 0.06) * (age / 0.06));
+                auto& window = fingers[i];
+                const double phase = std::clamp((delta + radius) / (2 * radius), 0.0, 1.0);
+                auto& sample = window[std::min(window.size() - 1, static_cast<std::size_t>(phase * window.size()))];
+                if (sample.confidence < c.confidence)
+                    sample = c;
+            }
         }
-    }
-    for (std::size_t i = 0; i < notes.size(); ++i) {
-        const auto& region = regions[i];
-        if (region.weight == 0)
-            continue;
-        const double centre = region.sum / region.weight;
-        // Reject a jump between incompatible positions instead of inventing a
-        // hand in the middle. Allow about two frets of tracking scatter.
-        if (region.sumSquares / region.weight - centre * centre <= 4.0)
-            notes[i].hand = {centre, region.strongest};
+        if (hasContacts) {
+            for (std::size_t i = 0; i < fingers.size(); ++i)
+                note.hand.contacts[i] = consensus(fingers[i]);
+        } else if (weight > 0) {
+            // Legacy hand regions allow about two frets of tracking scatter.
+            const double centre = sum / weight;
+            if (sumSquares / weight - centre * centre <= 4.0)
+                note.hand = {centre, strongest};
+        }
     }
 }
 

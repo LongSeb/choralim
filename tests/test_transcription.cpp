@@ -169,6 +169,42 @@ TEST_CASE("Local hand regions distinguish E4 plucks without filling tracking gap
     }
 }
 
+TEST_CASE("Repeated fingertip locations resolve synthetic E4 attacks across a tracking gap",
+          "[transcription][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::vector<float> audio(toSamples(3.0));
+    addStringPluck(audio, profile, 2, 5, 0.2, 0.65, 0.16, kStandardPartials);
+    addStringPluck(audio, profile, 1, 0, 1.2, 1.65, 0.16, kStandardPartials);
+    addStringPluck(audio, profile, 3, 9, 2.2, 2.65, 0.16, kStandardPartials);
+
+    // Both poses have the same centre and frets. The contacted strings change.
+    const auto pose = [](double t, bool onB) {
+        cc::FretHint hint{t, 7, 0.95};
+        hint.contacts[0] = {5.1, 0.95, onB ? 2.1 : 4.1, 0.95};
+        hint.contacts[3] = {8.9, 0.95, onB ? 5.1 : 3.1, 0.95};
+        return hint;
+    };
+    std::array hints{pose(2.22, false), pose(0.22, true), pose(0.18, true), pose(2.18, false),
+                     pose(0.25, true), pose(2.25, false), pose(2.13, false)};
+    hints.back().contacts[3].fret = 5; // One bad frame during the shift.
+    const auto baseline = cc::transcribeGuitar(audio, profile);
+    const auto guided = cc::transcribeGuitar(audio, profile, {}, 0, hints);
+    REQUIRE(baseline.notes.size() == 3);
+    REQUIRE(guided.notes.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(guided.notes[i].note.pitchHz == baseline.notes[i].note.pitchHz);
+        CHECK(guided.notes[i].note.onsetSec == baseline.notes[i].note.onsetSec);
+    }
+    CHECK(guided.notes[0].position.stringNumber == 2);
+    CHECK(guided.notes[0].position.fret == 5);
+    CHECK(guided.notes[1].position.stringNumber == baseline.notes[1].position.stringNumber);
+    CHECK(guided.notes[1].position.confidence == baseline.notes[1].position.confidence);
+    CHECK(guided.notes[2].position.stringNumber == 3);
+    CHECK(guided.notes[2].position.fret == 9);
+    CHECK(std::abs(guided.notes[2].note.hand.contacts[3].fret - 8.9) < 0.01);
+}
+
 TEST_CASE("Unusable hand samples leave audio-only notes and alternatives unchanged",
           "[transcription][fret-hints]")
 {
@@ -204,6 +240,13 @@ TEST_CASE("Unusable hand samples leave audio-only notes and alternatives unchang
     checkUnchanged({});
     checkUnchanged(invalid);
     checkUnchanged(conflict);
+    std::array frames{cc::FretHint{0.18, 5, 1}, cc::FretHint{0.22, 5, 1}};
+    frames[0].contacts[0] = {nan, 1};
+    frames[1].contacts[0] = {5, 0.34};
+    checkUnchanged(frames);
+    frames[0].contacts[0] = {3, 1};
+    frames[1].contacts[0] = {10, 1};
+    checkUnchanged(frames);
 }
 
 TEST_CASE("Hand observations cannot trigger a note or redirect a selected string",
@@ -586,6 +629,18 @@ TEST_CASE("A hand region can resolve a neural string ambiguity without changing 
     CHECK(after.note.pitchHz == before.note.pitchHz);
     for (std::size_t slot = 0; slot < cc::kFretSlots; ++slot)
         CHECK(std::abs((*after.note.fretPrior)[slot] - (*before.note.fretPrior)[slot]) < 1e-4);
+
+    // The D3 at E10 matches the region. The index finger puts D3 at A5.
+    std::array frames{cc::FretHint{0.18, 10, 0.93}, cc::FretHint{0.22, 10, 0.94}};
+    for (auto& frame : frames) {
+        frame.contacts[0] = {5, 0.95, 5.1, 0.9};
+        frame.contacts[3] = {10, 0.95, 2, 0.9};
+    }
+    const auto fingers = cc::transcribeGuitar(audio, profile, CHORALIM_STANDARD_MODEL, 0, frames);
+    REQUIRE(fingers.notes.size() == baseline.notes.size());
+    CHECK(fingers.notes.front().position.stringNumber == 5);
+    CHECK(fingers.notes.front().position.fret == 5);
+    CHECK(fingers.notes.front().note.pitchHz == before.note.pitchHz);
 }
 
 TEST_CASE("Standard model ignores unmeasured string stiffness and tone when placing a phrase",

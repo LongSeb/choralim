@@ -1,0 +1,46 @@
+# Video transcription in the studio preview
+
+## Compare two takes
+
+1. In **Record**, start a new take, choose **Import** and select a local H.264 MP4 with sound. Choose **All strings** and check the tuning. Choose **Transcribe** without a map for the audio baseline.
+2. In another new take, import the same movie. Scrub to an unobstructed frame and choose **Map neck**. Pick two widely separated visible fret wires, starting with the lower number. The nut is zero. On each wire, mark the high string first and the low string second. Check the grid against the inlays, then choose **Apply**. A cropped headstock is fine. The optional two-centre shortcut estimates frets only.
+3. For extra review, open **OpenAI…** before choosing **Transcribe**. Pick either of the options below, or leave review off. When a JSON file includes a neck map it replaces your manual map for that import.
+4. Play the result in the split or overlay performance panel. **Hand** shows or hides the joint traces. The lens button toggles a magnified crop when the panel has room. A dash indicates missing evidence. Compare placements by pitch and attack time. Check a pause, seek, loop, take switch and a trimmed passage.
+5. Save the movie separately. Projects preserve the recording and edited tab. The video, analysis frames and review settings stay outside the project.
+
+## Two ways to use OpenAI on Mac
+
+- **Use local annotations** reads a JSON file of timed contacts up to 2 MiB. Nothing is sent. Pair a file with the exact movie used to produce it, including the same start time, rotation and crop.
+- **Send frames for this movie only** requires a separate API key. Use **Add API key…** in the native Mac prompt for the current session or supply `OPENAI_API_KEY` at launch. Adding a key does not authorize a review. Choose the send option, apply it and then select **Transcribe**. The [Responses client](../../app/src/OpenAIHandReview.mm) defaults to [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra). Set `CHORALIM_OPENAI_MODEL` before launch to change the model. It must support image input and strict structured output.
+
+The second option can incur API charges. Up to 32 sampled JPEG images, a string count and any neck geometry go directly to OpenAI in batches of eight. Frames can include faces and background details. Choralim selects likely attacks locally and sends no audio, filenames, camera previews or recording timestamps. Requests set `store` to false. Review [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data) before sharing sensitive footage. A network or validation failure discards the remote results and leaves local analysis available. Camera takes always stay local.
+
+## What the estimates mean
+
+The Apple silicon ONNX build uses [two local models](../../models/hands/README.md) to find a palm and 21 landmarks. For a mapped movie it samples up to 15 frames per second on a worker. The four corners define a perspective grid. Small patches along the neck estimate camera and instrument movement. The player uses the presented video clock for the overlay and interpolates only short gaps. Without a neck map, OpenAI review can supply sparse placements but there is no continuous skeleton. Windows supports video with audio-based transcription.
+
+The [solver](../../core/libchoralim-core/src/fretboard_solver.cpp) considers only positions compatible with a detected pitch. It weighs contacts within 120 ms of the attack and assigns each fingertip to at most one note per chord. Reviewed contacts take precedence over projected ones near the same time. A visible hand cannot establish string pressure, muting, or whether an audible note came from a backing track. Uncertain estimates, obscured thumbs, bends, motion blur and camera cuts need manual review. Single-string mode keeps the selected string.
+
+## Local file format
+
+Use movie seconds, normalized coordinates from the upper left and numbered strings from high to low. Points run high then low on the first wire and high then low on the last wire. Finger numbers 1 through 4 mean index through little finger. Use string 0 for unknown. This example illustrates the format only.
+
+```json
+{
+  "neck": {
+    "firstFret": 5, "lastFret": 17, "timeSec": 0.1,
+    "points": [
+      {"x": 0.10, "y": 0.78}, {"x": 0.11, "y": 0.71},
+      {"x": 0.62, "y": 0.83}, {"x": 0.61, "y": 0.76}
+    ]
+  },
+  "observations": [
+    {"timeSec": 0.5, "contacts": [
+      {"finger": 1, "fret": 8, "confidence": 0.88, "stringNumber": 3, "stringConfidence": 0.8},
+      {"finger": 3, "fret": 10, "confidence": 0.64, "stringNumber": 0}
+    ]}
+  ]
+}
+```
+
+The desktop also accepts a bare observations array. For a repeatable offline check, build the [Mac probe](../../tools/video/build.sh) with JUCE and ONNX Runtime, then run `build/video-proof/probe movie.mp4 review.json hints.json frames.json`. The probe never calls the API. Use `choralim-cli transcribe --input mono.wav --model models/standard.onnx --fret-hints hints.json` to score matching audio. Compare against a second run without the hints. Agreement with the same annotations used for inference measures whether the solver follows them. Independent accuracy needs held-out fingerings.

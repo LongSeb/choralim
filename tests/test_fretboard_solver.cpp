@@ -142,6 +142,63 @@ TEST_CASE("Hand position nudges ambiguous stops but preserves decisive neural ev
     CHECK(solve().position.stringNumber == 1);
 }
 
+TEST_CASE("Finger and string evidence disambiguate E4 while preserving a supported open E",
+          "[fretboard][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    auto options = twoE4Positions();
+    options.maxFret = 9;
+    std::array notes{noteAt(64)};
+    auto& note = notes.front();
+    const auto solve = [&] { return cc::solveFretboard(notes, profile, options).front().position; };
+    prefer(note, 1, 0);
+    note.hand = {5, 1};
+    auto& fingers = note.hand.contacts;
+    fingers[0] = {5, 1};
+    CHECK(solve().stringNumber == 1);
+    fingers[0] = {5, 1, 2.1, 0.9};
+    CHECK(solve().stringNumber == 2);
+    // The index is on D. The ring finger supplies the E4 on G.
+    fingers[0] = {5, 1, 4, 1};
+    fingers[2] = {9.1, 1, 2.9, 1};
+    CHECK(solve().stringNumber == 3);
+    CHECK(solve().fret == 9);
+    // Even one sparse review can counter a strong low-position prior.
+    fingers[2] = {9, .72, 3, .82};
+    CHECK(solve().stringNumber == 3);
+    fingers[2].stringConfidence = .45;
+    CHECK(solve().stringNumber == 1);
+    fingers[2].stringConfidence = 0;
+    CHECK(solve().stringNumber == 1);
+    fingers[2].stringConfidence = std::numeric_limits<double>::quiet_NaN();
+    CHECK(solve().stringNumber == 1);
+}
+
+TEST_CASE("A single visible fingertip cannot explain both G3 and E4 in a chord",
+          "[fretboard][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    const auto options = twoE4Positions();
+    std::array notes{noteAt(55), noteAt(64)};
+    prefer(notes[0], 3, 0);
+    prefer(notes[1], 1, 0);
+    (*notes[0].fretPrior)[3 * 25 + 5] = 0.15f; // G3 at D5
+    (*notes[1].fretPrior)[1 * 25 + 5] = 0.30f; // E4 at B5
+    for (auto& note : notes)
+        note.hand.contacts[0] = {5, 1};
+    const auto one = cc::solveFretboard(notes, profile, options);
+    REQUIRE(one.size() == 2);
+    CHECK(one[0].position.fret == 0);
+    CHECK(one[1].position.fret == 5);
+
+    for (auto& note : notes)
+        note.hand.contacts[1] = {5, 1};
+    const auto two = cc::solveFretboard(notes, profile, options);
+    REQUIRE(two.size() == 2);
+    CHECK(two[0].position.fret == 5);
+    CHECK(two[1].position.fret == 5);
+}
+
 TEST_CASE("Fretboard alternatives come from legal simultaneous voicings", "[fretboard]")
 {
     const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});

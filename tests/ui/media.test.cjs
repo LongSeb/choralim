@@ -25,6 +25,11 @@ function studio(t, respond, options = {}) {
   window.setTimeout = (callback, delay) => { timer = { callback, delay }; return timer; };
   window.clearTimeout = token => { if (timer === token) timer = null; };
   window.Blob = Blob;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new window.Event("close"));
+  };
   window.eval(script);
 
   function render(take = state, locked = busy, selected = string) {
@@ -55,6 +60,13 @@ function studio(t, respond, options = {}) {
   return {
     ...media, render, window, el, calls, videos, frames, announcements, updates,
     mark(value) { neck = value; },
+    async attach(content, size = Buffer.byteLength(content), name = "hand.json") {
+      const input = el("Annotations");
+      const text = typeof content === "function" ? content : async () => content;
+      Object.defineProperty(input, "files", { configurable: true, value: [{ name, size, text }] });
+      input.dispatchEvent(new window.Event("change", { bubbles: true }));
+      await settle();
+    },
     mode: () => mode, timer: () => timer, actions: () => calls.map(c => c.action),
     async tick() {
       assert.equal(timer.delay, 100);
@@ -66,6 +78,148 @@ function studio(t, respond, options = {}) {
     async click(id) { el(id).click(); await settle(); }
   };
 }
+
+function movieStudio(t, options, info = {}) {
+  return studio(t, ({ action }) => {
+    if (action === "choose") return clip;
+    if (action === "chunk") return chunk(1, 2, 3, 4, 5);
+    if (action === "import") return { ok: true, take: ready };
+    if (action === "info") return { ...clip, ...info };
+    if (action === "reviewKey") return { ok: true, available: true };
+    return { ok: true, ready: true };
+  }, { openAIModel: "test-model", openAIAvailable: true, ...options });
+}
+
+test("OpenAI review needs a model and per-movie consent, with no manual mapping required", async t => {
+  const legacy = movieStudio(t, { openAIModel: undefined });
+  await legacy.click("Import");
+  assert.equal(legacy.el("OpenAI"), null);
+
+  const ui = movieStudio(t, { tracking: false }, { review: "OpenAI reviewed 8 frames.", warning: "Partial tracking" });
+  assert.equal(ui.el("OpenAI").hidden, true);
+  ui.mark(null);
+  await ui.click("Import");
+  assert.equal(ui.el("OpenAI").hidden, false);
+  await ui.click("OpenAI");
+  const dialog = ui.window.document.querySelector("dialog[open]");
+  for (const phrase of ["Study.mp4", "32 JPEG frames", "fretboard coordinates", "directly to the OpenAI API",
+    "test-model", "faces", "No audio", "API charges"]) assert.ok(dialog.textContent.includes(phrase), phrase);
+  assert.equal(ui.el("ReviewOff").checked, true);
+  await ui.click("ReviewAPI");
+  await ui.click("ReviewCancel");
+  await ui.click("OpenAI");
+  assert.equal(ui.el("ReviewAPI").checked, false);
+  await ui.click("ReviewAPI");
+  await ui.click("ReviewApply");
+  assert.match(ui.el("MediaNote").textContent, /send frames to OpenAI/);
+  assert.deepEqual(ui.actions(), ["choose", "chunk"]);
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.calls[2], { action: "import", singleString: 0, neck: null, openAI: true });
+  assert.match(ui.announcements.at(-1), /OpenAI reviewed 8 frames.*Partial tracking/);
+  assert.equal(ui.el("OpenAI").hidden, true);
+
+  ui.render(empty);
+  await ui.click("Import");
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.calls.filter(c => c.action === "import").at(-1), { action: "import", singleString: 0, neck: null });
+});
+
+test("Without an API key, local observations still import with the current manual mapping", async t => {
+  const ui = movieStudio(t, { openAIAvailable: false });
+  await ui.click("Import");
+  await ui.click("OpenAI");
+  assert.equal(ui.el("ReviewAPI").disabled, true);
+  assert.match(ui.window.document.querySelector("dialog").textContent, /OPENAI_API_KEY/);
+  const annotations = [{ timeSec: 0.1, contacts: [{ finger: 1, fret: 5, stringNumber: 2, confidence: 0.9 }] }];
+  await ui.attach(JSON.stringify(annotations), 2 * 1024 * 1024);
+  await ui.click("ReviewApply");
+  assert.match(ui.el("MediaNote").textContent, /Local annotations.*hand.json/);
+  assert.deepEqual(ui.actions(), ["choose", "chunk"]);
+  await ui.click("Transcribe");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls[2])), { action: "import", singleString: 0, neck: line, annotations });
+});
+
+test("A local file replaces API consent and supplies a neck map only for its own import", async t => {
+  const ui = movieStudio(t);
+  await ui.click("Import");
+  await ui.click("OpenAI");
+  await ui.click("ReviewAPI");
+  await ui.click("ReviewApply");
+  await ui.click("OpenAI");
+  const neck = { ...line, x0: 0.25 };
+  await ui.attach(JSON.stringify({ neck, observations: [] }));
+  assert.equal(ui.el("ReviewAPI").checked, false);
+  await ui.click("ReviewApply");
+  await ui.click("Transcribe");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls[2])), { action: "import", singleString: 0, neck, annotations: [] });
+  ui.render(empty);
+  await ui.click("Camera");
+  assert.equal(ui.el("OpenAI").hidden, true);
+  assert.deepEqual({ ...ui.recordFields() }, { camera: true, neck: line });
+});
+
+test("Invalid files block Apply and oversized files are rejected before reading", async t => {
+  const ui = movieStudio(t);
+  await ui.click("Import");
+  await ui.click("OpenAI");
+  let reads = 0;
+  for (const size of [0, -1, NaN, 2 * 1024 * 1024 + 1]) {
+    await ui.attach(() => { reads++; return "[]"; }, size);
+    assert.equal(ui.el("ReviewApply").disabled, true);
+    assert.match(ui.window.document.querySelector('[role="status"]').textContent, /2 MiB/);
+  }
+  assert.equal(reads, 0);
+  for (const content of ["{", "null", "{}", '{"observations":42}', '{"observations":[],"neck":[]}']) {
+    await ui.attach(content);
+    assert.equal(ui.el("ReviewApply").disabled, true);
+  }
+  await ui.click("ReviewOff");
+  await ui.click("ReviewApply");
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.calls[2], { action: "import", singleString: 0, neck: line });
+});
+
+test("Review can be turned off or discarded before Transcribe without carrying over consent", async t => {
+  const ui = movieStudio(t);
+  for (const discard of [true, false]) {
+    await ui.click("Import");
+    await ui.click("OpenAI");
+    assert.equal(ui.el("ReviewOff").checked, true);
+    await ui.click("ReviewAPI");
+    await ui.click("ReviewApply");
+    if (discard) await ui.click("CancelImport");
+  }
+  await ui.click("OpenAI");
+  assert.equal(ui.el("ReviewAPI").checked, true);
+  await ui.click("ReviewOff");
+  await ui.click("ReviewApply");
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.calls.filter(c => c.action === "import"), [{ action: "import", singleString: 0, neck: line }]);
+});
+
+test("Replacing a file or leaving movie review invalidates unfinished reads", async t => {
+  const ui = movieStudio(t);
+  await ui.click("Import");
+  await ui.click("OpenAI");
+  let finish, late;
+  await ui.attach(() => new Promise(resolve => { finish = resolve; }), 2);
+  assert.equal(ui.el("ReviewApply").disabled, true);
+  await ui.attach("[]", 2, "current.json");
+  finish("{}");
+  await settle();
+  assert.equal(ui.el("ReviewApply").disabled, false);
+  assert.match(ui.window.document.querySelector('[role="status"]').textContent, /current.json/);
+  await ui.attach(() => new Promise(resolve => { late = resolve; }), 2);
+  ui.render({ phase: "ready", takeId: 9, hasVideo: false });
+  await settle();
+  assert.equal(ui.window.document.querySelector("dialog[open]"), null);
+  ui.render(empty);
+  await ui.click("Import");
+  late("[]");
+  await settle();
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.calls.find(c => c.action === "import"), { action: "import", singleString: 0, neck: line });
+});
 
 test("Audio-only sessions issue no media requests until Import and never request video data", async t => {
   const result = { phase: "transcribing", takeId: 2 };
@@ -296,4 +450,17 @@ test("Leaving the page releases live preview resources without disabling an acti
     assert.ok(!ui.timer());
     assert.equal(ui.videos.at(-1)[0], null);
   }
+});
+
+test("Native session key setup does not authorize a movie upload", async t => {
+  const ui = movieStudio(t, { openAIAvailable: false, openAIKeyPrompt: true });
+  await ui.click("Import");
+  await ui.click("OpenAI");
+  await ui.click("ReviewKey");
+  assert.deepEqual(ui.calls.at(-1), { action: "reviewKey" });
+  assert.equal(ui.el("ReviewAPI").disabled, false);
+  assert.equal(ui.el("ReviewOff").checked, true);
+  await ui.click("ReviewApply");
+  await ui.click("Transcribe");
+  assert.equal(ui.calls.find(r => r.action === "import").openAI, undefined);
 });

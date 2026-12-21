@@ -16,7 +16,7 @@ Listen for the highlighted F♯ in the [interactive example](https://longseb.git
 
 ## Studio preview · unreleased
 
-- In **Record**, choose **Import** to transcribe local audio or a movie. On Mac, use **Map neck** to mark the nut or a visible fret and then fret 12. Local hand tracking helps choose a string for pitches the audio model already detected. It works best with a stationary camera and a clear view of the fretting hand.
+- In **Record**, choose **Import** to transcribe local audio or a movie. On Apple silicon, select **Map neck** and mark both outer strings on two visible fret wires for 21-point hand tracking. On Mac, **OpenAI…** accepts local annotations or an optional per-movie API review. Only the latter sends frames and can incur charges. See the [video guide and privacy details](docs/qa/HAND_TRACKING.md).
 - Enable **Camera** before recording to capture silent video alongside guitar audio. Save the movie separately before closing. Project files keep audio and tab. Windows camera recording needs WebView2 camera support and uses audio-only transcription.
 - Switch on monitoring with VST3 effects before recording to keep stereo playback with your tone. Transcription and WAV export use dry DI. Missing effect returns and oversized takes fall back to DI.
 - Open **Layout** in Record or Tablature to choose visible panels, dock position and size. Use the performance panel for live pitch, synchronized video and the overlay.

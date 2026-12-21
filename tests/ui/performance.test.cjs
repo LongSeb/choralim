@@ -139,6 +139,130 @@ test("Muted video follows the source clock, holds at boundaries and defers seeks
   assert.equal(movie.getAttribute("src"), null);
 });
 
+function decoder(movie) {
+  const writes = [];
+  const media = { time: 0, seeking: false, writes };
+  Object.defineProperties(movie, {
+    readyState: { value: 4 },
+    seeking: { get: () => media.seeking },
+    currentTime: { get: () => media.time, set(value) { writes.push(value); media.time = value; } }
+  });
+  return media;
+}
+
+test("Delayed startup, duplicate telemetry and clock jitter do not repeatedly seek or restart video", async t => {
+  const { view, movie, loaded, events, w, tick } = setup(t);
+  const media = decoder(movie);
+  const audioTracks = [{ enabled: true }, { enabled: false }];
+  Object.defineProperty(movie, "audioTracks", { value: audioTracks });
+  const play = movie.play;
+  let release;
+  movie.play = () => { play(); return new Promise(resolve => { release = resolve; }); };
+  view.layout("split");
+  view.video(new w.Blob());
+  const stamp = (time, sourceSec = time) =>
+    view.update({ ...take, positionSec: time, sourceSec, playing: true });
+  stamp(1);
+  loaded();
+  movie.dispatchEvent(new w.Event("loadeddata"));
+  assert.ok(movie.muted && audioTracks.every(track => !track.enabled));
+  for (let i = 1; i <= 30; ++i) {
+    tick(34);
+    stamp(1 + 0.034 * i);
+  }
+  assert.deepEqual(media.writes, [1]);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  // A sustained 300 ms decoder delay can be corrected once it stabilizes.
+  for (let i = 1; i <= 10; ++i) {
+    tick(34);
+    const time = 2.02 + 0.034 * i;
+    media.time = time - 0.3;
+    stamp(time);
+  }
+  assert.equal(media.writes.length, 2);
+  assert.ok(media.writes[1] > 2.2 && media.writes[1] < 2.4);
+  for (let i = 1; i <= 120; ++i) {
+    tick(34);
+    const time = 2.36 + 0.034 * i;
+    media.time = time + 0.04 * Math.sin(i);
+    if (i % 20 < 16) stamp(time);
+    else stamp(2.36 + 0.034 * (i - i % 20 + 15));
+  }
+  assert.equal(media.writes.length, 2);
+  assert.deepEqual(events, ["play"]);
+  tick(34);
+  stamp(6.474, 6.6); // short splice, even though the timeline is continuous
+  assert.deepEqual(media.writes.slice(2), [6.6]);
+});
+
+test("A video ending before the last audio block stays on the final frame", async t => {
+  const { view, movie, loaded, events, w, tick } = setup(t);
+  view.layout("split");
+  view.video(new w.Blob());
+  const play = positionSec => view.update({ ...take, playing: true, positionSec });
+  play(9.92);
+  loaded();
+  await new Promise(resolve => setImmediate(resolve));
+  movie.currentTime = 10;
+  Object.defineProperty(movie, "ended", { get: () => movie.currentTime === 10 });
+  movie.pause();
+  tick(34);
+  play(9.954);
+  assert.deepEqual(events, ["play", "pause"]);
+  play(0);
+  assert.deepEqual(events, ["play", "pause", "play"]);
+});
+
+test("Slow decoder coalesces scrubs, ignores parked snapshots and cancels stale seeks when hidden", t => {
+  const { view, movie, loaded, w } = setup(t);
+  const media = decoder(movie);
+  const scrub = sourceSec => view.update({ ...take, sourceSec });
+  const seeked = () => { media.seeking = false; movie.dispatchEvent(new w.Event("seeked")); };
+  view.layout("overlay");
+  view.video(new w.Blob());
+  scrub(2);
+  loaded();
+  media.seeking = true;
+  for (const time of [6, 4, 3, 7]) scrub(time);
+  assert.deepEqual(media.writes, [2]);
+  seeked();
+  media.time = 6.98; // keyframe rounding
+  scrub(7);
+  assert.deepEqual(media.writes, [2, 7]);
+  media.seeking = true;
+  scrub(1);
+  view.layout("hidden");
+  seeked();
+  assert.deepEqual(media.writes, [2, 7]);
+  view.layout("overlay");
+  assert.deepEqual(media.writes, [2, 7, 1]);
+});
+
+test("The hand overlay follows a single video frame callback chain and stops on pause", t => {
+  const { view, movie, loaded, w, find } = setup(t);
+  let serial = 0;
+  const callbacks = new Map();
+  movie.requestVideoFrameCallback = fn => { callbacks.set(++serial, fn); return serial; };
+  movie.cancelVideoFrameCallback = id => callbacks.delete(id);
+  view.layout("overlay");
+  view.video(new w.Blob(), 0.5, [{ timeSec: 2, fret: 8, confidence: 0.95 }]);
+  loaded();
+  const state = { ...take, playing: true, sourceSec: 2 };
+  view.update(state);
+  view.update(state);
+  assert.deepEqual([...callbacks.keys()], [1]);
+  const fn = callbacks.get(1);
+  callbacks.delete(1);
+  view.update({ ...state, sourceSec: 2.45, positionSec: 1.45 });
+  fn(33, { mediaTime: 1.51 });
+  assert.equal(find(".perf-hand").textContent, "Hand ≈ fret 8");
+  assert.equal(find(".perf-hand").hidden, false);
+  assert.deepEqual([...callbacks.keys()], [2]);
+  view.update({ ...state, playing: false });
+  assert.equal(callbacks.size, 0);
+});
+
 test("Camera mapping freezes the frame and normalizes clicks within the displayed image", t => {
   const { view, find, map, target, w, click, key } = setup(t);
   view.layout("split");
@@ -147,6 +271,7 @@ test("Camera mapping freezes the frame and normalizes clicks within the displaye
   Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 225 } });
   img.dispatchEvent(new w.Event("load"));
   map.click();
+  find(".neck-mode").value = "quick";
   view.preview("BBBB");
   assert.equal(img.src, "data:image/jpeg;base64,AAAA");
   assert.equal(w.document.activeElement, target);
@@ -181,6 +306,7 @@ test("Keyboard mapping pauses playback, then shows only nearby hand estimates on
   const play = sourceSec => view.update({ ...take, playing: true, sourceSec });
   play(4);
   map.click();
+  find(".neck-mode").value = "quick";
   assert.ok(movie.paused);
   target.click();
   key("ArrowLeft");
@@ -224,16 +350,17 @@ test("A visible reference fret recovers a cropped nut using equal-tempered fret 
   view.layout("split");
   view.video(blob);
   loaded();
-  const origin = find("select");
+  const origin = find(".perf-origin");
   for (const fret of [5, 7, 9]) {
     map.click();
-    assert.equal(origin.hidden, false);
+    find(".neck-mode").value = "quick";
+    assert.equal(origin.parentElement.hidden, false);
     origin.value = String(fret);
     origin.dispatchEvent(new w.Event("change"));
     // A diagonal neck with the nut cropped to the left of the frame.
     const ratio = 2 * (1 - 2 ** (-fret / 12));
     click(50 + 400 * (-0.25 + ratio), 75 + 225 * (0.2 + ratio * 0.4));
-    assert.ok(origin.hidden);
+    assert.ok(origin.parentElement.hidden);
     click(350, 210);
     const neck = view.neck();
     assert.ok(Math.abs(neck.x0 + 0.25) < 1e-12);
@@ -246,6 +373,7 @@ test("A visible reference fret recovers a cropped nut using equal-tempered fret 
   loaded();
   map.click();
   assert.equal(origin.value, "0");
+  find(".neck-mode").value = "quick";
   origin.value = "11";
   click(50, 75);
   click(450, 300);

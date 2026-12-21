@@ -197,7 +197,56 @@ Fretboard makeFretboard(const GuitarProfile& profile, const SolverOptions& optio
 struct Candidate {
     int slot;
     double score;
+    std::array<double, FretContacts{}.size()> bonuses{};
 };
+
+bool hasContacts(const NoteObservation& note)
+{
+    return std::ranges::any_of(note.hand.contacts, [](const auto& c) {
+        return c.confidence != 0 || c.fret != 0;
+    });
+}
+
+// Only audio-compatible positions get here. A contact near a fret can offset
+// the low-position preference. If the same pitch is available on an open
+// string, require evidence across the neck to outweigh a strong open prior.
+double contactBonus(const FretContact& c, int stringNumber, int fret, double positionCost,
+                    int stringCount, bool openPossible)
+{
+    if (fret == 0 || !(c.fret > 0 && c.fret <= fretSlotsPerString - 1 && c.confidence > 0
+                      && c.confidence <= 1) || std::abs(fret - c.fret) > 2)
+        return 0;
+    const double support = c.confidence * std::exp(-0.5 * square((fret - c.fret) / 0.8));
+    const double fretOnly = openPossible ? 2.5 : 4.0;
+    double weight = 0, match = 0;
+    if (c.stringNumber >= 1 && c.stringNumber <= stringCount && probability(c.stringConfidence)) {
+        weight = c.stringConfidence;
+        match = std::exp(-0.5 * square((stringNumber - c.stringNumber) / 0.65));
+    }
+    // A clearly identified stop can overcome the neural floor (~6.9 nats)
+    // and a position change. Keep projected, uncertain string lanes weak.
+    const auto precise = std::clamp((weight - .5) / .25, 0., 1.);
+    const auto reward = std::lerp(4., 18., precise);
+    return support * std::lerp(fretOnly + positionCost, match * (reward + positionCost), weight);
+}
+
+// Maximum-weight matching between chord notes and the four tracked fingers.
+// Each tip contributes to at most one attack, even for a possible barre.
+// Descending masks ensure that each note also uses at most one tip.
+double chordBonus(std::span<const Candidate* const> selected)
+{
+    constexpr unsigned masks = 1u << FretContacts{}.size();
+    std::array<double, masks> best{};
+    for (const auto* note : selected) {
+        for (unsigned mask = masks - 1; mask > 0; --mask) {
+            for (unsigned bits = mask; bits; bits &= bits - 1) {
+                const auto finger = std::countr_zero(bits);
+                best[mask] = std::max(best[mask], best[mask ^ (1u << finger)] + note->bonuses[finger]);
+            }
+        }
+    }
+    return best.back();
+}
 
 double pitchErrorCents(double log2Hz, const PositionModel& model)
 {
@@ -253,6 +302,12 @@ std::vector<Candidate> makeCandidates(const NoteObservation& note, std::size_t i
         return std::min(0.5 * square(standardizedError), options.maxEvidencePenalty);
     };
 
+    const bool useContacts = hasContacts(note);
+    bool openPossible = false;
+    if (useContacts) {
+        for (int string = 0; string < board.stringCount; ++string)
+            openPossible |= matchesPitch(pitchErrorCents(log2Hz, board.positions[string * fretSlotsPerString]), options);
+    }
     std::vector<Candidate> candidates;
     for (int string = 0; string < board.stringCount; ++string) {
         for (int fret = 0; fret <= options.maxFret; ++fret) {
@@ -288,7 +343,7 @@ std::vector<Candidate> makeCandidates(const NoteObservation& note, std::size_t i
             if (options.style == PlayerStyle::OpenPosition)
                 positionCost = 0.08 * fret + 0.28 * std::max(0, fret - 4);
             const auto& hand = note.hand;
-            if (hand.confidence > 0 && probability(hand.confidence) && nonnegative(hand.centre)
+            if (!useContacts && hand.confidence > 0 && probability(hand.confidence) && nonnegative(hand.centre)
                 && hand.centre <= fretSlotsPerString - 1) {
                 // A hand spans several frets. Blend away the generic low-fret
                 // preference only near it. Even a perfect match is worth at
@@ -298,6 +353,12 @@ std::vector<Candidate> makeCandidates(const NoteObservation& note, std::size_t i
             }
             cost += positionCost;
             candidates.push_back({slot, -cost});
+            if (useContacts) {
+                auto& candidate = candidates.back();
+                for (std::size_t i = 0; i < hand.contacts.size(); ++i)
+                    candidate.bonuses[i] = contactBonus(hand.contacts[i], string + 1, fret, positionCost,
+                                                        board.stringCount, openPossible);
+            }
         }
     }
 
@@ -340,6 +401,8 @@ Group makeGroup(std::span<const NoteObservation> notes, std::size_t first,
     for (std::size_t i = 0; i < group.size; ++i)
         candidates[i] = makeCandidates(notes[first + i], first + i, board, options);
 
+    const bool useContacts = std::ranges::any_of(notes.subspan(first, group.size), hasContacts);
+    std::array<const Candidate*, stringSlots> selected{};
     Voicing current;
     const auto enumerate = [&](auto&& self, std::size_t i, VoicingMask mask,
                                double score, int stringSum) -> void {
@@ -349,6 +412,8 @@ Group makeGroup(std::span<const NoteObservation> notes, std::size_t first,
                                            "Chord exceeds maxVoicingsPerGroup");
             }
             current.score = score;
+            if (useContacts)
+                current.score += chordBonus({selected.data(), group.size});
             current.meanString = stringSum / static_cast<double>(group.size);
             group.voicings.push_back(current);
             return;
@@ -359,6 +424,7 @@ Group makeGroup(std::span<const NoteObservation> notes, std::size_t first,
             if (!next)
                 continue;
             current.slots[i] = candidate.slot;
+            selected[i] = &candidate;
             self(self, i + 1, *next, score + candidate.score, stringSum + candidate.slot / fretSlotsPerString);
         }
     };
