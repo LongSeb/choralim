@@ -1,5 +1,11 @@
 # Video transcription in the studio preview
 
+## Work offline
+
+Use **Import**, check the detected neck and select **Transcribe**. The Apple silicon preview runs the separator, 21-point hand tracker and pitch analysis on the Mac. No account or API key is needed. If detection fails, map the neck manually for finger tracking. Without a map the audio still transcribes.
+
+To build the Mac app without the online reviewer, add `-DCHORALIM_ENABLE_OPENAI_REVIEW=OFF` when configuring the ONNX build with CMake. This excludes the network client and key prompt and leaves local JSON import available. The standard build includes the optional reviewer and defaults to on-device analysis for each movie.
+
 ## Playing over a backing track
 
 In the standalone ONNX builds, choose a tuning, leave **All strings** selected and import a movie. The **Part** menu controls what the worker hears. Playback always uses the original take.
@@ -19,7 +25,7 @@ Use a fresh movie import with **All strings** and **Auto**, or choose **Lead + b
 
 A mark such as **15b** means the string started at fret 15. For a two-semitone bend on the high E string, the fret stays at 15 while **Bend pitch** can rise from G5 to A5 and fall back to G5. The trace samples the audio roughly every 21 ms. Gaps indicate an unclear period. The bend amount describes the detected rise over the note. A fresh pick can start a new note on the same fret. Use **B** on the selected note to correct the technique marker.
 
-Automatic bend detection targets continuous upward movements of one to three semitones in lead mode. Very fast bends, fractional bends, pre-bends, obscured fingertips and slides without usable video remain difficult. Saved projects keep the **b** technique. The measured curve, interval, finger identity and video belong to the current analysis session. MIDI export retains the base note without pitch-wheel automation.
+In lead mode, Choralim checks for short bends, quarter-tone pushes, releases and repeated rises on one fret. When a string is bent before the pick, sideways motion of the same fingertip can help identify the release. A resting finger alone cannot confirm a bend. Check fast rises into a unison, vibrato, obscured fingers and slides by ear. A second rise in the trace may belong to the same pick. Saved projects keep the **b** technique. The measured curve, interval, finger identity and video belong to the current analysis session. MIDI export retains the base note without pitch-wheel automation.
 
 ## Find and adjust the fretboard
 
@@ -37,20 +43,20 @@ Check the initial alignment in the camera preview. After recording, use **New ca
 
 1. In **Record**, start a new take, choose **Import** and select a local H.264 MP4 with sound. Choose **All strings** and check the tuning. After detection finishes, choose **Forget map** if a grid appeared. Choose **Transcribe** for the audio baseline.
 2. In another new take, import the same movie. Use the automatic grid or adjust it with **Edit neck**. For a manual map, clear the existing grid, scrub to an unobstructed frame and choose **Map neck**. Pick two widely separated visible fret wires, starting with the lower number. The nut is zero. On each wire, mark the high string first and the low string second. Check the grid against the inlays, then choose **Apply**. A cropped headstock is fine. The optional two-centre shortcut estimates frets only.
-3. For extra review, open **OpenAI…** before choosing **Transcribe**. Pick either of the options below, or leave review off. When a JSON file includes a neck map it replaces your manual map for that import.
+3. For extra review, open **Review…** before choosing **Transcribe**. Leave **Analyze on this device** selected for normal use. When a JSON file includes a neck map it replaces your manual map for that import.
 4. Play the result in the split or overlay performance panel. **Hand** shows or hides the joint traces. The lens button toggles a magnified crop when the panel has room. A dash indicates missing evidence. Compare placements by pitch and attack time. Check a pause, seek, loop, take switch and a trimmed passage.
 5. Save the movie separately. Projects preserve the recording and edited tab. The video, analysis frames and review settings stay outside the project.
 
-## Two ways to use OpenAI on Mac
+## Optional video review on Mac
 
 - **Use local annotations** reads a JSON file of timed contacts up to 2 MiB. Nothing is sent. Pair a file with the exact movie used to produce it, including the same start time, rotation and crop.
-- **Send frames for this movie only** requires a separate API key. Use **Add API key…** in the native Mac prompt for the current session or supply `OPENAI_API_KEY` at launch. Adding a key does not authorize a review. Choose the send option, apply it and then select **Transcribe**. The [Responses client](../../app/src/OpenAIHandReview.mm) defaults to [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra). Set `CHORALIM_OPENAI_MODEL` before launch to change the model. It must support image input and strict structured output.
+- **Send frames for this movie only** appears only in builds with online review and requires a separate API key. Use **Add API key…** in the native Mac prompt for the current session or supply `OPENAI_API_KEY` at launch. Adding a key does not authorize a review. Choose the send option, apply it and then select **Transcribe**. The [Responses client](../../app/src/OpenAIHandReview.mm) defaults to [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra). Set `CHORALIM_OPENAI_MODEL` before launch to change the model. It must support image input and strict structured output.
 
 The second option can incur API charges. Up to 32 sampled JPEG images, a string count and any neck geometry go directly to OpenAI in batches of eight. Frames can include faces and background details. Choralim selects likely attacks locally and sends no audio, filenames, camera previews or recording timestamps. Requests set `store` to false. Review [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data) before sharing sensitive footage. A network or validation failure discards the remote results and leaves local analysis available. Camera takes always stay local.
 
 ## What the estimates mean
 
-The Apple silicon ONNX build uses [two local models](../../models/hands/README.md) to find a palm and 21 landmarks. For a mapped movie it samples up to 15 frames per second on a worker. The four corners define a perspective grid. Small patches along the neck estimate camera and instrument movement. The player uses the presented video clock for the overlay and interpolates only short gaps. Without a neck map, OpenAI review can supply sparse placements but there is no continuous skeleton. Windows supports video with audio-based transcription.
+The Apple silicon ONNX build uses [two local models](../../models/hands/README.md) to find a palm and 21 landmarks. For a mapped movie it samples up to 15 frames per second on a worker. If no usable hand is found on a registered neck, two overlapping crops get a second pass. A recovered hand needs at least two projected tips and an unambiguous pose with confidence of at least 0.8. The four corners define a perspective grid. Small patches along the neck estimate camera and instrument movement. The player uses the presented video clock for the overlay and interpolates only short gaps. Without a neck map, OpenAI review can supply sparse placements but there is no continuous skeleton. Windows supports video with audio-based transcription.
 
 The [solver](../../core/libchoralim-core/src/fretboard_solver.cpp) considers only positions compatible with a detected pitch. It normally weighs contacts within 120 ms of the attack and assigns each fingertip to at most one note per chord.
 

@@ -299,6 +299,9 @@ std::vector<NoteObservation> detectLeadLine(std::span<const float> audio,
                     cut = j;
                 }
             }
+            // A changing period also breaks coherence. A verified bend
+            // transition alone is not evidence of a second pick.
+            if (bendMarkers[cut].changing) continue;
             auto power = [&](std::size_t centre) {
                 double energy = 0;
                 for (const auto x : audio.subspan(centre - 640, 1280)) energy += static_cast<double>(x)*x;

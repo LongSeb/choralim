@@ -44,7 +44,8 @@
     choose.title = capabilities.video ? "Import audio or video" : "Import audio";
     const toggle = button(sources, "takeCamera", "Camera", toggleCamera);
     const model = typeof capabilities.openAIModel === "string" ? capabilities.openAIModel.trim() : "";
-    const review = model ? button(sources, "takeOpenAI", "OpenAI…", openReview) : null;
+    const review = model || capabilities.localAnnotations
+      ? button(sources, "takeOpenAI", "Review…", openReview) : null;
     if (review) review.setAttribute("aria-haspopup", "dialog");
     const transcribe = button(sources, "takeTranscribe", "Transcribe", () => importFile(pending));
     const cancel = button(sources, "takeCancelImport", "Cancel", () => discard(pending));
@@ -136,7 +137,8 @@
       if (pending?.stage === "review") {
         const choice = pending.review;
         message = pending.name + " · " + (choice?.openAI ? "Transcribe will send frames to OpenAI." :
-          choice ? "Local annotations · " + choice.name : "Video stays in this session.");
+          choice ? "Local annotations · " + choice.name :
+            capabilities.tracking ? "On-device analysis · No API key needed." : "Video stays in this session.");
         message += choice?.neck ? " Using the file’s neck map." : marking;
         if (part && !singleString) {
           if (part.value === "auto") message += " Auto isolates the lead, one note at a time. For chords, choose Guitar + backing.";
@@ -263,12 +265,12 @@
       dialog.setAttribute("aria-labelledby", "takeReviewTitle");
       dialog.setAttribute("aria-describedby", "takeReviewMovie");
       dialog.innerHTML = `
-        <h2 class="empty-stage-title" id="takeReviewTitle">OpenAI review</h2>
+        <h2 class="empty-stage-title" id="takeReviewTitle">Video review</h2>
         <p id="takeReviewMovie"><span></span>
           <span class="tracking">Check the detected fretboard before transcription to guide hand tracking.</span>
         </p>
         <label><input type="radio" name="review" id="takeReviewOff">
-          <span><strong>No extra review</strong></span>
+          <span><strong>Analyze on this device</strong></span>
         </label>
         <label><input type="radio" name="review" id="takeReviewAPI">
           <span><strong>Send frames for this movie only</strong>
@@ -279,7 +281,7 @@
           </span>
         </label>
         <label><input type="radio" name="review" id="takeReviewLocal">
-          <span><strong>Use local annotations</strong>Choose an OpenAI-generated JSON file up to 2 MiB. Nothing is uploaded.</span>
+          <span><strong>Use local annotations</strong>Choose a hand annotation JSON file up to 2 MiB. Nothing is uploaded.</span>
         </label>
         <section>
           <input type="file" id="takeAnnotations" accept=".json,application/json" hidden>
@@ -293,10 +295,11 @@
       dialog.querySelector("#takeReviewMovie span").textContent = file.name;
       dialog.querySelector(".mono").textContent = model;
       dialog.querySelector(".tracking").hidden = !capabilities.tracking;
-      api.disabled = capabilities.openAIAvailable !== true;
+      api.disabled = !model || capabilities.openAIAvailable !== true;
       const keyHint = dialog.querySelector(".key-hint");
       keyHint.hidden = !api.disabled;
-      if (api.disabled && capabilities.openAIKeyPrompt) {
+      if (!model) api.closest("label").remove();
+      if (model && api.disabled && capabilities.openAIKeyPrompt) {
         keyHint.textContent = "A session key enables this option until you quit.";
         const add = button(dialog, "takeReviewKey", "Add API key…", async () => {
           add.disabled = true;

@@ -65,7 +65,9 @@ inline std::shared_ptr<const BendTrace> trace(std::span<const float> audio,
     for (auto i = from; i < to; i += BendTrace::stride) {
         auto& cents = result->cents.emplace_back();
         if (!keys[i]) continue;
-        const auto tone = measure(audio, i, keys[i], reference);
+        // A re-bend can follow a false subharmonic in the original path.
+        const int key = keys[i] < base - 3 ? base + static_cast<int>(std::round(steps)) : keys[i];
+        const auto tone = measure(audio, i, key, reference);
         const double rise = tone.pitch - base;
         if (tone.clarity >= .60 && rise >= -.65 && rise <= steps + .65)
             cents = static_cast<int>(std::round(100 * rise));
@@ -100,7 +102,7 @@ inline Motion motion(std::span<const FretHint* const> hints, const GuitarProfile
                 } else if (before && (*it)->timeSec >= end) {
                     const auto delta = c.fret - before->fret;
                     if (std::abs(delta) < .65 && std::abs(c.fret - fret) < 1.) ++stable;
-                    if (delta >= .65 && std::abs(delta - rise) < .85) ++shifted;
+                    if (delta >= .85 && std::abs(delta - rise) < .85) ++shifted;
                 }
             }
             held = held || stable > shifted;
@@ -111,6 +113,42 @@ inline Motion motion(std::span<const FretHint* const> hints, const GuitarProfile
     return held ? Motion::held : Motion::unknown;
 }
 
+// A bend can begin before the pick, leaving only a descending pitch arc.
+// Look for the same tip on the base fret moving across string lanes. A
+// neighbouring finger already sitting at the lower fret is insufficient.
+inline bool pushed(std::span<const FretHint* const> hints, const GuitarProfile& profile,
+                   int base, double cut, bool releasing)
+{
+    const auto first = std::lower_bound(hints.begin(), hints.end(), cut - .24,
+        [](const FretHint* h, double time) { return h->timeSec < time; });
+    for (const auto& s : profile.strings) {
+        const int fret = base - s.midiNote;
+        if (fret < 1 || fret > 24) continue;
+        for (std::size_t finger = 0; finger < FretContacts{}.size(); ++finger) {
+            bool relaxed = false;
+            double earliest = 1., latest = -1.;
+            for (auto it = first; it != hints.end() && (*it)->timeSec <= cut + .24; ++it) {
+                const auto& c = (*it)->contacts[finger];
+                if (!(c.confidence >= .45 && c.confidence <= 1 && std::abs(c.fret - fret) < .85)) continue;
+                const double dt = ((*it)->timeSec - cut) * (releasing ? -1 : 1);
+                const bool located = c.stringNumber >= 1 && c.stringNumber <= profile.strings.size() &&
+                                     c.stringConfidence > 0 && c.stringConfidence <= 1;
+                // A tip on the high E can project just outside the neck.
+                if (dt <= -.02) {
+                    if ((located && std::abs(c.stringNumber - s.stringIndex) < .75) ||
+                        (!located && s.stringIndex == 1 && c.stringNumber == 0))
+                        relaxed = true;
+                } else if (dt >= .02 && located && std::abs(c.stringNumber - s.stringIndex) >= 1.25) {
+                    earliest = std::min(earliest, dt);
+                    latest = std::max(latest, dt);
+                }
+            }
+            if (relaxed && latest - earliest >= .04) return true;
+        }
+    }
+    return false;
+}
+
 constexpr double hop = static_cast<double>(kAnalysisHop) / kAnalysisRate;
 
 // Follow a single continuous ramp through the intervening fractional
@@ -118,21 +156,22 @@ constexpr double hop = static_cast<double>(kAnalysisHop) / kAnalysisRate;
 // Require stronger acoustic evidence if the hand is hidden.
 inline bool ramp(std::span<const float> audio, std::span<const std::uint8_t> path,
                  double reference, std::size_t start, std::size_t cut, std::size_t top,
-                 std::size_t end, Motion hand)
+                 std::size_t end, Motion hand, int harmonicOffset = 0)
 {
     if (hand == Motion::slide) return false;
-    const int delta = path[top] - path[start];
+    const int delta = path[top] + harmonicOffset - path[start];
     const int steps = std::abs(delta);
     const bool held = hand == Motion::held;
     const auto first = std::max(start, cut - std::min(cut, std::size_t{20}));
     bool anchored = false;
     int between = 0, reversal = 0;
     double initial = 0, last = 0;
+    int gaps = 0;
     for (auto i = first; i < std::min(end, top + 22); ++i) {
         // A fading release may have dropped into the decoder's rest
         // state. Use interpolation only as the period search seed. The
         // waveform must still support the full return without a gap.
-        int key = path[i];
+        int key = path[i] + (i >= top ? harmonicOffset : 0);
         if (!key) {
             if (i < cut || i >= top) return false;
             const double progress = static_cast<double>(i - cut) / static_cast<double>(top - cut);
@@ -140,35 +179,71 @@ inline bool ramp(std::span<const float> audio, std::span<const std::uint8_t> pat
         }
         const auto t = measure(audio, i, key, reference);
         const auto f = (t.pitch - path[start]) * (delta < 0 ? -1 : 1);
-        if (t.clarity < (held ? .5 : .7)) {
-            if (between || i >= cut) return false;
+        if (t.clarity < (held ? .45 : .7)) {
+            if (held && delta < 0 && anchored && ++gaps <= 4) continue;
+            if (i >= cut) return false;
             anchored = false;
             continue;
         }
-        if (std::abs(f) < .26) {
+        if (std::abs(f) < (held ? .35 : .26)) {
             anchored = true;
             initial = t.level;
             last = f;
-            between = reversal = 0;
+            between = reversal = gaps = 0;
             continue;
         }
         if (!anchored) continue;
         if (std::abs(f - last) > (held ? .75 : .45) ||
-            t.level < initial * .35 || t.level > initial * 1.75)
-            return false;
-        if (f > steps - .35) return between >= (held ? 2 + steps : 5 + 2 * steps);
-        if (f < -.26 || (f < last - .12 && ++reversal > 2)) return false;
+            t.level < initial * .35 || t.level > initial * 1.75 ||
+            f < -.26 || (f < last - .12 && ++reversal > 2)) {
+            if (i >= cut) return false;
+            anchored = false;
+            continue;
+        }
+        if (harmonicOffset && f > steps - .55 && i >= top)
+            return between >= steps + 3 && t.clarity >= .6;
+        if (!harmonicOffset && f > steps - (held ? .28 : .35))
+            return between >= (held ? 1 + steps : 5 + 2 * steps);
         ++between;
         last = f;
     }
     return false;
 }
 
+// A quarter-tone push can sit entirely inside one pitch bin, or cross
+// briefly into the next. Require a held fingertip and a single sustained
+// plateau above an in-tune start. Oscillations and pitch drift fail closed.
+inline std::size_t quarterTone(std::span<const float> audio, int key, double reference,
+                               std::size_t from, std::size_t to)
+{
+    int low = 0, high = 0, rising = 0;
+    std::size_t peak = 0;
+    double previous = 0;
+    bool released = false;
+    for (auto i = from + 4; i + 4 < to; i += 3) {
+        const auto t = measure(audio, i, key, reference);
+        const auto f = t.pitch - key;
+        if (t.clarity < .8 || f < -.16 || f > .68 || std::abs(f - previous) > .23) return 0;
+        previous = f;
+        if (f >= .44) {
+            if (low < 4 || rising < 2 || released) return 0;
+            if (!peak) peak = i;
+            ++high;
+        } else if (peak) {
+            if (f < .35) released = true;
+        } else if (f < .15) {
+            ++low;
+            rising = 0;
+        } else if (++rising > 12) return 0;
+    }
+    return high >= 6 ? peak : 0;
+}
+
 // Store one marker inside the source note. The following pick detector
 // still splits a genuine reattack on the returned pitch.
 struct Marker {
-    std::uint8_t steps = 0;
-    bool newAttack = false;
+    double steps = 0;
+    bool newAttack = false, changing = false;
 };
 
 inline std::vector<Marker> merge(std::vector<std::uint8_t>& path, std::span<const float> audio,
@@ -180,10 +255,83 @@ inline std::vector<Marker> merge(std::vector<std::uint8_t>& path, std::span<cons
         while (j < path.size() && path[i] == path[j]) ++j;
         return j;
     };
+    const auto transition = [&](std::size_t frame) {
+        for (std::size_t i = frame > 8 ? frame - 8 : 0; i < std::min(path.size(), frame + 9); ++i)
+            markers[i].changing = true;
+    };
     const double reference = profile.instrument.referenceA4Hz;
     for (std::size_t start = 0, cut; start < path.size(); start = cut) {
         cut = runEnd(start);
-        if (!path[start] || cut - start < 9 || cut == path.size() || path[cut] <= path[start]) continue;
+        if (!path[start] || cut - start < 9) continue;
+        if (!hints.empty() && cut - start >= 20) {
+            const bool adjacent = cut < path.size() && path[cut] == path[start] + 1;
+            const auto end = adjacent ? runEnd(cut) : cut;
+            if (end - start >= 50) {
+                const auto peak = quarterTone(audio, path[start], reference, start, end);
+                const double time = static_cast<double>(peak) * hop;
+                if (peak && motion(hints, profile, path[start], 1, time, time) == Motion::held) {
+                    markers[peak].steps = .5;
+                    std::fill(path.data() + cut, path.data() + end, path[start]);
+                    cut = end;
+                    continue;
+                }
+            }
+        }
+        if (cut == path.size() || !path[cut]) continue;
+        if (path[cut] < path[start]) {
+            const auto base = path[cut];
+            const auto fall = path[start] - base;
+            // The second push of a bend/release/bend can be masked by a
+            // lower note with a matching second or third harmonic. Only
+            // follow the higher period with a recent verified bend on the
+            // same note, another visible push and a fresh acoustic ramp.
+            if (fall >= 9 && fall <= 18 && !markers[start].newAttack) {
+                auto prior = cut;
+                while (prior && cut - prior < 100 && path[prior - 1] == path[start]) {
+                    --prior;
+                    if (markers[prior].steps || markers[prior].newAttack) break;
+                }
+                const int offset = fall + static_cast<int>(markers[prior].steps);
+                const auto end = runEnd(cut);
+                if (markers[prior].steps >= 1 && (offset == 12 || offset == 19) &&
+                    end - cut >= 10 && end - cut <= 100 &&
+                    pushed(hints, profile, path[start], static_cast<double>(cut) * hop, false) &&
+                    ramp(audio, path, reference, start, cut, cut, end, Motion::held, offset)) {
+                    transition(cut);
+                    // Retain only the audible sustain. A stretch of
+                    // incoherent string noise at the tail can otherwise
+                    // trigger a spurious re-pick at the restored pitch.
+                    auto last = end;
+                    while (last > cut + 10) {
+                        if (measure(audio, last - 1, base + offset, reference).clarity >= .5 ||
+                            measure(audio, last - 1, base, reference).clarity >= .5) break;
+                        --last;
+                    }
+                    if (end - last < 9) last = end;
+                    std::fill(path.data() + cut, path.data() + last, path[start]);
+                    std::fill(path.data() + last, path.data() + end, 0);
+                    cut = end;
+                }
+                continue;
+            }
+            if (fall > 3 || cut - start < 18) continue;
+            auto tail = cut, end = runEnd(tail);
+            while (end < path.size() && end - tail < 32 && path[end] < path[tail] &&
+                   path[start] - path[end] <= 3) {
+                tail = end;
+                end = runEnd(tail);
+            }
+            if (end - tail >= 14 &&
+                pushed(hints, profile, path[tail], static_cast<double>(cut) * hop, true) &&
+                ramp(audio, path, reference, start, cut, tail, end, Motion::held)) {
+                transition(cut);
+                transition(tail);
+                markers[start].steps = path[start] - path[tail];
+                std::fill(path.data() + start, path.data() + tail, path[tail]);
+                cut = tail;
+            }
+            continue;
+        }
         auto top = cut, end = runEnd(top);
         // Intermediate semitones on a slow bend can survive quantization
         // for up to 170 ms. A separate pick still fails the ramp test.
@@ -192,11 +340,16 @@ inline std::vector<Marker> merge(std::vector<std::uint8_t>& path, std::span<cons
             end = runEnd(top);
         }
         const int rise = path[top] - path[start];
-        if (rise > 3 || end - top < (rise == 1 ? 24u : 16u)) continue;
+        if (rise > 3 || end - top < 10) continue;
         const auto hand = motion(hints, profile, path[start], rise,
                                  static_cast<double>(cut) * hop, static_cast<double>(top) * hop);
+        if (end - top < (rise == 1 ? 24u : 16u) &&
+            (hand != Motion::held || end == path.size() || path[end] != path[start] ||
+             !ramp(audio, path, reference, top, end, end, runEnd(end), Motion::held)))
+            continue;
         if (!ramp(audio, path, reference, start, cut, top, end, hand)) continue;
-        markers[cut].steps = static_cast<std::uint8_t>(rise);
+        transition(cut);
+        markers[cut].steps = rise;
         if (end < path.size() && path[end] < path[top]) {
             auto tail = end;
             while (path[tail] > path[start] || !path[tail]) {
@@ -206,9 +359,10 @@ inline std::vector<Marker> merge(std::vector<std::uint8_t>& path, std::span<cons
                 tail = next;
             }
             if (path[tail] == path[start]) {
-                if (ramp(audio, path, reference, top, end, tail, runEnd(tail), Motion::held))
+                if (ramp(audio, path, reference, top, end, tail, runEnd(tail), Motion::held)) {
+                    transition(end);
                     end = tail;
-                else if (tail == end)
+                } else if (tail == end)
                     markers[tail].newAttack = true;
             }
         }

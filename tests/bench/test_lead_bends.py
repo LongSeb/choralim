@@ -75,6 +75,48 @@ class LeadBends(unittest.TestCase):
         notes = self.play(lambda t: 2 * min(1, max(0, (t - .2) / .16)))
         self.assertEqual([n.get("bendSemitones") for n in notes], [2])
 
+    def test_quick_half_step_returns_to_same_fret(self):
+        notes = self.play(lambda t: min(1, max(0, (t - .25) / .06), max(0, (.44 - t) / .06)),
+                          self.contacts())
+        self.assertEqual([n.get("bendSemitones") for n in notes], [1])
+        self.assertEqual(notes[0]["fret"], 3)
+
+    def test_quarter_tone_on_either_side_of_quantization_boundary(self):
+        for rise in (.50, .60):
+            with self.subTest(rise=rise):
+                notes = self.play(lambda t: rise * min(1, max(0, (t - .2) / .1), max(0, (.8 - t) / .1)),
+                                  self.contacts())
+                self.assertEqual([n.get("bendSemitones") for n in notes], [.5])
+                self.assertAlmostEqual(notes[0]["bendCents"][20], 100 * rise, delta=5)
+
+    def test_bend_release_and_rebend_stays_one_note(self):
+        def playing(t):
+            first = min(1, max(0, (t - .15) / .08), max(0, (.50 - t) / .08))
+            second = min(1, max(0, (t - .60) / .08))
+            return 2 * max(first, second)
+        notes = self.play(playing, self.contacts())
+        self.assertEqual([n.get("bendSemitones") for n in notes], [2])
+        curve = notes[0]["bendCents"]
+        for time, target in [(.3, 200), (.55, 0), (.8, 200)]:
+            self.assertAlmostEqual(curve[round(time / notes[0]["bendStepSec"])], target, delta=8)
+
+    def test_prebend_needs_a_visible_release_and_continuous_pitch(self):
+        def release(t):
+            return 2 * min(1, max(0, (.53 - t) / .09))
+        tips = self.contacts()
+        ordinary = self.play(release, tips)
+        self.assertTrue(all(not n.get("bendSemitones") for n in ordinary))
+        for frame in tips:
+            if frame["timeSec"] < .45:
+                frame["contacts"][1]["stringNumber"] = 3
+        notes = self.play(release, tips)
+        self.assertEqual([n.get("bendSemitones") for n in notes], [2])
+        self.assertEqual(notes[0]["fret"], 3)
+        self.assertAlmostEqual(notes[0]["bendCents"][8], 200, delta=8)
+        self.assertAlmostEqual(notes[0]["bendCents"][-5], 0, delta=8)
+        picked = self.play(lambda t: 2 if t < .53 else 0, tips, pick=.53)
+        self.assertEqual([n.get("bendSemitones") for n in picked], [None, None])
+
     def test_motion_along_neck_preserves_slid_pitch(self):
         notes = self.play(lambda t: 2 * min(1, max(0, (t - .2) / .16)), self.contacts(slide=True))
         self.assertTrue(all(not n.get("bendSemitones") for n in notes))

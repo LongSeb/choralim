@@ -34,8 +34,13 @@ public:
     void setNeckAxis(float dx, float dy) noexcept;
     [[nodiscard]] std::vector<HandPose> detect(const std::uint8_t* bgra, int width, int height, int rowBytes,
                                               float x0 = 0, float y0 = 0, float x1 = 1, float y1 = 1);
+    // A recovery scan uses smaller overlapping crops, without updating
+    // normal tracking state or propagating a less certain detection.
+    [[nodiscard]] std::vector<HandPose> rescan(const std::uint8_t* bgra, int width, int height, int rowBytes,
+                                              float x0, float y0, float x1, float y1);
     void reset() noexcept;
 private:
+    std::vector<HandPose> run(const std::uint8_t*, int, int, int, float, float, float, float, bool);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

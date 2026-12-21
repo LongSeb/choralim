@@ -163,12 +163,12 @@ void trackFrame(TrackingResult& result, const Pixels& image, const NeckLine& nec
         return static_cast<float>(std::clamp(p,0.,1.));
     };
     model.setNeckAxis(static_cast<float>(dx),static_cast<float>(dy));
-    auto poses = model.detect(pixels,w,h,w*4,
-        roi(neck.x0,neck.x0+1.25*dx,w,true),roi(neck.y0,neck.y0+1.25*dy,h,true),
-        roi(neck.x0,neck.x0+1.25*dx,w,false),roi(neck.y0,neck.y0+1.25*dy,h,false));
+    const auto x0 = roi(neck.x0,neck.x0+1.25*dx,w,true), y0 = roi(neck.y0,neck.y0+1.25*dy,h,true);
+    const auto x1 = roi(neck.x0,neck.x0+1.25*dx,w,false), y1 = roi(neck.y0,neck.y0+1.25*dy,h,false);
     HandFrame best{};
     double bestScore = 0;
-    for (const auto& pose : poses) {
+    const auto consider = [&](const HandPose& pose, bool recovery) {
+        if (recovery && (pose.ambiguous || pose.confidence < .8f)) return;
         core::FretHint hint{time,0,pose.confidence};
         int count = 0;
         for (std::size_t i=0; i<4; ++i) {
@@ -183,7 +183,7 @@ void trackFrame(TrackingResult& result, const Pixels& image, const NeckLine& nec
             hint.fret += contact.fret;
             ++count;
         }
-        if (count == 0) continue;
+        if (count == 0 || (recovery && count < 2)) return;
         hint.fret /= count;
         // Without image registration, a moved neck makes precise contacts unsafe.
         if (neck.mapped && motion.confidence == 0) hint.confidence *= .48;
@@ -192,7 +192,12 @@ void trackFrame(TrackingResult& result, const Pixels& image, const NeckLine& nec
             best = {pose,hint};
             bestScore = score;
         }
-    }
+    };
+    for (const auto& pose : model.detect(pixels,w,h,w*4,x0,y0,x1,y1))
+        consider(pose, false);
+    if (bestScore == 0 && neck.mapped && motion.confidence > 0)
+        for (const auto& pose : model.rescan(pixels,w,h,w*4,x0,y0,x1,y1))
+            consider(pose, true);
     if (bestScore > 0) result.frames.push_back(best);
 }
 #endif

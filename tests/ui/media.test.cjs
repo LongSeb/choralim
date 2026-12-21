@@ -561,3 +561,19 @@ test("An immediate Transcribe waits for this movie's map, including custom wire 
   assert.equal(ui.calls[2].action, "import");
   assert.deepEqual(ui.calls[2].neck, map);
 });
+
+test("Local-only builds keep neck tracking and JSON review without a credential or network choice", async t => {
+  const ui = movieStudio(t, { tracking: true, localAnnotations: true, openAIModel: undefined,
+    openAIAvailable: false, openAIKeyPrompt: false });
+  await ui.click("Import");
+  assert.match(ui.announcements.at(-1), /On-device analysis.*No API key/);
+  await ui.click("OpenAI");
+  assert.equal(ui.el("ReviewAPI"), null);
+  assert.equal(ui.el("ReviewKey"), null);
+  assert.equal(ui.el("ReviewOff").checked, true);
+  assert.ok(ui.el("ReviewLocal"));
+  await ui.click("ReviewApply");
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.actions(), ["choose", "chunk", "import", "info", "chunk"]);
+  assert.deepEqual(ui.calls[2], { action: "import", singleString: 0, neck: line });
+});

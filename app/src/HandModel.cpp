@@ -244,6 +244,18 @@ void HandModel::reset() noexcept
 std::vector<HandPose> HandModel::detect(const std::uint8_t* bgra, int width, int height, int rowBytes,
                                         float x0, float y0, float x1, float y1)
 {
+    return run(bgra, width, height, rowBytes, x0, y0, x1, y1, false);
+}
+
+std::vector<HandPose> HandModel::rescan(const std::uint8_t* bgra, int width, int height, int rowBytes,
+                                        float x0, float y0, float x1, float y1)
+{
+    return run(bgra, width, height, rowBytes, x0, y0, x1, y1, true);
+}
+
+std::vector<HandPose> HandModel::run(const std::uint8_t* bgra, int width, int height, int rowBytes,
+                                    float x0, float y0, float x1, float y1, bool recovery)
+{
     if (bgra == nullptr || width < 2 || height < 2 || width > 65536 || height > 65536 || rowBytes < width * 4)
         throw std::invalid_argument("Invalid hand tracking image.");
     const float w = static_cast<float>(width), h = static_cast<float>(height);
@@ -291,17 +303,26 @@ std::vector<HandPose> HandModel::detect(const std::uint8_t* bgra, int width, int
         poses.push_back(pose);
     };
 
-    for (const auto& track : state.tracks)
-        attempt(track);
-    if (state.frames++ % 6 == 0 || poses.empty() || poses.size() < state.tracks.size()) {
-        for (const auto& crop : palms(state.detector, image, roi))
-            attempt(crop);
+    if (recovery) {
+        // A distant player's palm can occupy just a handful of pixels in
+        // the full detector input. Overlap the crops at the neck centre.
+        const Point shift = (b.x - a.x >= b.y - a.y ? Point{1, 0} : Point{0, 1}) * (roi.side * .19f);
+        for (const auto centre : {roi.centre - shift, roi.centre + shift})
+            for (const auto& crop : palms(state.detector, image, {centre, roi.side * .62f}))
+                attempt(crop);
+    } else {
+        for (const auto& track : state.tracks)
+            attempt(track);
+        if (state.frames++ % 6 == 0 || poses.empty() || poses.size() < state.tracks.size()) {
+            for (const auto& crop : palms(state.detector, image, roi))
+                attempt(crop);
+        }
     }
     std::ranges::sort(poses, std::greater<>{}, &HandPose::confidence);
     if (poses.size() > 2) poses.resize(2);
-    state.tracks.clear();
+    if (!recovery) state.tracks.clear();
     for (auto& pose : poses) {
-        state.tracks.push_back(follow(pose));
+        if (!recovery) state.tracks.push_back(follow(pose));
         if (pose.ambiguous) {
             // Relabel whole digits without moving any measured joint.
             // Keep the model's original ordering for crop propagation.

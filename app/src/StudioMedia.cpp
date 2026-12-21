@@ -291,9 +291,12 @@ juce::var StudioMedia::capabilities()
 #else
     data.setProperty("tracking", false);
 #endif
-    data.setProperty("openAIModel", juce::String::fromUTF8(openAIModel().c_str()));
-    data.setProperty("openAIAvailable", openAIAvailable());
-    data.setProperty("openAIKeyPrompt", true);
+    data.setProperty("localAnnotations", true);
+    if (const auto model = openAIModel(); !model.empty()) {
+        data.setProperty("openAIModel", juce::String::fromUTF8(model.c_str()));
+        data.setProperty("openAIAvailable", openAIAvailable());
+        data.setProperty("openAIKeyPrompt", true);
+    }
 #elif JUCE_WINDOWS
     data.setProperty("webCamera", true);
 #endif
