@@ -3,6 +3,7 @@
 #include "TakeTransport.h"
 
 #include <choralim/core/transcription.hpp>
+#include <choralim/core/guitar_isolation.hpp>
 #include <choralim/core/transcription_model.hpp>
 #include <choralim/core/technique_detection.hpp>
 #include <choralim/shell/VarHelpers.h>
@@ -127,6 +128,7 @@ void TakeSession::selectTake(int id)
     std::swap(other.video, video_);
     std::swap(other.result, result_);
     std::swap(other.singleString, singleString_);
+    std::swap(other.part, part_);
     std::swap(other.dirty, projectDirty_);
     std::swap(other.projectName, projectName_);
     // Reuse the incoming map node. No allocation or analysis on the way back.
@@ -319,9 +321,23 @@ void TakeSession::attachCamera(VideoPtr video)
     video_ = std::move(video);
 }
 
-void TakeSession::importAudio(std::vector<float> audio, double rate, const core::CalibrationSnapshot& calibration,
-                              int singleString, const juce::String& name, VideoPtr video)
+static void validatePart(const juce::String& part, int singleString)
 {
+    if (part.isEmpty()) return;
+    if (singleString || (part != "lead" && part != "guitar"))
+        throw std::invalid_argument("Choose a guitar part or a single string.");
+#ifndef CHORALIM_ENABLE_ONNX
+    throw std::invalid_argument("This build does not include guitar separation.");
+#endif
+}
+
+void TakeSession::importAudio(std::vector<float> audio, double rate, const core::CalibrationSnapshot& calibration,
+                              int singleString, const juce::String& name, VideoPtr video,
+                              juce::String part, std::vector<float> side)
+{
+    validatePart(part, singleString);
+    if (!side.empty() && side.size() != audio.size())
+        throw std::invalid_argument("Stereo channels have different lengths.");
     if (hasTake() || calibration.active || !canAddTake())
         throw std::logic_error("Finish calibration and choose a new take to import media.");
     auto profile = calibration.profile;
@@ -335,15 +351,17 @@ void TakeSession::importAudio(std::vector<float> audio, double rate, const core:
     profile_ = std::move(profile);
     takeId_ = nextTakeId_++;
     singleString_ = singleString;
+    part_ = std::move(part);
     projectName_ = name;
     projectDirty_ = true;
     video_ = std::move(video);
-    transcribe();
+    transcribe(std::move(side));
 }
 
 TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
                                          const core::GuitarProfile& profile, int singleString,
-                                         std::size_t capacity, VideoPtr video)
+                                         std::size_t capacity, VideoPtr video, juce::String part,
+                                         std::vector<float> side)
 {
     if (audio.empty() || !(rate >= 8000 && rate <= 384000))
         throw std::invalid_argument("No usable audio was recorded.");
@@ -351,13 +369,34 @@ TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
     auto samples = resample(std::move(audio), rate);
     std::filesystem::path model;
 #ifdef CHORALIM_ENABLE_ONNX
-    if (singleString == 0 && core::supportsStandardModel(profile)) {
+    if (singleString == 0) {
         auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
 #if JUCE_MAC
         folder = folder.getSiblingFile("Resources");
 #endif
         const auto file = folder.getChildFile("standard.onnx");
-        if (file.existsAsFile()) {
+        if (part.isNotEmpty()) {
+            const auto weights = folder.getChildFile("guitar.onnx").getFullPathName();
+#if JUCE_WINDOWS
+            const std::filesystem::path path(weights.toWideCharPointer());
+#else
+            const std::filesystem::path path(weights.toStdString());
+#endif
+            if (side.empty()) {
+                samples = core::isolateGuitar(samples, path);
+            } else {
+                auto right = resample(std::move(side), rate);
+                if (right.size() != samples.size())
+                    throw std::runtime_error("Stereo resampling failed.");
+                for (std::size_t i = 0; i < samples.size(); ++i) {
+                    const auto difference = right[i];
+                    right[i] = samples[i] - difference;
+                    samples[i] += difference;
+                }
+                samples = core::isolateGuitar(samples, right, path);
+            }
+        }
+        if (part != "lead" && core::supportsStandardModel(profile) && file.existsAsFile()) {
 #if JUCE_WINDOWS
             model = file.getFullPathName().toWideCharPointer();
 #else
@@ -366,8 +405,9 @@ TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
         }
     }
 #endif
+    if (video) video->prepareReview(samples);
     const auto hints = video ? video->analyzeHand() : std::vector<core::FretHint>{};
-    auto transcription = core::transcribeGuitar(samples, profile, model, singleString, hints);
+    auto transcription = core::transcribeGuitar(samples, profile, model, singleString, hints, part == "lead");
     auto marks = core::detectTechniques(samples, transcription.notes);
     // The timeline is measured in samples of the captured take, not of the analysis rate,
     // so clip edits map one to one onto the audio the transport plays and exports.
@@ -376,7 +416,7 @@ TakeSession::Result TakeSession::analyze(std::vector<float> audio, double rate,
             {}, shell::toJuceString(transcription.provider), {}};
 }
 
-void TakeSession::transcribe()
+void TakeSession::transcribe(std::vector<float> side)
 {
     phase_ = Phase::error;
     error_.clear();
@@ -386,7 +426,7 @@ void TakeSession::transcribe()
         if (samples.empty())
             throw std::runtime_error("No audio captured. Check the input and record again.");
         pending_ = std::async(std::launch::async, analyze, std::move(samples), transport_.sampleRate(),
-                              profile_, singleString_, transport_.capacitySamples(), video_);
+                              profile_, singleString_, transport_.capacitySamples(), video_, part_, std::move(side));
         phase_ = Phase::transcribing;
     } catch (const std::exception& e) {
         error_ = juce::String::fromUTF8(e.what());
@@ -481,6 +521,8 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         if (!(inputRate >= 8000 && inputRate <= 384000))
             throw std::logic_error("Select an active audio input before recording.");
         const int selected = integer(request.getProperty("singleString", 0));
+        const auto part = request.getProperty("part", {}).toString();
+        validatePart(part, selected);
         if (selected > calibration.profile.instrument.stringCount)
             throw std::invalid_argument("Select a string in the current tuning.");
         profile_ = calibration.profile;
@@ -490,6 +532,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         projectDirty_ = true;
         takeId_ = nextTakeId_++;
         singleString_ = selected;
+        part_ = part;
         phase_ = Phase::recording;
     } else if (action == "stop" && recording()) {
         transport_.stopRecording(true);
@@ -508,6 +551,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         projectName_.clear();
         profile_ = {};
         singleString_ = 0;
+        part_.clear();
         error_.clear();
         phase_ = Phase::empty;
     } else if (action == "retry" && phase_ == Phase::error) {
@@ -719,6 +763,7 @@ juce::var TakeSession::state(bool full) const
         }
     }
     obj.setProperty("singleString", singleString_);
+    obj.setProperty("part", part_);
     obj.setProperty("projectDirty", projectDirty_);
     obj.setProperty("projectName", projectName_);
     obj.setProperty("bpm", transport_.bpm());

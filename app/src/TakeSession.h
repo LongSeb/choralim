@@ -28,6 +28,7 @@ public:
     // footage or serialize a local path. Analysis runs on the take worker.
     struct Video {
         virtual ~Video() = default;
+        virtual void prepareReview(std::span<const float>) {}
         virtual std::vector<core::FretHint> analyzeHand() = 0;
     };
     using VideoPtr = std::shared_ptr<Video>;
@@ -36,7 +37,8 @@ public:
     VideoPtr video() const { return video_; }
     void attachCamera(VideoPtr video);
     void importAudio(std::vector<float> audio, double rate, const core::CalibrationSnapshot& calibration,
-                     int singleString, const juce::String& name, VideoPtr video = {});
+                     int singleString, const juce::String& name, VideoPtr video = {},
+                     juce::String part = {}, std::vector<float> side = {});
     explicit TakeSession(TakeTransport& transport) : transport_(transport) {}
     juce::var command(const juce::var& request, const core::CalibrationSnapshot& calibration,
                       double inputRate, bool outputAvailable);
@@ -75,6 +77,7 @@ private:
         core::GuitarProfile profile;
         std::optional<Result> result;
         juce::String projectName;
+        juce::String part;
         int singleString = 0, bpm = 120, beats = 4;
         bool dirty = false;
     };
@@ -89,11 +92,12 @@ private:
     enum class Rollback { abandon, redo, undo };
     static std::vector<float> waveformPeaks(const TakeTransport& transport);
     static Result analyze(std::vector<float> audio, double rate, const core::GuitarProfile& profile,
-                          int singleString, std::size_t capacity, VideoPtr video);
+                          int singleString, std::size_t capacity, VideoPtr video,
+                          juce::String part, std::vector<float> side);
     /// Renders the document's clips into the transport after a timeline-changing edit,
     /// undo or redo, and reverts the document if the audio cannot follow.
     void syncTimeline(const core::TimelineEditResult& edit, Rollback rollback);
-    void transcribe();
+    void transcribe(std::vector<float> side = {});
     void advance();
     int apply(const juce::var& request, const core::CalibrationSnapshot& calibration,
                double inputRate, bool outputAvailable);
@@ -103,6 +107,7 @@ private:
     mutable std::vector<float> livePeaks_;
     Phase phase_ = Phase::empty;
     core::GuitarProfile profile_;
+    juce::String part_;
     int singleString_ = 0;
     VideoPtr video_;
     std::future<Result> pending_;

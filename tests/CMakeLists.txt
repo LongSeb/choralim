@@ -64,6 +64,7 @@ add_executable(choralim-core-tests
     test_transcription.cpp
     test_transcription_dsp.cpp
     test_transcription_model.cpp
+    test_guitar_isolation.cpp
     test_technique_detection.cpp
     test_fretboard_solver.cpp
     test_tab_document.cpp
@@ -79,6 +80,11 @@ target_link_libraries(choralim-core-tests
 
 choralim_configure_test_target(choralim-core-tests)
 if(CHORALIM_ENABLE_ONNX)
+    option(CHORALIM_TEST_GUITAR_ISOLATION "Run the full guitar separator test (about 3 GiB RAM)" OFF)
+    if(CHORALIM_TEST_GUITAR_ISOLATION)
+        target_compile_definitions(choralim-core-tests PRIVATE
+            CHORALIM_TEST_GUITAR_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../models/guitar.onnx")
+    endif()
     target_compile_definitions(choralim-core-tests PRIVATE
         CHORALIM_STANDARD_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/../models/standard.onnx"
         CHORALIM_ONNX_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/onnx")

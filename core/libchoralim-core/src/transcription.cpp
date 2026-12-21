@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/transcription.hpp>
+#include "lead_line.hpp"
 #include "transcription_line.hpp"
 #include <choralim/core/calibration_analyzer.hpp>
 #include <choralim/core/fretboard_solver.hpp>
@@ -641,7 +642,7 @@ FretContact consensus(const FingerWindow& frames)
 // Align observations to attacks, never interpolating through a tracking gap.
 // The strongest local sample bounds confidence regardless of camera frame rate.
 void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> hints,
-                    double duration)
+                    double duration, bool leadOnly)
 {
     if (hints.empty() || notes.empty())
         return;
@@ -694,6 +695,18 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
                 auto& sample = window[std::min(window.size() - 1, static_cast<std::size_t>(phase * window.size()))];
                 if (sample.confidence < c.confidence)
                     sample = c;
+            }
+        }
+        if (leadOnly && hasContacts && weight > 0 && strongest >= 0.5) {
+            // Keep a broad position prior even if no individual fingertip
+            // is clear. Suppress it when the tracked region is unstable.
+            const auto centre = sum / weight;
+            if (sumSquares / weight - centre * centre <= 4.0) {
+                auto& prior = note.fretPrior.emplace();
+                for (std::size_t slot = 0; slot < prior.size(); ++slot) {
+                    const double d = std::abs(static_cast<double>(slot % 25) - centre);
+                    prior[slot] = static_cast<float>(std::exp(-strongest * std::clamp(d - 2.5, 0., 4.)));
+                }
             }
         }
         if (hasContacts) {
@@ -846,8 +859,10 @@ bool detail::recoverCalibratedLine(std::span<const FeatureFrame> frames,
 
 Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfile& profile,
                                const std::filesystem::path& modelPath, int singleString,
-                               std::span<const FretHint> hints)
+                               std::span<const FretHint> hints, bool leadOnly)
 {
+    if (leadOnly && (singleString || !modelPath.empty()))
+        throw std::invalid_argument("Lead detection cannot be combined with a string lock or a polyphonic model");
     std::string error;
     if (!validateGuitarProfile(profile, &error))
         throw std::invalid_argument(error);
@@ -859,12 +874,15 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
 
     Transcription result;
     const double duration = static_cast<double>(mono48k.size()) / kAnalysisRate;
-    bool usePhysics = modelPath.empty();
+    bool usePhysics = !leadOnly && modelPath.empty();
     bool standard = false;
     std::vector<NoteObservation> notes;
     {
         const auto frames = analyzeGuitar(mono48k);
-        if (modelPath.empty()) {
+        if (leadOnly) {
+            result.provider = "lead";
+            notes = detail::detectLeadLine(mono48k, frames, profile, hints);
+        } else if (modelPath.empty()) {
             result.provider = "dsp";
             notes = detectGuitarNotes(frames, profile);
         } else {
@@ -893,18 +911,18 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             result.rejectedCandidates = notes.size() - result.notes.size();
             return result;
         }
-        if (modelPath.empty()) {
+        if (!leadOnly && modelPath.empty()) {
             const auto before = notes.size();
             filterStringEvidence(frames, notes);
             reconcileAttacks(frames, notes, profile);
             result.rejectedCandidates += before - notes.size();
         }
-        measureNotePartials(frames, notes);
+        if (!leadOnly) measureNotePartials(frames, notes);
     } // Release the spectrogram before constructing the solver lattice.
 
     // A chord's broadband attack belongs to the mix. Only compare clean
     // attacks against the per-string measurements in a calibrated profile.
-    if (profile.isFullyCalibrated()) {
+    if (!leadOnly && profile.isFullyCalibrated()) {
         double soundingUntil = 0;
         for (std::size_t i = 0; i < notes.size(); ++i) {
             auto& note = notes[i];
@@ -922,6 +940,11 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         // A detector can propose more simultaneous pitches than there are
         // strings. Resolve those conflicts before the strict solver sees them.
         SolverOptions options;
+        if (leadOnly) {
+            options.stringCrossWeight = 0.75;
+            options.restrikeBonus = 1.0;
+            options.shiftWeight = 0.008;
+        }
         if (usePhysics) {
             // Prefer a compact hand even with calibration. Measured string
             // evidence can still outweigh the cost of a deliberate shift.
@@ -940,7 +963,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         }
         const bool uncalibrated = std::none_of(profile.strings.begin(),
             profile.strings.end(), [](const auto& s) { return s.calibrated; });
-        if (standard && !usePhysics && uncalibrated) {
+        if (leadOnly || (standard && !usePhysics && uncalibrated)) {
             // Generic electric-string stiffness and timbre can contradict a
             // real acoustic guitar. Let the trained prior and hand path choose
             // the position until this instrument has measured string data.
@@ -985,7 +1008,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             options.inharmonicityWeight = 2.0;
             options.maxEvidencePenalty = 4.0;
         }
-        alignFretHints(playable, hints, duration);
+        alignFretHints(playable, hints, duration, leadOnly);
         result.notes = solveFretboard(playable, inferred ? *inferred : profile, options);
     }
     return result;

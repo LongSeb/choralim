@@ -56,6 +56,10 @@ def sign_mac_bundle(bundle, runtime=None):
             model.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / "models/standard.onnx", model)
         verify_model(model)
+        if app:
+            for name in ("guitar.onnx", "DEMUCS-LICENSE.txt"):
+                if (model.parent / name).read_bytes() != (ROOT / "models" / name).read_bytes():
+                    raise ValueError(f"Incorrect standalone resource {name}")
     for exe in executables:
         subprocess.run(["lipo", exe, "-verify_arch", "arm64", *([] if runtime else ["x86_64"])], check=True)
         links = subprocess.check_output(["otool", "-L", exe], text=True)
@@ -152,6 +156,8 @@ def package(build, output, version, *, apple_silicon=False):
                 shutil.copy2(app / name, stage)
             copy_windows_runtime(app, stage)
             verify_model(stage / "standard.onnx")
+            for name in ("guitar.onnx", "DEMUCS-LICENSE.txt"):
+                shutil.copy2(app / name, stage / name)
             for name in ("LICENSE", "Privacy.md", "ThirdPartyNotices.txt"):
                 shutil.copy2(build / "_deps/choralim_ort-src" / name, notices / ("ORT-" + name))
             for name in ("LICENSE.txt", "LICENSE-CODE.txt", "ThirdPartyNotices.txt"):

@@ -171,6 +171,23 @@ TEST_CASE("Standalone capture transcribes with frozen tuning and exports audio s
     CHECK(track->getEventPointer(1)->message.isNoteOff());
 }
 
+TEST_CASE("Invalid separation requests leave the recorder and take list untouched")
+{
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot snapshot;
+    snapshot.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    auto record = request("record");
+    record.getDynamicObject()->setProperty("part", "unknown");
+    REQUIRE(session.command(record, snapshot, 48000, true)["phase"].toString() == "empty");
+    record.getDynamicObject()->setProperty("part", "lead");
+    record.getDynamicObject()->setProperty("singleString", 2);
+    REQUIRE(session.command(record, snapshot, 48000, true)["phase"].toString() == "empty");
+    CHECK_FALSE(transport.isRecording());
+    CHECK_THROWS(session.importAudio({0.0f, 1.0f}, 48000, snapshot, 0, "bad", {}, "lead", {0.0f}));
+    CHECK_FALSE(session.hasTake());
+}
+
 TEST_CASE("A single-string recording keeps the requested string through analysis and resets on discard")
 {
     ca::TakeTransport transport(2.0);

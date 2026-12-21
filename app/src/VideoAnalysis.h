@@ -38,12 +38,24 @@ struct TrackingResult {
     const std::atomic<bool>& cancel, int strings, bool sendFrames,
     std::vector<core::FretHint> annotations = {}, const std::vector<double>& attacks = {});
 
-// macOS worker-thread operations. Both use movie presentation time, including
-// any leading silence. Cancellation discards partial hints. Decode errors and
-// overlong takes throw std::runtime_error instead of returning truncated data.
+// Tracking runs on a worker. Cancellation discards partial hints.
 [[nodiscard]] std::vector<core::FretHint> trackHands(
     const juce::File&, NeckLine, const std::atomic<bool>& cancel);
-[[nodiscard]] std::vector<float> decodeMovieAudio(
-    const juce::File&, double targetRate, double maxSeconds);
+
+// Side is only retained for stereo sources on request. Both planes share
+// the presentation clock, including edit gaps. L = mono + side, R = mono - side.
+struct DecodedAudio {
+    std::vector<float> mono;
+    std::vector<float> side;
+};
+
+// Offline decode only. Invalid and overlong movies throw std::runtime_error.
+[[nodiscard]] DecodedAudio decodeMovieAudio(
+    const juce::File&, double targetRate, double maxSeconds, bool keepSide);
+[[nodiscard]] inline std::vector<float> decodeMovieAudio(
+    const juce::File& file, double targetRate, double maxSeconds)
+{
+    return decodeMovieAudio(file, targetRate, maxSeconds, false).mono;
+}
 
 } // namespace choralim::app

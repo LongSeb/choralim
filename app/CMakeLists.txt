@@ -98,15 +98,18 @@ elseif(WIN32)
 endif()
 choralim_stage_onnx_runtime(Choralim)
 if(CHORALIM_ENABLE_ONNX)
-    set(_standard_model "${CMAKE_CURRENT_SOURCE_DIR}/../models/standard.onnx")
+    set(_studio_models
+        "${CMAKE_CURRENT_SOURCE_DIR}/../models/standard.onnx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../models/guitar.onnx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../models/DEMUCS-LICENSE.txt")
     if(APPLE)
-        target_sources(Choralim PRIVATE "${_standard_model}")
-        set_source_files_properties("${_standard_model}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        target_sources(Choralim PRIVATE ${_studio_models})
+        set_source_files_properties(${_studio_models} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     else()
-        set_property(TARGET Choralim APPEND PROPERTY LINK_DEPENDS "${_standard_model}")
+        set_property(TARGET Choralim APPEND PROPERTY LINK_DEPENDS ${_studio_models})
         add_custom_command(TARGET Choralim POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${_standard_model}" "$<TARGET_FILE_DIR:Choralim>/standard.onnx"
+                ${_studio_models} "$<TARGET_FILE_DIR:Choralim>"
             VERBATIM)
     endif()
 endif()

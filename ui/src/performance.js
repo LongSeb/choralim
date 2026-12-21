@@ -250,6 +250,7 @@
               <svg class="neck-grid" aria-hidden="true"></svg><i class="perf-cross"></i>
             </button>
             <i class="perf-marker" hidden></i>
+            <svg class="neck-grid neck-preview" aria-hidden="true" hidden></svg>
           </div>
           <label class="perf-scrub" hidden>Preview
             <input type="range" value="0" min="0" step="0.04" aria-label="Choose a video frame before transcribing">
@@ -276,6 +277,7 @@
             <button type="button" class="neck-apply" hidden>Apply</button>
           </div>
           <button type="button" class="perf-map" hidden>Map neck</button>
+          <button type="button" class="neck-forget" title="Stop using this camera map for future takes" hidden>Forget map</button>
         </div>
       </div>
       <div class="perf-scope mono"></div>`;
@@ -283,9 +285,9 @@
     const [screen, tools] = media.children;
     const [frame, scrub, message, retry] = screen.children;
     const [seek, stamp] = scrub.children;
-    const [movie, image, target, marker] = frame.children;
+    const [movie, image, target, marker, alignment] = frame.children;
     const [grid, cross] = target.children;
-    const [hand, step, options, actions, map] = tools.children;
+    const [hand, step, options, actions, map, forget] = tools.children;
     const [origin, , endWire, method] = options.children;
     const [undo, reset, apply] = actions.children;
     const skeleton = window.ChoralimHand?.(frame, movie, tools);
@@ -298,6 +300,10 @@
     let mode, take = {}, liveHz, reference;
     let blob, url, offset = 0, hints = [], attempt = null;
     let calibration = null, points = [], cursor, frameTime;
+    // Only committed camera geometry survives preview teardown. Imported movies
+    // and past takes each own their own map. No frames or device access persist.
+    let cameraMap = null, cameraAspect = 0;
+    let adjustment = null, dragged = false;
     let ready = false;
     movie.muted = true;
     movie.playsInline = true;
@@ -455,6 +461,14 @@
       actions.hidden = !mapping || !points.length;
       apply.hidden = points.length !== 4;
       text(map, mapping ? "Cancel" : calibration ? "Remap neck" : "Map neck");
+      const showAlignment = !mapping && !image.hidden && !map.hidden && !!calibration;
+      forget.hidden = !showAlignment;
+      alignment.toggleAttribute("hidden", !showAlignment);
+      if (showAlignment) {
+        const { points: corners, firstFret, lastFret, x0, y0, x12, y12 } = calibration;
+        if (corners) drawNeck(alignment, corners, firstFret, lastFret, take.strings?.length || 6);
+        else drawNeck(alignment, [{ x: x0, y: y0 }, { x: x12, y: y12 }]);
+      } else alignment.replaceChildren();
       if (mapping) guide();
       else text(step, "");
       showHand(true);
@@ -473,14 +487,14 @@
       const midi = take.strings?.find(s => s.stringNumber === (low ? strings : 1))?.midiNote;
       const pitch = Number.isInteger(midi) ? names[(midi % 12 + 12) % 12] : "E";
       const string = quick ? "Center" : (low ? "Low " : "High ") + pitch;
-      const prompt = preview ? "Check grid · " + first + "–" + last :
+      const prompt = preview ? "Check grid · " + first + "–" + last + " · Drag to align" :
         (count + 1) + (quick ? "/2" : "/4") + " · " + string + " at " + wire;
       text(step, prompt);
-      target.setAttribute("aria-label", preview ? "Show grid over the video" :
+      target.setAttribute("aria-label", preview ? "Show grid over video. Drag the grid or a corner, or nudge the grid with arrows." :
         prompt + ". Aim with arrows, Shift for larger steps. Enter to mark, Backspace to undo, Escape to cancel.");
       if (preview) target.setAttribute("aria-pressed", "true");
       else target.removeAttribute("aria-pressed");
-      target.title = preview ? "Click to compare with the original frame" : "";
+      target.title = preview ? "Drag the grid or a corner to align. Click to compare with the original frame." : "";
       cross.hidden = preview;
       drawNeck(grid, points, first, last, strings);
     }
@@ -494,6 +508,8 @@
 
     function finish() {
       target.hidden = true;
+      adjustment = null;
+      dragged = false;
       points = [];
       controls();
     }
@@ -502,6 +518,22 @@
       finish();
       map.focus({ preventScroll: true });
     }
+
+    function commitMap(next) {
+      calibration = next;
+      if (!image.hidden) {
+        cameraMap = copyNeck(next);
+        cameraAspect = image.naturalWidth / image.naturalHeight;
+      }
+      closeMap();
+    }
+
+    forget.addEventListener("click", () => {
+      if (forget.hidden || image.hidden) return;
+      origin.value = "0";
+      endWire.value = "12";
+      commitMap(null);
+    });
 
     function centerLine(a, b) {
       // Preserve the two-point bridge fields even when both references are
@@ -551,15 +583,50 @@
     apply.addEventListener("click", () => {
       if (points.length !== 4) return;
       const [a, b, c, d] = points;
-      calibration = { ...centerLine(between(a, b, 0.5), between(c, d, 0.5)),
+      commitMap({ ...centerLine(between(a, b, 0.5), between(c, d, 0.5)),
         firstFret: Number(origin.value), lastFret: Number(endWire.value), points,
-        timeSec: image.hidden ? movie.currentTime : 0 };
-      closeMap();
+        timeSec: image.hidden ? movie.currentTime : 0 });
     });
+
+    // Realign an existing map without losing the fret numbers or re-marking
+    // the other corners. Only Apply changes the camera map for future takes.
+    function shiftGrid(from, dx, dy, corner = -1) {
+      const shifted = from.map((p, i) => corner < 0 || i === corner ? { x: p.x + dx, y: p.y + dy } : p);
+      if (!shifted.every(inFrame) || !neckWeights(shifted)) return;
+      points = shifted;
+      guide();
+    }
+
+    target.addEventListener("pointerdown", e => {
+      dragged = false;
+      if (target.hidden || e.button !== 0 || target.getAttribute("aria-pressed") !== "true") return;
+      const rect = target.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const distances = points.map(p => Math.hypot(rect.left + p.x * rect.width - e.clientX,
+        rect.top + p.y * rect.height - e.clientY));
+      const nearest = Math.min(...distances);
+      adjustment = { id: e.pointerId, x: e.clientX, y: e.clientY, rect, from: points,
+        corner: nearest <= 12 ? distances.indexOf(nearest) : -1 };
+      target.setPointerCapture?.(e.pointerId);
+    });
+    target.addEventListener("pointermove", e => {
+      if (!adjustment || adjustment.id !== e.pointerId || points.length !== 4) return;
+      const { x, y, rect, from, corner } = adjustment;
+      const dx = e.clientX - x, dy = e.clientY - y;
+      if (!dragged && Math.hypot(dx, dy) < 3) return;
+      dragged = true;
+      shiftGrid(from, dx / rect.width, dy / rect.height, corner);
+    });
+    function endAdjustment(e) {
+      if (adjustment?.id === e.pointerId) adjustment = null;
+    }
+    target.addEventListener("pointerup", endAdjustment);
+    target.addEventListener("pointercancel", endAdjustment);
 
     target.addEventListener("click", event => {
       if (target.hidden) return;
       if (points.length === 4) {
+        if (dragged && event.detail) { dragged = false; return; }
         const show = target.getAttribute("aria-pressed") !== "true";
         target.setAttribute("aria-pressed", String(show));
         text(step, show ? "Check grid · " + origin.value + "–" + endWire.value : "Original · Show grid");
@@ -576,8 +643,7 @@
         const line = centerLine(points[0], cursor);
         if (Math.hypot(line.x0 - line.x12, line.y0 - line.y12) < 0.05 ||
             Object.values(line).some(n => n < -2 || n > 3)) return text(step, "Check wire positions");
-        calibration = line;
-        return closeMap();
+        return commitMap(line);
       }
       if (points.length === 3 && !neckWeights([...points, cursor])) return text(step, "Check string order");
       points.push({ ...cursor });
@@ -591,11 +657,16 @@
         closeMap();
       } else if (event.key === "Backspace" && points.length) {
         undo.click();
-      } else if (event.target === target && points.length < 4 && event.key.startsWith("Arrow")) {
+      } else if (event.target === target && event.key.startsWith("Arrow")) {
         const delta = event.shiftKey ? 0.05 : 0.005;
-        cursor.x = clamp(cursor.x + delta * ((event.key === "ArrowRight") - (event.key === "ArrowLeft")), 0, 1);
-        cursor.y = clamp(cursor.y + delta * ((event.key === "ArrowDown") - (event.key === "ArrowUp")), 0, 1);
-        place(cross, cursor.x, cursor.y);
+        const dx = delta * ((event.key === "ArrowRight") - (event.key === "ArrowLeft"));
+        const dy = delta * ((event.key === "ArrowDown") - (event.key === "ArrowUp"));
+        if (points.length === 4) shiftGrid(points, dx, dy);
+        else {
+          cursor.x = clamp(cursor.x + dx, 0, 1);
+          cursor.y = clamp(cursor.y + dy, 0, 1);
+          place(cross, cursor.x, cursor.y);
+        }
       } else return;
       event.preventDefault();
       event.stopPropagation();
@@ -624,7 +695,15 @@
       if (blob && image.hidden) unavailable("Video unavailable in this format");
     });
     image.addEventListener("load", () => {
-      if (!image.hidden) loaded(image.naturalWidth, image.naturalHeight);
+      if (image.hidden) return;
+      // A changed crop invalidates normalized coordinates. Small rounding
+      // differences are normal for JPEG previews at different resolutions.
+      if (cameraMap && Math.abs(image.naturalWidth / image.naturalHeight / cameraAspect - 1) > .01) {
+        calibration = cameraMap = null;
+        finish();
+      }
+      if (!ready && canTrack) calibration = copyNeck(cameraMap);
+      loaded(image.naturalWidth, image.naturalHeight);
     });
     image.addEventListener("error", () => {
       if (!image.hidden) unavailable("Camera frame unavailable");
@@ -639,7 +718,7 @@
       skeleton?.set(hints);
       // A missing pose is a tracking gap. Never replace it with a centre dot.
       hints = hints.filter(h => !h.points);
-      if (!next || (blob && next !== blob)) {
+      if (!next || next !== blob || !image.hidden) {
         calibration = null;
         origin.value = "0";
         endWire.value = "12";
@@ -664,6 +743,7 @@
     function preview(jpeg) {
       if (!jpeg) {
         if (image.hidden) return;
+        calibration = null;
         image.hidden = true;
         image.removeAttribute("src");
         unavailable(blob ? "" : "Choose a video or start the camera");
@@ -671,10 +751,13 @@
         return;
       }
       if (image.hidden) {
+        calibration = null;
         image.hidden = false;
         unavailable("");
       }
       if (target.hidden) image.src = "data:image/jpeg;base64," + jpeg;
+      // Check the first image's dimensions before arming with a reused map.
+      return !cameraMap || ready;
     }
 
     function refresh(force) {
@@ -695,7 +778,7 @@
 
     function tracking(enabled) {
       canTrack = enabled;
-      if (!canTrack) calibration = null;
+      if (!canTrack) calibration = cameraMap = null;
       finish();
     }
 

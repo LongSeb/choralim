@@ -50,6 +50,56 @@ class CliTests(unittest.TestCase):
         self.assertEqual(proc.stdout, b"")
         self.assertTrue(proc.stderr.strip())
 
+    def test_lead_mode_uses_one_detector(self):
+        pluck(self.wav, 48000, pitch=329.62756)
+        result = self.transcribe("--part", "lead")
+        self.assertEqual(result["provider"], "lead")
+        self.assertEqual(len(result["notes"]), 1)
+        self.assertAlmostEqual(result["notes"][0]["pitchHz"], 329.63, delta=0.1)
+        for args in [("--part", "lead", "--model", "poly.onnx"),
+                     ("--part", "lead", "--string", "2"), ("--part", "unknown"),
+                     ("--isolate", "missing.onnx")]:
+            self.transcribe(*args, success=False)
+
+    def test_lead_wide_vibrato_and_semitone_trill(self):
+        for trill in (False, True):
+            rate = 48000
+            samples = array.array("h")
+            phase = 0.0
+            for i in range(rate):
+                t = i / rate
+                cycle = 0.5 - 0.5 * math.cos(math.tau * 5 * t)
+                semitones = round(cycle) if trill else cycle
+                phase += math.tau * 329.62756 * 2 ** (semitones / 12) / rate
+                samples.append(round(12000 * math.sin(phase) + 5000 * math.sin(2 * phase)))
+            if sys.byteorder != "little":
+                samples.byteswap()
+            with wave.open(str(self.wav), "wb") as f:
+                f.setparams((1, 2, rate, 0, "NONE", ""))
+                f.writeframes(samples)
+            notes = self.transcribe("--part", "lead")["notes"]
+            if trill:
+                self.assertGreaterEqual(len(notes), 8)
+            else:
+                self.assertEqual(len(notes), 1)
+
+    def test_lead_ignores_silence_and_separates_repeated_plucks(self):
+        pluck(self.wav, 48000, pitch=220)
+        with wave.open(str(self.wav)) as f:
+            params, samples = f.getparams(), f.readframes(f.getnframes())
+        with wave.open(str(self.wav), "wb") as f:
+            f.setparams(params)
+            f.writeframes(samples + samples)
+        notes = self.transcribe("--part", "lead")["notes"]
+        self.assertEqual(len(notes), 2)
+        for note, t in zip(notes, (0.2, 1.0)):
+            self.assertAlmostEqual(note["pitchHz"], 220, delta=0.1)
+            self.assertAlmostEqual(note["onsetSec"], t, delta=0.04)
+        with wave.open(str(self.wav), "wb") as f:
+            f.setparams(params)
+            f.writeframes(bytes(len(samples)))
+        self.assertEqual(self.transcribe("--part", "lead")["notes"], [])
+
     def test_resampling_preserves_pitch_and_onset(self):
         for rate in (44100, 48000, 96000, 192000):
             with self.subTest(rate=rate):

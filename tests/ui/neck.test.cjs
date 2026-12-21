@@ -184,3 +184,137 @@ test("Keyboard aim, undo and confirmation work without a pointer", t => {
   assert.equal(view.neck().points[3].y, 0.555);
   assert.equal(view.neck().points[2].y, 0.5);
 });
+
+test("A new camera preview reuses only committed live geometry, independent of movies and older takes", t => {
+  const { w, view, movie, map, apply, mark, select, root, key, find } = setup(t);
+  const image = find("img");
+  Object.defineProperties(image, { naturalWidth: { value: 450 }, naturalHeight: { value: 800 } });
+  function preview() {
+    view.update({ phase: "empty" });
+    view.preview("AAAA");
+    image.dispatchEvent(new w.Event("load"));
+  }
+  const forget = find(".neck-forget");
+  view.video(null);
+  preview();
+  assert.equal(forget.hidden, true);
+  map.click();
+  select(".perf-origin", 4);
+  select(".neck-end", 16);
+  mark(.1, .3);
+  mark(.1, .7);
+  mark(.8, .4);
+  mark(.8, .6);
+  apply.click();
+  const saved = plain(view.neck());
+  assert.equal(saved.timeSec, 0);
+  assert.equal(forget.hidden, false);
+  view.update({ phase: "recording" });
+  assert.equal(forget.hidden, true);
+  assert.equal(find(".neck-preview").hasAttribute("hidden"), true);
+  view.update({ phase: "transcribing" });
+  view.video(null);
+  assert.equal(view.neck(), null);
+  assert.equal(image.hasAttribute("src"), false);
+  view.update({ phase: "ready" });
+  view.video(new w.Blob(), 0, [], { ...saved, timeSec: 1.5, firstFret: 3 });
+  movie.dispatchEvent(new w.Event("loadedmetadata"));
+  assert.equal(view.neck().firstFret, 3);
+  assert.equal(forget.hidden, true);
+  view.video(null);
+  view.update({ phase: "empty" });
+  view.video(new w.Blob());
+  movie.dispatchEvent(new w.Event("loadedmetadata"));
+  assert.equal(view.neck(), null);
+  map.click();
+  select(".neck-mode", "quick");
+  mark(.2, .2);
+  mark(.9, .2);
+  assert.equal(view.neck().x0, .2);
+  view.video(null);
+  preview();
+  assert.deepEqual(plain(view.neck()), saved);
+  assert.equal(root.querySelectorAll(".neck-preview .neck-wire").length, 11);
+  assert.equal(forget.hidden, false);
+  map.click();
+  find(".neck-reset").click();
+  mark(.4, .4);
+  key("Escape");
+  view.video(null);
+  preview();
+  assert.deepEqual(plain(view.neck()), saved);
+  forget.click();
+  assert.equal(view.neck(), null);
+  assert.equal(map.textContent, "Map neck");
+  assert.equal(forget.hidden, true);
+  view.video(null);
+  preview();
+  assert.equal(view.neck(), null);
+});
+
+test("A saved map can be realigned by dragging or keyboard without re-marking all corners", t => {
+  const { w, view, map, mark, apply, target, key } = setup(t);
+  map.click();
+  mark(.1, .3);
+  mark(.1, .7);
+  mark(.8, .4);
+  mark(.8, .6);
+  apply.click();
+  const original = plain(view.neck());
+  map.click();
+  function drag(x, y, dx, dy) {
+    const pointer = (type, x, y) => target.dispatchEvent(new w.MouseEvent(type,
+      { clientX: 110 + x * 450, clientY: 20 + y * 800, detail: 1 }));
+    pointer("pointerdown", x, y);
+    pointer("pointermove", x + dx, y + dy);
+    pointer("pointerup", x + dx, y + dy);
+    pointer("click", x + dx, y + dy);
+    assert.equal(target.getAttribute("aria-pressed"), "true");
+  }
+  drag(.5, .5, .1, .1);
+  drag(.2, .4, .05, 0);
+  drag(.25, .4, 0, .5); // Crossing the string order is rejected.
+  key("ArrowDown", true);
+  assert.deepEqual(plain(view.neck()), original);
+  apply.click();
+  const { points } = view.neck();
+  assert.equal(points[0].x, .25);
+  assert.equal(points[0].y, .45);
+  assert.equal(points[1].x, .2);
+  assert.equal(points[2].x, .9);
+  assert.equal(points[2].y, .55);
+});
+
+test("Quick maps return on camera reopen and are invalidated by crop or tracking changes", t => {
+  const { w, view, find, map, mark, select } = setup(t);
+  const image = find("img");
+  let width = 450;
+  Object.defineProperties(image, { naturalWidth: { get: () => width }, naturalHeight: { value: 800 } });
+  function preview() {
+    view.video(null);
+    const armed = view.preview("AAAA");
+    image.dispatchEvent(new w.Event("load"));
+    return armed;
+  }
+  function quick() {
+    map.click();
+    select(".neck-mode", "quick");
+    mark(.2, .5);
+    mark(.8, .5);
+    return plain(view.neck());
+  }
+  assert.equal(preview(), true);
+  const live = quick();
+  assert.equal(preview(), false); // Wait for a decoded frame before reusing a map.
+  assert.equal(view.preview("BBBB"), true);
+  assert.deepEqual(plain(view.neck()), live);
+  assert.equal(find(".neck-preview line").getAttribute("x1"), "20%");
+  width = 960;
+  preview();
+  assert.equal(view.neck(), null);
+  quick();
+  view.tracking(false);
+  view.tracking(true);
+  preview();
+  assert.equal(view.neck(), null);
+});

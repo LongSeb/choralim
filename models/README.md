@@ -231,3 +231,21 @@ on the pickup mix, 87.20% on the microphone and 81.77% in the combined room
 test. The room test gained 11 exact positions over the original weights with
 the same decoder. On pickups the candidate still added three extra pitches
 and missed one more. The packaged model retains the original weights.
+
+## Backing track separation
+
+The standalone ONNX build ships [guitar.onnx](guitar.onnx), a guitar-output export of the six-source [HTDemucs model](https://github.com/facebookresearch/demucs) from Meta, with the [upstream MIT notice](DEMUCS-LICENSE.txt). It is separate from Choralim's standard tuning model. The DAW insert does not load it. No network access is needed during separation.
+
+The worker resamples to stereo 44.1 kHz and evaluates overlapping 7.8 second windows with 25% overlap. A waveform branch and a complex spectral branch reconstruct the guitar estimate. The worker blends the windows and restores the source length at 48 kHz. Measured peak memory for the separator on Apple silicon was about 2.8 GB. Mono input is duplicated. Stereo separation can suppress more accompaniment. Other guitars and some vocals may remain.
+
+**Lead + backing** tracks one pitch at a time across the isolated signal, using harmonic agreement, continuity, waveform changes at repeated picks and sustained vibrato. Nearby hand observations can reduce the score of implausible octave choices, then guide the fretboard solver. **Guitar + backing** uses the polyphonic transcription path on the same guitar estimate. The two detectors never contribute events to the same pass.
+
+To reproduce the export, use Python 3.12 and the upstream [checkpoint](https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th). The [export script](../tools/separation/export.py) checks its SHA-256 before loading, stores exactly representable half-precision weights compactly and compares both ONNX outputs with PyTorch.
+
+```sh
+python3 -m pip install torch==2.7.1 torchaudio==2.7.1 demucs==4.0.1 numpy onnx onnxruntime
+python3 tools/separation/export.py 5c90dfd2-34c22ccb.th guitar.onnx
+choralim-cli transcribe --input mix.wav --isolate models/guitar.onnx --part lead --preset drop-c
+```
+
+The shipped export has SHA-256 `36163b277a1b62eb3faa2983ede6e652d9364aa017835b8c8a99e14a88af686d`. Export tool versions can change serialization. Use `-DCHORALIM_TEST_GUITAR_ISOLATION=ON` in an ONNX-enabled test build for the multi-window pluck test. The CLI accepts stereo WAVs with `--isolate`. For a pre-separated mono stem, omit `--isolate` and keep `--part lead`.

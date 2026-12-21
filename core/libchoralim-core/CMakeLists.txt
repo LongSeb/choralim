@@ -28,6 +28,8 @@ add_library(choralim-core STATIC
     src/calibration_analyzer.cpp
     src/calibration_session.cpp
     src/transcription.cpp
+    src/lead_line.cpp
+    src/guitar_isolation.cpp
     src/transcription_dsp.cpp
     src/transcription_model.cpp
     src/technique_detection.cpp

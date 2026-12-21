@@ -45,6 +45,16 @@ TEST_CASE("Audio import preserves mono samples and averages stereo through the f
         writeAudio(temp.getFile(), audio, 48000);
         const auto mono = ca::decodeAudioFile(temp.getFile(), 48000, 1.0);
         REQUIRE(mono.size() == 4101);
+        const auto separated = ca::decodeAudioFile(temp.getFile(), 48000, 1.0, true);
+        REQUIRE(separated.mono == mono);
+        if (channels == 2) {
+            REQUIRE(separated.side.size() == mono.size());
+            CHECK(separated.side.front() == 0.625f);
+            CHECK(separated.side[4095] == -0.25f);
+            CHECK(separated.side.back() == -0.5f);
+        } else {
+            CHECK(separated.side.empty());
+        }
         CHECK(mono.front() == (channels == 1 ? 1.25f : 0.625f));
         CHECK(mono[4095] == (channels == 1 ? 0.0f : 0.25f));
         CHECK(mono.back() == (channels == 1 ? -0.5f : 0.0f));
@@ -64,6 +74,11 @@ TEST_CASE("AIFF import preserves stereo balance, frequency and duration across r
         writeAudio(temp.getFile(), audio, rate);
         const auto mono = ca::decodeAudioFile(temp.getFile(), 48000, 0.25);
         REQUIRE(mono.size() == 12000);
+        const auto separated = ca::decodeAudioFile(temp.getFile(), 48000, 0.25, true);
+        REQUIRE(separated.mono == mono);
+        REQUIRE(separated.side.size() == mono.size());
+        for (std::size_t i = 0; i < mono.size(); i += 271)
+            CHECK(std::abs(mono[i] + separated.side[i]) < 1e-6f);
         double error = 0.0;
         for (std::size_t i = 0; i < mono.size(); ++i)
             error = std::max(error, std::abs(mono[i] - 0.4 * std::sin(omega * static_cast<double>(i) / 48000)));

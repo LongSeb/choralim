@@ -40,6 +40,7 @@ struct MovieReader {
     AVAssetReaderTrackOutput* output;
     AVAssetTrack* track;
     double endSeconds;
+    std::size_t audioChannels = 1;
 
     MovieReader(const juce::File& file, AVMediaType type, NSDictionary* settings, double start = 0)
     {
@@ -55,6 +56,20 @@ struct MovieReader {
         endSeconds = CMTimeGetSeconds(CMTimeRangeGetEnd(track.timeRange));
         if (!(std::isfinite(endSeconds) && endSeconds > 0))
             throw std::runtime_error("Cannot determine the movie track length.");
+
+        if ([type isEqualToString:AVMediaTypeAudio] && [settings[AVNumberOfChannelsKey] intValue] == 2) {
+            // Avoid upmixing a mono recording or manufacturing a stereo image
+            // from the surround channels of a movie.
+            auto format = (__bridge CMAudioFormatDescriptionRef)track.formatDescriptions.firstObject;
+            const auto* stream = format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : nullptr;
+            if (stream && stream->mChannelsPerFrame == 2) {
+                audioChannels = 2;
+            } else {
+                NSMutableDictionary* mono = [settings mutableCopy];
+                mono[AVNumberOfChannelsKey] = @1;
+                settings = mono;
+            }
+        }
 
         NSError* error = nil;
         reader = [AVAssetReader assetReaderWithAsset:asset error:&error];
@@ -309,7 +324,7 @@ std::vector<core::FretHint> trackHands(const juce::File& file, NeckLine line,
     return analyzeHands(file,line,cancel,6,false).hints;
 }
 
-std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, double maxSeconds)
+DecodedAudio decodeMovieAudio(const juce::File& file, double targetRate, double maxSeconds, bool keepSide)
 {
     @autoreleasepool {
         if (!(targetRate >= TakeProject::kMinSampleRate && targetRate <= TakeProject::kMaxSampleRate
@@ -318,11 +333,11 @@ std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, d
         if (!(maxSeconds > 0 && std::isfinite(maxSeconds)))
             throw std::runtime_error("Choose a positive, finite movie duration limit.");
         // AVAssetReader rejects output rates over 192 kHz. For faster audio
-        // interfaces, expand the decoded mono signal in place after reading.
+        // interfaces, expand the decoded planes in place after reading.
         const double decodeRate = std::min(targetRate, 192000.0);
         MovieReader movie(file, AVMediaTypeAudio, @{
             AVFormatIDKey: @(kAudioFormatLinearPCM), AVSampleRateKey: @(decodeRate),
-            AVNumberOfChannelsKey: @1, AVLinearPCMBitDepthKey: @32,
+            AVNumberOfChannelsKey: @(keepSide ? 2 : 1), AVLinearPCMBitDepthKey: @32,
             AVLinearPCMIsFloatKey: @YES, AVLinearPCMIsBigEndianKey: @NO,
             AVLinearPCMIsNonInterleaved: @NO
         });
@@ -331,48 +346,80 @@ std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, d
         // Some AAC decoders supply an extra partial packet beyond the edit.
         const auto limit = static_cast<std::size_t>(std::round(movie.endSeconds * decodeRate));
         const auto outputLimit = static_cast<std::size_t>(std::round(movie.endSeconds * targetRate));
-        std::vector<float> mono;
+        const auto frameBytes = movie.audioChannels * sizeof(float);
+        if (outputLimit > TakeSet::kMaxTotalAudioBytes / frameBytes)
+            throw std::runtime_error("Movie audio exceeds the take limit. Trim the movie and try again.");
+        DecodedAudio audio;
+        auto& mono = audio.mono;
         mono.reserve(outputLimit);
+        if (movie.audioChannels == 2)
+            audio.side.reserve(outputLimit);
+        std::array<float, 8192> stereo;
         for (;;) {
             @autoreleasepool {
                 auto sample = movie.next();
                 if (!sample)
                     break;
-                const auto block = CMSampleBufferGetDataBuffer(sample.get());
+                const CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample.get());
                 if (block == nullptr)
                     continue; // Empty edit. The next timestamp preserves the gap.
                 const auto bytes = CMBlockBufferGetDataLength(block);
                 const double start = std::round(
                     CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample.get())) * decodeRate);
-                if (!std::isfinite(start) || start < 0 || bytes % sizeof(float) != 0)
+                const CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample.get());
+                const auto* stream = format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : nullptr;
+                if (!std::isfinite(start) || start < 0 || bytes % frameBytes != 0 ||
+                    !stream || stream->mChannelsPerFrame != movie.audioChannels || stream->mBytesPerFrame != frameBytes)
                     throw std::runtime_error("Invalid PCM data or timestamp in the movie.");
                 if (start >= static_cast<double>(limit) || bytes == 0)
                     continue;
                 const auto offset = static_cast<std::size_t>(start);
-                const auto frames = std::min(bytes / sizeof(float), limit - offset);
-                if (offset + frames > mono.size())
+                const auto frames = std::min(bytes / frameBytes, limit - offset);
+                if (offset + frames > mono.size()) {
                     mono.resize(offset + frames);
-                if (CMBlockBufferCopyDataBytes(block, 0, frames * sizeof(float),
-                                               mono.data() + offset) != kCMBlockBufferNoErr)
-                    throw std::runtime_error("Could not copy the movie audio samples.");
+                    if (movie.audioChannels == 2)
+                        audio.side.resize(mono.size());
+                }
+                if (movie.audioChannels == 1) {
+                    if (CMBlockBufferCopyDataBytes(block, 0, frames * frameBytes,
+                                                   mono.data() + offset) != kCMBlockBufferNoErr)
+                        throw std::runtime_error("Could not copy the movie audio samples.");
+                    continue;
+                }
+                for (std::size_t pos = 0; pos < frames; ) {
+                    const auto count = std::min(frames - pos, stereo.size() / 2);
+                    if (CMBlockBufferCopyDataBytes(block, pos * frameBytes, count * frameBytes,
+                                                   stereo.data()) != kCMBlockBufferNoErr)
+                        throw std::runtime_error("Could not copy the movie audio samples.");
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const auto left = 0.5f * stereo[2 * i], right = 0.5f * stereo[2 * i + 1];
+                        mono[offset + pos + i] = left + right;
+                        audio.side[offset + pos + i] = left - right;
+                    }
+                    pos += count;
+                }
             }
         }
         if (mono.empty())
             throw std::runtime_error("The movie contains no audio samples.");
-        if (targetRate > decodeRate) {
-            const auto last = mono.size() - 1;
-            const auto size = std::round(static_cast<double>(mono.size()) * targetRate / decodeRate);
-            mono.resize(std::min(outputLimit, static_cast<std::size_t>(size)));
-            for (std::size_t i = mono.size(); i-- > 0;) {
-                const double position = static_cast<double>(i) * decodeRate / targetRate;
-                const auto left = std::min(last, static_cast<std::size_t>(position));
-                mono[i] = std::lerp(mono[left], mono[std::min(left + 1, last)],
-                                    static_cast<float>(position - static_cast<double>(left)));
+        for (auto* plane : {&mono, &audio.side}) {
+            if (plane->empty())
+                continue;
+            if (targetRate > decodeRate) {
+                const auto last = plane->size() - 1;
+                const auto size = std::round(static_cast<double>(plane->size()) * targetRate / decodeRate);
+                plane->resize(std::min(outputLimit, static_cast<std::size_t>(size)));
+                for (std::size_t i = plane->size(); i-- > 0;) {
+                    const double position = static_cast<double>(i) * decodeRate / targetRate;
+                    const auto left = std::min(last, static_cast<std::size_t>(position));
+                    (*plane)[i] = std::lerp((*plane)[left], (*plane)[std::min(left + 1, last)],
+                                            static_cast<float>(position - static_cast<double>(left)));
+                }
             }
+            if (!std::ranges::all_of(*plane, [](float value) { return std::isfinite(value); }))
+                throw std::runtime_error("The movie contains invalid audio samples.");
         }
-        if (!std::ranges::all_of(mono, [](float value) { return std::isfinite(value); }))
-            throw std::runtime_error("The movie contains invalid audio samples.");
-        return mono;
+        return audio;
     }
 }
 

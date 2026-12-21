@@ -10,7 +10,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Run the embedded UI with JUCE's asynchronous invoke/complete protocol. The
 // host replies use the field names emitted by the native app and insert.
-async function openStudio(t, mode, manualFrames = false, take) {
+async function openStudio(t, mode, manualFrames = false, take, media = {}) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", error => errors.push(error.message));
@@ -28,7 +28,8 @@ async function openStudio(t, mode, manualFrames = false, take) {
   const calls = [];
   const listeners = new Map();
   const replies = {
-    getInitialState: { mode, deviceOpen: true, theme: "royal-purple", sampleRate: 48000, bufferSize: 128, take, media: { camera: true, tracking: true, video: true } },
+    getInitialState: { mode, deviceOpen: true, theme: "royal-purple", sampleRate: 48000, bufferSize: 128, take,
+      media: { camera: true, tracking: true, video: true, ...media } },
     getAudioDevices: {
       mode, deviceTypes: ["WASAPI"], currentDeviceType: "WASAPI",
       inputDevices: ["Guitar"], currentInputDevice: "Guitar",
@@ -1844,6 +1845,7 @@ test("Record exposes import without an audio device and connects the pitch panel
   const { id, doc, replies, calls, telemetry, calibration, takeEvent } =
     await openStudio(t, "standalone", false, takeState({ takeId: 0 }));
   id("tab-record").click();
+  assert.equal(id("takePart"), null);
   doc.querySelector('[data-preset="Pitch"]').click();
   assert.equal(id("performancePanel").hidden, false);
   calibration({ liveTuner: { valid: true, frequencyHz: 440 } });
@@ -1859,4 +1861,93 @@ test("Record exposes import without an audio device and connects the pitch panel
   takeEvent(readyTake({ takeId: 1, wetPlayback: true }));
   assert.equal(id("takeWav").textContent, "Save dry WAV");
   assert.match(id("takeSource").textContent, /Recorded tone/);
+});
+
+test("Part defaults to original for recording and audio, and single-string bypasses an explicit choice", async t => {
+  const { id, calls, replies, takeEvent } = await openStudio(t, "standalone", false, takeState(), { guitarIsolation: true });
+  id("tab-record").click();
+  const part = id("takePart");
+  assert.equal(part.value, "auto");
+  assert.equal(part.labels[0].htmlFor, "takePart");
+  assert.equal(part.getAttribute("aria-describedby"), "takeStringHint");
+  assert.match(id("takeStringHint").textContent, /Original for audio/);
+  assert.deepEqual(Array.from(part.options, item => item.textContent), ["Auto", "Lead + backing", "Guitar + backing", "Original"]);
+  replies.takeCommand = takeState({ phase: "recording", revision: 1 });
+  id("takeRecord").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "record" });
+  assert.ok(part.parentElement.hidden);
+  takeEvent(takeState({ revision: 2 }));
+  change(part, "guitar");
+  assert.match(id("takeStringHint").textContent, /including chords/);
+  replies.takeCommand = takeState({ phase: "recording", revision: 3, part: "guitar" });
+  id("takeRecord").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "record", part: "guitar" });
+  takeEvent({ revision: 4, phase: "transcribing" });
+  assert.match(id("takeHint").textContent, /Isolating guitar.*chords/);
+  takeEvent(takeState({ revision: 5 }));
+  change(id("takeSingleString"), "2");
+  assert.ok(part.disabled);
+  replies.takeCommand = takeState({ phase: "recording", revision: 6, singleString: 2 });
+  id("takeRecord").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "record", singleString: 2 });
+  takeEvent(takeState({ revision: 7 }));
+  assert.equal(part.disabled, false);
+  assert.equal(part.value, "guitar");
+  change(part, "auto");
+  replies.mediaCommand = { ok: true, video: false, take: takeState({ phase: "transcribing", revision: 8 }) };
+  id("takeImport").click();
+  await settle();
+  assert.equal("part" in calls.filter(c => c.name === "mediaCommand").at(-1).params[0], false);
+});
+
+test("Review explains Auto before sending an imported movie for lead transcription", async t => {
+  const { id, doc, calls, replies } = await openStudio(t, "standalone", false, takeState(), { guitarIsolation: true });
+  id("tab-record").click();
+  doc.defaultView.URL.createObjectURL = () => "blob:clip";
+  doc.defaultView.URL.revokeObjectURL = () => {};
+  replies.mediaCommand = { ok: true, video: true, name: "Solo.mp4", bytes: 1, data: "AA==", mime: "video/mp4" };
+  id("takeImport").click();
+  await settle();
+  assert.match(id("takeMediaNote").textContent, /Auto isolates the lead.*For chords, choose Guitar \+ backing/);
+  assert.equal(id("takePart").disabled, false);
+  replies.mediaCommand = { ok: true, take: takeState({ phase: "transcribing", revision: 1, part: "lead" }) };
+  id("takeTranscribe").click();
+  await settle();
+  const request = calls.filter(c => c.name === "mediaCommand").at(-1).params[0];
+  assert.equal(request.action, "import");
+  assert.equal(request.part, "lead");
+  assert.match(id("takeHint").textContent, /lead guitar.*one note at a time/);
+  assert.equal(id("takeHint").textContent, id("tabCaption").textContent);
+});
+
+test("New camera take parks the previous take and only enables preview after a successful switch", async t => {
+  const bank = { takes: [{ id: 1, name: "Solo", dirty: true, durationSec: 3.5 }], canAddTake: true };
+  const { id, doc, calls, replies, takeEvent } = await openStudio(t, "standalone", false, takeState());
+  doc.defaultView.URL.createObjectURL = () => "blob:clip";
+  doc.defaultView.URL.revokeObjectURL = () => {};
+  replies.mediaCommand = { ok: true, camera: true, bytes: 1, data: "AA==", mime: "video/mp4" };
+  const clip = readyTake({ ...bank, takeId: 1, hasVideo: true });
+  takeEvent(clip);
+  await settle();
+  id("tab-tablature").click();
+  const actions = () => calls.filter(c => c.name === "mediaCommand").map(c => c.params[0].action);
+  assert.equal(id("takeCameraAgain").hidden, false);
+  replies.takeCommand = { ...clip, revision: 5, error: "Can't add another take." };
+  id("takeCameraAgain").click();
+  await settle();
+  assert.deepEqual(actions(), ["info", "chunk"]);
+  replies.takeCommand = takeState({ ...bank, takeId: 0, revision: 6 });
+  replies.mediaCommand = { ok: true, ready: true };
+  id("takeCameraAgain").click();
+  await settle();
+  assert.deepEqual(lastRequest(calls), { action: "selectTake", takeId: 0, expectedTakeId: 1 });
+  assert.deepEqual(actions(), ["info", "chunk", "enable", "preview"]);
+  assert.equal(id("workspace-record").hidden, false);
+  assert.equal(id("recordTakePicker").value, "0");
+  assert.match(id("recordTakePicker").options[0].textContent, /Solo/);
+  assert.equal(id("takeCamera").getAttribute("aria-pressed"), "true");
+  assert.equal(id("takeRecord").disabled, false);
 });

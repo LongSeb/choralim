@@ -35,11 +35,12 @@ struct Transcription {
 /// Input is one dry channel at kAnalysisRate Hz. An empty model path selects
 /// the DSP detector. Explicit model requests propagate loading/inference errors.
 /// singleString = 0 for polyphony, or a 1-based string for a monophonic line.
-/// In polyphonic mode only, reliable hints near an attack bias its fingering.
+/// Lead mode tracks one foreground guitar across strings on an isolated stem.
+/// It replaces the polyphonic detector. Both use hand hints for fingering.
 /// Hints may be unordered. Missing or invalid samples leave audio in control.
 [[nodiscard]] Transcription transcribeGuitar(
     std::span<const float> mono48k, const GuitarProfile& profile,
     const std::filesystem::path& modelPath = {}, int singleString = 0,
-    std::span<const FretHint> hints = {});
+    std::span<const FretHint> hints = {}, bool leadOnly = false);
 
 } // namespace choralim::core

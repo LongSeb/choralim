@@ -59,6 +59,8 @@ class PreviewTests(unittest.TestCase):
             (app / name).write_bytes(name.encode())
         model = (preview.ROOT / "models/standard.onnx").read_bytes()
         (app / "standard.onnx").write_bytes(model)
+        for name in ("guitar.onnx", "DEMUCS-LICENSE.txt"):
+            (app / name).write_bytes(b"studio only")
         for sdk, names in (("ort", ["LICENSE", "Privacy.md", "ThirdPartyNotices.txt"]),
                            ("directml", ["LICENSE.txt", "LICENSE-CODE.txt", "ThirdPartyNotices.txt"])):
             folder = build / f"_deps/choralim_{sdk}-src"
@@ -70,6 +72,9 @@ class PreviewTests(unittest.TestCase):
         with ZipFile(self.stage / "Choralim-test-Windows-x64-unsigned.zip") as archive:
             plugin = "Choralim/Optional Plug-ins/Choralim.vst3/Contents/x86_64-win/"
             self.assertEqual(archive.read(plugin + "standard.onnx"), model)
+            for name in ("guitar.onnx", "DEMUCS-LICENSE.txt"):
+                self.assertNotIn(plugin + name, archive.namelist())
+                self.assertEqual(archive.read("Choralim/" + name), b"studio only")
             self.assertEqual(archive.read(plugin + "onnxruntime.dll"), b"onnxruntime.dll")
             self.assertNotIn(plugin + "onnxruntime_providers_shared.dll", archive.namelist())
             self.assertIn("Choralim/Optional Plug-ins/INSTALL.txt", archive.namelist())

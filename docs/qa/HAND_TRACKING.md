@@ -1,5 +1,22 @@
 # Video transcription in the studio preview
 
+## Playing over a backing track
+
+In the standalone ONNX builds, choose a tuning, leave **All strings** selected and import a movie. The **Part** menu controls what the worker hears. Playback always uses the original take.
+
+| Part | Best use | Analysis |
+| --- | --- | --- |
+| Auto | A performance video or a direct recording | Lead + backing for imported movies. Original for audio files and new recordings. |
+| Lead + backing | A solo over a mix | Isolate guitar locally, then follow one pitch across strings. Simultaneous notes are excluded. |
+| Guitar + backing | Chords or double stops over a mix | Isolate guitar, then run the existing polyphonic detector. |
+| Original | Dry guitar or an already isolated part | Bypass separation. This is also how a single-string lock works. |
+
+The [local separator](../../models/README.md#backing-track-separation) uses stereo when available. The first pass may take several seconds and needs about 3 GB of free memory on the tested Apple silicon machine. The temporary guitar stem is discarded after analysis. A second guitar, bends, a masked attack or a quiet melody can still confuse it. With a neck map, visible hand position helps disambiguate octave errors and choose frets. A wrong tuning can produce correct pitches on the wrong strings. OpenAI review is optional.
+
+## Retake without mapping again
+
+Map the neck once in the camera preview. After recording, use **New camera take** to keep the previous take and reopen preview. Check the grid and press **Record** when ready. Drag the grid or adjust individual corners if the guitar moved. **Forget map** clears the remembered mapping. Camera maps live in memory for this session. A different preview aspect ratio invalidates the map. A camera change with the same aspect ratio needs a visual check. An imported movie has its own mapping.
+
 ## Compare two takes
 
 1. In **Record**, start a new take, choose **Import** and select a local H.264 MP4 with sound. Choose **All strings** and check the tuning. Choose **Transcribe** without a map for the audio baseline.

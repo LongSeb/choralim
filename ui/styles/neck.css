@@ -56,6 +56,20 @@
 .neck-grid .neck-string { stroke-opacity: 0.55; }
 .neck-grid .neck-edge { stroke: var(--accent-primary); stroke-width: 1.5; }
 .neck-grid circle { stroke: var(--bg-void); fill: var(--accent-primary); }
+.neck-preview { opacity: .65; }
+.neck-preview circle { r: 2px; }
+.neck-forget {
+  padding: 5px var(--space-2);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--ink-secondary);
+  font: 500 12px/16px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.neck-forget:hover { background: var(--surface-4); border-color: var(--accent-primary); }
 .perf-frame .perf-target[aria-pressed] { cursor: pointer; }
 .perf-target[aria-pressed="false"] .neck-grid { visibility: hidden; }
 

@@ -4,6 +4,7 @@
 #include "../src/HandAnnotations.h"
 
 #include <choralim/core/transcription.hpp>
+#include <choralim/core/guitar_isolation.hpp>
 #include <choralim/core/tuning.hpp>
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -20,10 +21,10 @@ namespace cc = choralim::core;
 namespace {
 constexpr auto usage = "Usage: choralim-cli transcribe --input take.wav "
                        "[--profile guitar.json | --preset e-standard] [--model file.onnx] [--string 1..7] "
-                       "[--fret-hints hints.json]";
+                       "[--fret-hints hints.json] [--isolate guitar.onnx] [--part lead]";
 
 struct Options {
-    juce::String input, profile, preset, model, singleString, fretHints;
+    juce::String input, profile, preset, model, singleString, fretHints, isolate, part;
 };
 
 Options parse(const juce::StringArray& args)
@@ -39,11 +40,17 @@ Options parse(const juce::StringArray& args)
                    : key == "--preset" ? &options.preset
                    : key == "--string" ? &options.singleString
                    : key == "--fret-hints" ? &options.fretHints
+                   : key == "--isolate" ? &options.isolate
+                   : key == "--part" ? &options.part
                    : key == "--model" ? &options.model : nullptr;
         if (!dest || dest->isNotEmpty() || value.isEmpty() || value.startsWith("--"))
             throw std::invalid_argument(usage);
         *dest = value;
     }
+    if ((options.part.isNotEmpty() && options.part != "lead")
+        || (options.part.isNotEmpty() && options.model.isNotEmpty())
+        || (options.singleString.isNotEmpty() && (options.part.isNotEmpty() || options.isolate.isNotEmpty())))
+        throw std::invalid_argument(usage);
     if (options.input.isEmpty() || (options.profile.isNotEmpty() && options.preset.isNotEmpty()))
         throw std::invalid_argument(usage);
     if (options.singleString.isNotEmpty() && (options.singleString.length() != 1 ||
@@ -88,7 +95,7 @@ std::vector<cc::FretHint> loadFretHints(const juce::String& path)
     return choralim::app::parseHandAnnotations(juce::JSON::parse(file), true);
 }
 
-std::vector<float> readInput(const juce::File& file)
+choralim::app::DecodedAudio readInput(const juce::File& file, bool stereo)
 {
     auto stream = file.createInputStream();
     if (!stream)
@@ -96,12 +103,12 @@ std::vector<float> readInput(const juce::File& file)
     choralim::app::audio_import_detail::checkContainerLength(*stream, true);
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(stream.release(), true));
-    if (!reader || reader->numChannels != 1 || reader->lengthInSamples <= 0
+    if (!reader || (reader->numChannels != 1 && !(stereo && reader->numChannels == 2)) || reader->lengthInSamples <= 0
         || !(reader->sampleRate >= 44100 && reader->sampleRate <= 192000))
-        throw std::invalid_argument("Expected a non-empty mono WAV at 44.1 to 192 kHz");
+        throw std::invalid_argument("Expected mono WAV (stereo allowed for isolation) at 44.1 to 192 kHz");
 
     // The offline analysis retains the full spectrogram in memory.
-    return choralim::app::audio_import_detail::decode(*reader, cc::kAnalysisRate, 600.0);
+    return choralim::app::audio_import_detail::decode(*reader, cc::kAnalysisRate, 600.0, stereo);
 }
 
 juce::var position(const cc::Fingering& pos)
@@ -159,13 +166,31 @@ int main(int argc, char** argv)
         const auto options = parse(args);
         const auto profile = loadProfile(options);
         const auto hints = loadFretHints(options.fretHints);
-        const auto samples = readInput(resolve(options.input));
+        auto [samples, side] = readInput(resolve(options.input), options.isolate.isNotEmpty());
        #if JUCE_WINDOWS
         const std::filesystem::path model(options.model.toWideCharPointer());
        #else
         const std::filesystem::path model(options.model.toStdString());
        #endif
-        const auto take = cc::transcribeGuitar(samples, profile, model, options.singleString.getIntValue(), hints);
+        if (options.isolate.isNotEmpty()) {
+           #if JUCE_WINDOWS
+            const std::filesystem::path isolation(options.isolate.toWideCharPointer());
+           #else
+            const std::filesystem::path isolation(options.isolate.toStdString());
+           #endif
+            if (side.empty()) {
+                samples = cc::isolateGuitar(samples, isolation);
+            } else {
+                for (std::size_t i = 0; i < samples.size(); ++i) {
+                    const float difference = side[i];
+                    side[i] = samples[i] - difference;
+                    samples[i] += difference;
+                }
+                samples = cc::isolateGuitar(samples, side, isolation);
+            }
+        }
+        const auto take = cc::transcribeGuitar(samples, profile, model,
+            options.singleString.getIntValue(), hints, options.part == "lead");
         std::cout << serialize(take) << '\n';
         return 0;
     } catch (const std::exception& e) {

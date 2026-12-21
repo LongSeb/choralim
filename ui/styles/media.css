@@ -1,8 +1,29 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-.take-media {
+.take-media,
+.take-part {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+.take-part {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+/* Keep the transport on one row where possible. Movie review carries its
+   own guidance, and a pending source has no active take to report. */
+.take-controls:has(.take-part:not([hidden])) #takePhase,
+.take-controls:has(#takePart:enabled):has(#takeTranscribe:not([hidden])) #takeStringHint {
+  display: none;
+}
+
+@media (max-width: 1520px) {
+  .take-controls:has(#takePart:enabled) #takeStringHint { display: none; }
+}
+
+@media (max-width: 1300px) {
+  .take-controls:has(.take-part:not([hidden])) #takeLimit { display: none; }
 }
 
 #takeCamera[aria-pressed="true"],

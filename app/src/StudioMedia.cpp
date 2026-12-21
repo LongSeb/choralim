@@ -73,6 +73,11 @@ struct Clip final : TakeSession::Video {
     std::vector<double> attacks;
     TrackingResult tracked;
 
+    void prepareReview(std::span<const float> samples) override
+    {
+        if (sendFrames) attacks = reviewTimes(samples, core::kAnalysisRate);
+    }
+
     Hints analyzeHand() override
     {
         if (closed.wait_for(15s) != std::future_status::ready || cancel.load() || (!line && !sendFrames && annotations.empty()))
@@ -117,7 +122,8 @@ struct StudioMedia::Impl {
     juce::File selected;
     Completion pending;
     std::unique_ptr<juce::FileChooser> chooser;
-    std::future<std::vector<float>> decode;
+    juce::String part;
+    std::future<DecodedAudio> decode;
     std::future<juce::Result> save;
     core::CalibrationSnapshot tuning;
     int stringNumber = 0;
@@ -202,6 +208,7 @@ struct StudioMedia::Impl {
         if (!selected.existsAsFile() || take.hasTake() || snapshot.active)
             throw std::logic_error("Finish calibration, choose a new take and select a file.");
         tuning = snapshot;
+        part = request.getProperty("part", {}).toString();
         stringNumber = static_cast<int>(request.getProperty("singleString", 0));
         rate = deviceRate >= 8000 && deviceRate <= 384000 ? deviceRate : 48000.0;
         incoming = movie(selected) ? std::make_shared<Clip>(selected, readLine(request["neck"])) : nullptr;
@@ -217,15 +224,13 @@ struct StudioMedia::Impl {
             }
         }
 #endif
-        decode = std::async(std::launch::async, [file = selected, hz = rate, clip = incoming] {
+        decode = std::async(std::launch::async, [file = selected, hz = rate, stereo = part.isNotEmpty()] {
 #if JUCE_MAC || JUCE_WINDOWS
             if (movie(file) || file.hasFileExtension("m4a;mp3")) {
-                auto audio = decodeMovieAudio(file, hz, TakeProject::kMaxDurationSeconds);
-                if (clip && clip->sendFrames) clip->attacks = reviewTimes(audio, hz);
-                return audio;
+                return decodeMovieAudio(file, hz, TakeProject::kMaxDurationSeconds, stereo);
             }
 #endif
-            return decodeAudioFile(file, hz, TakeProject::kMaxDurationSeconds);
+            return decodeAudioFile(file, hz, TakeProject::kMaxDurationSeconds, stereo);
         });
     }
 
@@ -249,7 +254,9 @@ struct StudioMedia::Impl {
 #endif
         try {
             if (decode.valid() && decode.wait_for(0s) == std::future_status::ready) {
-                take.importAudio(decode.get(), rate, tuning, stringNumber, selected.getFileNameWithoutExtension(), incoming);
+                auto audio = decode.get();
+                take.importAudio(std::move(audio.mono), rate, tuning, stringNumber,
+                                 selected.getFileNameWithoutExtension(), incoming, part, std::move(audio.side));
                 selected = juce::File{};
                 incoming.reset();
                 auto response = reply();
@@ -274,6 +281,9 @@ juce::var StudioMedia::capabilities()
 {
     auto response = reply();
     auto& data = *response.getDynamicObject();
+#ifdef CHORALIM_ENABLE_ONNX
+    data.setProperty("guitarIsolation", true);
+#endif
 #if JUCE_MAC
     data.setProperty("camera", true);
 #ifdef CHORALIM_ENABLE_ONNX

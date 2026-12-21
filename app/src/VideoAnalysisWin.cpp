@@ -52,53 +52,64 @@ struct MediaFoundation {
     ~MediaFoundation() { shutdown(); }
 };
 
-void verifyFormat(IMFSourceReader& reader, UINT32 rate)
+void verifyFormat(IMFSourceReader& reader, UINT32 rate, UINT32 expectedChannels)
 {
     ComPtr<IMFMediaType> actual;
     check(reader.GetCurrentMediaType(audioStream, actual.GetAddressOf()), "Could not read the movie audio format.");
     GUID subtype{};
     UINT32 channels = 0, samples = 0, bits = 0, alignment = 0;
     if (FAILED(actual->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFAudioFormat_Float ||
-        FAILED(actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) || channels != 1 ||
+        FAILED(actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) || channels != expectedChannels ||
         FAILED(actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &samples)) || samples != rate ||
         FAILED(actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) || bits != 32 ||
-        FAILED(actual->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, &alignment)) || alignment != sizeof(float))
-        throw std::runtime_error("Windows could not convert the movie audio to mono at the requested sample rate.");
+        FAILED(actual->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, &alignment)) || alignment != channels * sizeof(float))
+        throw std::runtime_error("Windows could not convert the movie audio to the requested format.");
 }
 
-void configureAudio(const MediaFoundation& mf, IMFSourceReader& reader, UINT32 rate)
+UINT32 configureAudio(const MediaFoundation& mf, IMFSourceReader& reader, UINT32 rate, bool keepSide)
 {
     // Disable every other stream before reading so video frames never queue.
     check(reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE), "Could not select the movie tracks.");
     check(reader.SetStreamSelection(audioStream, TRUE), "The movie has no readable audio track.");
 
+    UINT32 channels = 1;
+    if (keepSide) {
+        ComPtr<IMFMediaType> native;
+        UINT32 sourceChannels = 0;
+        if (SUCCEEDED(reader.GetNativeMediaType(audioStream, 0, native.GetAddressOf())) &&
+            SUCCEEDED(native->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &sourceChannels)) && sourceChannels == 2)
+            channels = 2;
+    }
+    const UINT32 frameBytes = channels * static_cast<UINT32>(sizeof(float));
     ComPtr<IMFMediaType> type;
     check(mf.createType(type.GetAddressOf()), "Could not create an audio format.");
     constexpr auto error = "Could not configure the movie audio decoder.";
     check(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), error);
     check(type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float), error);
-    check(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1), error);
+    check(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels), error);
     check(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, rate), error);
     check(type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32), error);
-    check(type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, sizeof(float)), error);
-    check(type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 4u), error);
+    check(type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, frameBytes), error);
+    check(type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * frameBytes), error);
     check(type->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE), error);
     check(reader.SetCurrentMediaType(audioStream, nullptr, type.Get()),
           "Windows could not decode this movie's audio. Try an MP4 with AAC audio.");
-    verifyFormat(reader, rate);
+    verifyFormat(reader, rate, channels);
+    return channels;
 }
 
 void copySample(IMFSample& sample, LONGLONG timestamp, UINT32 rate, std::size_t limit,
-                std::size_t& remainingFrames, std::vector<float>& mono)
+                std::size_t& remainingFrames, DecodedAudio& audio, UINT32 channels)
 {
     DWORD bytes = 0;
     check(sample.GetTotalLength(&bytes), "Could not read the movie audio block size.");
     if (bytes == 0)
         return;
     // Check before ConvertToContiguousBuffer, which can allocate a copy.
-    if (bytes % sizeof(float) != 0 || bytes > 16u * 1024u * 1024u)
+    const auto frameBytes = channels * sizeof(float);
+    if (bytes % frameBytes != 0 || bytes > 16u * 1024u * 1024u)
         throw std::runtime_error("Invalid movie audio block size.");
-    const auto frames = bytes / sizeof(float);
+    const auto frames = bytes / frameBytes;
     if (frames > remainingFrames)
         throw std::runtime_error(tooLong);
     remainingFrames -= frames;
@@ -122,19 +133,33 @@ void copySample(IMFSample& sample, LONGLONG timestamp, UINT32 rate, std::size_t 
     const juce::ScopeGuard unlock{[&] { buffer->Unlock(); }};
     if (data == nullptr || length != bytes)
         throw std::runtime_error("Incomplete movie audio block.");
-    if (offset + count > mono.capacity())
-        mono.reserve(std::min(limit, std::max(offset + count, 2 * mono.capacity())));
-    if (offset + count > mono.size())
-        mono.resize(offset + count);
-    auto* dest = mono.data() + offset;
-    std::memcpy(dest, data + skip * sizeof(float), count * sizeof(float));
-    if (!std::all_of(dest, dest + count, [](float value) { return std::isfinite(value); }))
+    const auto prepare = [&](std::vector<float>& plane) {
+        if (offset + count > plane.capacity())
+            plane.reserve(std::min(limit, std::max(offset + count, 2 * plane.capacity())));
+        if (offset + count > plane.size())
+            plane.resize(offset + count);
+        return plane.data() + offset;
+    };
+    auto* mono = prepare(audio.mono);
+    auto* side = channels == 2 ? prepare(audio.side) : nullptr;
+    if (!side) {
+        std::memcpy(mono, data + skip * frameBytes, count * frameBytes);
+    } else {
+        for (std::size_t i = 0; i < count; ++i) {
+            float pair[2];
+            std::memcpy(pair, data + (skip + i) * frameBytes, sizeof(pair));
+            mono[i] = 0.5f * pair[0] + 0.5f * pair[1];
+            side[i] = 0.5f * pair[0] - 0.5f * pair[1];
+        }
+    }
+    const auto finite = [](float value) { return std::isfinite(value); };
+    if (!std::all_of(mono, mono + count, finite) || (side && !std::all_of(side, side + count, finite)))
         throw std::runtime_error("The movie contains invalid audio samples.");
 }
 
 } // namespace
 
-std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, double maxSeconds)
+DecodedAudio decodeMovieAudio(const juce::File& file, double targetRate, double maxSeconds, bool keepSide)
 {
     if (!(targetRate >= TakeProject::kMinSampleRate && targetRate <= TakeProject::kMaxSampleRate &&
           std::floor(targetRate) == targetRate))
@@ -144,8 +169,6 @@ std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, d
     if (!file.existsAsFile())
         throw std::runtime_error("The movie file could not be found.");
     const auto rate = static_cast<UINT32>(targetRate);
-    const auto limit = static_cast<std::size_t>(std::round(
-        std::min(maxSeconds, TakeProject::kMaxDurationSeconds) * targetRate));
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(2);
     const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -156,9 +179,11 @@ std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, d
     ComPtr<IMFSourceReader> reader;
     check(mf.open(file.getFullPathName().toWideCharPointer(), nullptr, reader.GetAddressOf()),
           "Windows could not open this movie. Try an MP4 with AAC audio.");
-    configureAudio(mf, *reader.Get(), rate);
+    const auto channels = configureAudio(mf, *reader.Get(), rate, keepSide);
+    const auto limit = std::min<std::size_t>(TakeSet::kMaxTotalAudioBytes / (channels * sizeof(float)),
+        static_cast<std::size_t>(std::round(std::min(maxSeconds, TakeProject::kMaxDurationSeconds) * targetRate)));
 
-    std::vector<float> mono;
+    DecodedAudio audio;
     // Bound work independently of timestamps, allowing one second of decoder
     // priming. Empty samples still consume the read and elapsed time budgets.
     auto remainingFrames = limit + rate;
@@ -172,15 +197,15 @@ std::vector<float> decodeMovieAudio(const juce::File& file, double targetRate, d
         if (FAILED(result) || (flags & MF_SOURCE_READERF_ERROR) != 0)
             throw std::runtime_error("Windows could not decode the movie audio.");
         if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0)
-            verifyFormat(*reader.Get(), rate);
+            verifyFormat(*reader.Get(), rate, channels);
         if (sample)
-            copySample(*sample.Get(), timestamp, rate, limit, remainingFrames, mono);
+            copySample(*sample.Get(), timestamp, rate, limit, remainingFrames, audio, channels);
         if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
             break;
     }
-    if (mono.empty())
+    if (audio.mono.empty())
         throw std::runtime_error("The movie contains no audio samples.");
-    return mono;
+    return audio;
 }
 
 std::vector<core::FretHint> trackHands(const juce::File&, NeckLine, const std::atomic<bool>&)

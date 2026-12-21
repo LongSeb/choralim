@@ -3334,7 +3334,7 @@
     const webCamera = capabilities?.webCamera && window.ChoralimWebCamera(invokeMedia);
     const media = view && capabilities && window.ChoralimMedia({
       invoke: webCamera ? webCamera.invoke : invokeMedia,
-      update, announce, layouts, view, refresh,
+      update, announce, layouts, view, refresh, newCameraTake,
       capabilities: webCamera ? { ...capabilities, camera: !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder) } : capabilities
     });
     if (webCamera) window.addEventListener("pagehide", webCamera.dispose, { once: true });
@@ -3460,6 +3460,17 @@
         if (digitTimer && selected) edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
         command("selectTake", { takeId });
       });
+    }
+
+    async function newCameraTake() {
+      if (!ready() || !take.canAddTake || take.playing || projectAction || exporting || drag || requests.length)
+        return false;
+      if (digitTimer && selected) {
+        await edit({ stringNumber: selected.stringNumber, fret: Number(fretField.value) });
+        if (fault || take.error || !ready() || !take.canAddTake) return false;
+      }
+      await command("selectTake", { takeId: 0 });
+      return !fault && !take.error && take.phase === "empty" && take.takeId === 0;
     }
 
     function projectControls(empty, busy) {
@@ -3697,6 +3708,7 @@
             previous.durationSec !== take.durationSec) buildScore();
       }
       if (changed || fromCommand || previous.playing !== take.playing || previous.error !== take.error ||
+          previous.part !== take.part ||
           previous.canUndo !== take.canUndo || previous.canRedo !== take.canRedo ||
           previous.clipboardSeconds !== take.clipboardSeconds) {
         refresh();
@@ -4013,7 +4025,8 @@
       stringSelect.disabled = !empty;
       const hint = byId("takeStringHint");
       hint.hidden = !empty;
-      const text = selectedString ? "Play one note at a time on this string." : "Chords and single notes.";
+      const text = selectedString ? "Play one note at a time on this string." :
+        media?.partHint() || "Chords and single notes.";
       if (hint.textContent !== text) hint.textContent = text;
     }
 
@@ -4029,10 +4042,10 @@
       const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
       if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
       layouts?.update(state.activeWorkspace, take);
+      refreshStrings(empty, editing, pitches);
       media?.render(webCamera ? webCamera.update(take) : take,
         !!(busy || projectAction || exporting || setup.draft || take.playing), nextString);
       updatePitch();
-      refreshStrings(empty, editing, pitches);
       byId("tabMap").hidden = !ready();
       byId("gridTools").hidden = !editing;
       byId("rulerUnit").textContent = editing ? "BAR" : "TIME";
@@ -4045,9 +4058,12 @@
         take.wetPlayback ? "Recorded tone" : "Take tuning", tuning].join(" · ");
       byId("tabPreview").hidden = ready();
       byId("tabTools").hidden = byId("tabEditor").hidden = !ready();
+      const part = capabilities?.guitarIsolation === true && take.phase === "transcribing" && !take.singleString && take.part;
+      const progress = part === "lead" ? "Isolating the lead guitar and transcribing one note at a time…" :
+        part === "guitar" ? "Isolating guitar and transcribing notes and chords…" : "";
       byId("tabCaption").textContent = empty ? "Record a dry take to create tablature." :
         recording ? "Recording. Stop the take to transcribe it." :
-        failed ? "Open Record to check the take." : "Transcribing the recording…";
+        failed ? "Open Record to check the take." : progress || "Transcribing the recording…";
       transport.dataset.phase = take.phase;
       byId("takeLive").hidden = !recording;
       const phaseLabel = empty ? "No take" : recording ? "Recording" : failed ? "Take error" :
@@ -4063,7 +4079,7 @@
           setup.draft ? "Start calibration or discard the draft setup in Calibrate first." :
           "Play up to five minutes. Transcription starts when you stop.") :
         recording ? "Stops automatically at five minutes." :
-        failed ? "" : "You can keep this view open or switch to Tablature.";
+        failed ? "" : progress || "You can keep this view open or switch to Tablature.";
       byId("takeSetup").hidden = !empty || !(setup.draft || setup.isRunning);
       byId("takeRecord").hidden = !empty && !recording;
       byId("takeRecord").disabled = empty && (busy || setup.draft || !hasInput() || !!media?.blocked());
@@ -4434,7 +4450,7 @@
         announce("Enter a fret from 0 to 24.");
         return;
       }
-      command("edit", { id: selected.id, stringNumber, fret });
+      return command("edit", { id: selected.id, stringNumber, fret });
     }
 
     function typeDigit(key) {

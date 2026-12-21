@@ -54,6 +54,7 @@ function studio(t, respond, options = {}) {
       neck() { return neck; }
     },
     capabilities: { camera: true, video: true, tracking: true, ...options },
+    newCameraTake: options.newCameraTake,
     refresh: () => render()
   });
   render();
@@ -89,6 +90,33 @@ function movieStudio(t, options, info = {}) {
     return { ok: true, ready: true };
   }, { openAIModel: "test-model", openAIAvailable: true, ...options });
 }
+
+test("Movie review can keep chords or use original audio, and always honors a single string", async t => {
+  for (const [choice, string, expected] of [["guitar", 0, "guitar"], ["original", 0], ["auto", 2], ["lead", 3]]) {
+    const ui = movieStudio(t, { guitarIsolation: true });
+    await ui.click("Import");
+    const part = ui.el("Part");
+    part.value = choice;
+    part.dispatchEvent(new ui.window.Event("change"));
+    ui.render(empty, false, string);
+    assert.equal(part.disabled, !!string);
+    if (choice === "guitar") assert.match(ui.el("MediaNote").textContent, /including chords/);
+    if (choice === "original") assert.match(ui.el("MediaNote").textContent, /without separating/);
+    if (string) assert.doesNotMatch(ui.el("MediaNote").textContent, /isolate/i);
+    await ui.click("Transcribe");
+    assert.deepEqual(ui.calls[2], { action: "import", singleString: string, neck: line, ...(expected ? { part: expected } : {}) });
+  }
+});
+
+test("Camera recordings use original audio on Auto and can opt in to lead isolation", async t => {
+  const ui = movieStudio(t, { guitarIsolation: true });
+  await ui.click("Camera");
+  assert.deepEqual({ ...ui.recordFields() }, { camera: true, neck: line });
+  ui.el("Part").value = "lead";
+  assert.deepEqual({ ...ui.recordFields() }, { camera: true, neck: line, part: "lead" });
+  ui.render(empty, false, 1);
+  assert.deepEqual({ ...ui.recordFields() }, { camera: true, neck: line });
+});
 
 test("OpenAI review needs a model and per-movie consent, with no manual mapping required", async t => {
   const legacy = movieStudio(t, { openAIModel: undefined });
@@ -463,4 +491,54 @@ test("Native session key setup does not authorize a movie upload", async t => {
   await ui.click("ReviewApply");
   await ui.click("Transcribe");
   assert.equal(ui.calls.find(r => r.action === "import").openAI, undefined);
+});
+
+test("New camera take keeps the previous recording and only opens preview after the switch", async t => {
+  let resolve, requests = 0;
+  const ui = movieStudio(t, { newCameraTake: () => {
+    requests++;
+    return new Promise(done => { resolve = done; });
+  } }, { camera: true, neck: line });
+  ui.render({ ...ready, canAddTake: true });
+  await settle();
+  assert.equal(ui.el("CameraAgain").hidden, false);
+  await ui.click("CameraAgain");
+  await ui.click("CameraAgain");
+  assert.equal(requests, 1);
+  assert.deepEqual(ui.actions(), ["info", "chunk"]);
+  ui.render(empty);
+  assert.equal(ui.blocked(), true);
+  assert.equal(ui.el("Camera").disabled, true);
+  resolve(true);
+  await settle();
+  assert.equal(ui.el("CameraAgain").hidden, true);
+  assert.equal(ui.el("Camera").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(ui.actions(), ["info", "chunk", "enable", "preview"]);
+  assert.deepEqual({ ...ui.recordFields() }, { camera: true, neck: line });
+  assert.match(ui.el("MediaNote").textContent, /Neck map active/);
+  ui.mark(null);
+  await ui.tick();
+  assert.doesNotMatch(ui.el("MediaNote").textContent, /Neck map active/);
+  assert.deepEqual({ ...ui.recordFields() }, { camera: true, neck: null });
+});
+
+test("Only a fresh explicit camera request can start preview on an empty take", async t => {
+  for (const outcome of ["import", "manual", "failed", "hidden", "busy", "full"]) {
+    let requested = false;
+    const ui = movieStudio(t, { newCameraTake: async () => {
+      requested = true;
+      if (outcome === "failed") return false;
+      ui.render(empty);
+      if (outcome === "hidden") ui.window.dispatchEvent(new ui.window.Event("pagehide"));
+      return true;
+    } }, { camera: outcome !== "import" });
+    ui.render({ ...ready, canAddTake: outcome !== "full" }, outcome === "busy");
+    await settle();
+    if (outcome === "import") assert.equal(ui.el("CameraAgain").hidden, true);
+    if (outcome === "manual") ui.render(empty);
+    else await ui.click("CameraAgain");
+    assert.equal(requested, outcome === "failed" || outcome === "hidden", outcome);
+    assert.deepEqual(ui.actions(), ["info", "chunk"]);
+    assert.equal(ui.blocked(), false);
+  }
 });

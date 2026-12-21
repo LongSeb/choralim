@@ -21,7 +21,7 @@
     return { annotations, neck, name: file.name };
   }
 
-  window.ChoralimMedia = function ({ invoke, update, announce, layouts, view, capabilities, refresh }) {
+  window.ChoralimMedia = function ({ invoke, update, announce, layouts, view, capabilities, refresh, newCameraTake }) {
     const controls = document.querySelector("#takeTransport .take-controls");
     const sources = document.createElement("div");
     sources.className = "take-media";
@@ -48,6 +48,25 @@
     if (review) review.setAttribute("aria-haspopup", "dialog");
     const transcribe = button(sources, "takeTranscribe", "Transcribe", () => importFile(pending));
     const cancel = button(sources, "takeCancelImport", "Cancel", () => discard(pending));
+    let part;
+    if (capabilities.guitarIsolation === true) {
+      const label = document.createElement("label");
+      label.className = "take-part";
+      label.htmlFor = "takePart";
+      label.textContent = "Part";
+      part = document.createElement("select");
+      part.id = label.htmlFor;
+      part.className = "studio-select compact";
+      part.setAttribute("aria-describedby", "takeStringHint");
+      part.add(new Option("Auto", "auto"));
+      part.add(new Option("Lead + backing", "lead"));
+      part.add(new Option("Guitar + backing", "guitar"));
+      part.add(new Option("Original", "original"));
+      part.addEventListener("change", () => { paint(); refresh(); });
+      label.append(part);
+      controls.insertBefore(label, controls.querySelector(".take-clock"));
+    }
+    const retake = button(controls, "takeCameraAgain", "New camera take", previewNextTake);
     const save = button(controls, "takeSaveVideo", "Save video…", saveVideo);
     save.title = "Save the silent camera recording separately from the WAV";
     const retry = button(controls, "takeRetryVideo", "Retry video", () => loadVideo(movie.takeId));
@@ -59,21 +78,41 @@
     toggle.setAttribute("aria-describedby", note.id);
 
     let phase, singleString, busy;
+    let canAddTake, switchingCameraTake = false;
     let pending = null, camera = null, movie = null;
     let previousLayout = null;
     let error = "";
     const marking = capabilities.tracking ? " Map two frets to guide fingering (optional)." : "";
-    const blocked = () => !!pending || (!!camera && !camera.ready);
+    const blocked = () => switchingCameraTake || !!pending || (!!camera && !camera.ready);
     const workspace = () => controls.closest(".workspace-view");
     const previewActive = source => source === camera && !source.stopping && !source.failed;
 
+    function partFields(video = false) {
+      if (!part || singleString) return {};
+      const value = part.value === "auto" && video ? "lead" : part.value;
+      return value === "lead" || value === "guitar" ? { part: value } : {};
+    }
+
+    function partHint() {
+      if (!part) return "";
+      if (part.value === "lead") return "Isolate lead guitar, one note at a time.";
+      if (part.value === "guitar") return "Isolate guitar, including chords.";
+      if (part.value === "original") return "Transcribe without separating the backing track.";
+      return capabilities.video ? "Lead for video imports. Original for audio and recording." : "Original audio.";
+    }
+
     function paint() {
       const empty = phase === "empty";
+      if (part) {
+        part.parentElement.hidden = !empty;
+        part.disabled = busy || !!singleString || (!!pending && pending.stage !== "review");
+        part.title = singleString ? "Select All strings to isolate a guitar part." : partHint();
+      }
       sources.hidden = !empty && !camera?.failed;
       choose.hidden = !empty || !!pending;
-      choose.disabled = busy || !!camera;
+      choose.disabled = busy || !!camera || switchingCameraTake;
       toggle.hidden = !!pending || !capabilities.camera;
-      toggle.disabled = camera ? camera.stopping : busy;
+      toggle.disabled = camera ? camera.stopping : busy || switchingCameraTake;
       toggle.setAttribute("aria-pressed", String(!!camera));
       toggle.title = camera ? "Turn off camera" : "Preview and record video with the next take";
       transcribe.hidden = pending?.stage !== "review";
@@ -86,6 +125,10 @@
       cancel.hidden = !["review", "reading"].includes(pending?.stage);
       save.hidden = !movie?.info?.camera;
       save.disabled = (!movie?.loaded && !movie?.failed) || !!movie?.saving || busy;
+      retake.hidden = save.hidden || !capabilities.camera || !newCameraTake;
+      retake.disabled = switchingCameraTake || !canAddTake || busy || !!movie?.saving;
+      retake.title = !canAddTake ? "Close a take to add another" :
+        "Keep this take and open a fresh camera preview. Press Record when ready.";
       retry.hidden = !movie?.failed;
       retry.disabled = !!movie?.saving;
       let message = "";
@@ -95,11 +138,16 @@
         message = pending.name + " · " + (choice?.openAI ? "Transcribe will send frames to OpenAI." :
           choice ? "Local annotations · " + choice.name : "Video stays in this session.");
         message += choice?.neck ? " Using the file’s neck map." : marking;
+        if (part && !singleString) {
+          if (part.value === "auto") message += " Auto isolates the lead, one note at a time. For chords, choose Guitar + backing.";
+          else message += " " + partHint();
+        }
       }
       if (pending?.stage === "importing") message = "Importing…";
       if (camera && !camera.failed) message = camera.stopping ? "Turning camera off…" :
         !camera.ready ? "Starting camera…" : phase === "recording" ? "Recording video" :
-          "Camera ready. Video stays in this session." + marking;
+          "Camera ready. Video stays in this session." +
+            (camera.mapped ? " Neck map active. Check alignment." : marking);
       if (movie) message = !movie.loaded && !movie.failed ? "Loading video…" :
         movie.info?.camera ? "Session only · Save video separately without sound." :
         "Video stays in this session.";
@@ -315,7 +363,8 @@
       file.stage = "importing";
       changed();
       try {
-        const fields = { singleString, neck: file.preview ? choice?.neck ?? view.neck() : null };
+        const fields = { singleString, neck: file.preview ? choice?.neck ?? view.neck() : null,
+          ...partFields(file.preview) };
         if (choice?.openAI) fields.openAI = true;
         else if (choice?.annotations) fields.annotations = choice.annotations;
         const result = await request("import", fields);
@@ -363,9 +412,12 @@
       try {
         const frame = await request("preview");
         if (!previewActive(source)) return;
-        if (frame.jpeg) view.preview(frame.jpeg);
-        if (source.ready !== frame.ready) {
-          source.ready = frame.ready;
+        const decoded = !frame.jpeg || view.preview(frame.jpeg) !== false;
+        const ready = frame.ready && decoded;
+        const mapped = !!(capabilities.tracking && view.neck());
+        if (source.ready !== ready || source.mapped !== mapped) {
+          source.ready = ready;
+          source.mapped = mapped;
           changed();
         }
         source.timer = setTimeout(() => poll(source), 100);
@@ -391,6 +443,24 @@
         if (!previewActive(source)) return;
         camera = null;
         changed(failure.message);
+      }
+    }
+
+    async function previewNextTake() {
+      if (retake.hidden || retake.disabled) return;
+      switchingCameraTake = true;
+      paint();
+      try {
+        const selected = await newCameraTake();
+        // A picker switch, failure, or page close must never enable a camera.
+        if (switchingCameraTake && selected && phase === "empty" && !busy && !pending && !camera)
+          await toggleCamera();
+      } catch (failure) {
+        changed(failure.message);
+      } finally {
+        switchingCameraTake = false;
+        paint();
+        refresh();
       }
     }
 
@@ -434,9 +504,11 @@
     }
 
     function render(take, isBusy, nextString) {
-      singleString = nextString;
       const id = take.phase === "ready" && take.hasVideo ? take.takeId : null;
-      if (phase === take.phase && busy === isBusy && (movie?.takeId ?? null) === id) return;
+      if (phase === take.phase && busy === isBusy && singleString === nextString &&
+          canAddTake === take.canAddTake && (movie?.takeId ?? null) === id) return;
+      singleString = nextString;
+      canAddTake = take.canAddTake;
       const wasRecording = phase === "recording";
       if (phase !== take.phase) error = "";
       phase = take.phase;
@@ -461,6 +533,7 @@
     }
 
     window.addEventListener("pagehide", () => {
+      switchingCameraTake = false;
       if (camera) {
         stopPreview();
         if (phase === "empty") invoke({ action: "disable" }).catch(() => {});
@@ -474,8 +547,8 @@
     });
 
     return {
-      render, blocked,
-      recordFields: () => camera?.ready ? { camera: true, neck: view.neck() } : {}
+      render, blocked, partHint,
+      recordFields: () => ({ ...partFields(), ...(camera?.ready ? { camera: true, neck: view.neck() } : {}) })
     };
   };
 })();
