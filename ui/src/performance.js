@@ -306,6 +306,8 @@
             <select class="neck-adjust" aria-label="Adjust grid or individual fret with arrow keys" hidden></select>
           </div>
           <div class="neck-actions" hidden>
+            <button type="button" class="neck-zoom" aria-pressed="false" aria-keyshortcuts="z"
+              title="Zoom to the neck or the selected wire (Z)" hidden>Zoom</button>
             <button type="button" class="neck-undo" title="Undo last point (Backspace)">Undo</button>
             <button type="button" class="neck-reset">Reset</button>
             <button type="button" class="neck-apply" hidden>Apply</button>
@@ -324,7 +326,8 @@
     const [grid, cross] = target.children;
     const [hand, step, options, actions, map, forget, detect] = tools.children;
     const [origin, , endWire, method, adjust] = options.children;
-    const [undo, reset, apply] = actions.children;
+    const [zoom, undo, reset, apply] = actions.children;
+    const zoomed = () => screen.classList.contains("is-zoomed");
     const skeleton = window.ChoralimHand?.(frame, movie, tools);
     for (let fret = 0; fret <= 24; ++fret) {
       if (fret < 24) origin.add(new Option(fret ? "Fret " + fret : "Nut (0)", fret));
@@ -577,6 +580,8 @@
       if (preview) wireChoices();
       actions.hidden = !mapping || !points.length;
       apply.hidden = !preview;
+      zoom.hidden = !preview;
+      if (!preview && zoomed()) zoomToGrid(false);
       text(map, mapping ? "Cancel" : calibration ? "Edit neck" : "Map neck");
       const showAlignment = alignmentVisible();
       forget.hidden = mapping || map.hidden || !calibration || (image.hidden && !reviewingMovie);
@@ -608,11 +613,12 @@
       const midi = take.strings?.find(s => s.stringNumber === (low ? strings : 1))?.midiNote;
       const pitch = Number.isInteger(midi) ? names[(midi % 12 + 12) % 12] : "E";
       const string = quick ? "Center" : (low ? "Low " : "High ") + pitch;
-      const prompt = preview ? "Check grid · Drag a wire or corner" :
+      const prompt = preview ? (zoomed() ?
+        "Drag to adjust · Select a wire to focus" : "Check grid · Drag a wire or corner") :
         (count + 1) + (quick ? "/2" : "/4") + " · " + string + " at " + wire;
       text(step, prompt);
       target.setAttribute("aria-label", preview ? "Drag a wire, corner or grid. Arrows nudge " +
-        (adjust.selectedOptions[0]?.text || "grid") + ". Shift for larger steps. Enter to compare." :
+        (adjust.selectedOptions[0]?.text || "grid") + ". Shift for larger steps. Z to toggle zoom. Enter to compare." :
         prompt + ". Aim with arrows, Shift for larger steps. Enter to mark, Backspace to undo, Escape to cancel.");
       if (preview) target.setAttribute("aria-pressed", "true");
       else target.removeAttribute("aria-pressed");
@@ -695,6 +701,35 @@
       edits.push({ points, wires, span: adjust.dataset.span });
     }
 
+    // Keep the video and SVG in the same coordinate space. Freeze the crop
+    // while dragging so a moving wire cannot shift the pointer's reference.
+    function zoomToGrid(enabled) {
+      screen.classList.toggle("is-zoomed", enabled);
+      zoom.setAttribute("aria-pressed", String(enabled));
+      if (!enabled) return;
+      const index = Number(adjust.value);
+      let bounds = points;
+      if (index >= 0) {
+        const stops = wires || standardWires(Number(origin.value), Number(endWire.value));
+        const weights = neckWeights(points);
+        bounds = [stops[Math.max(0, index - 2)], stops[Math.min(index + 2, stops.length - 1)]]
+          .flatMap(u => [projectEdge(points, weights, 0, 2, u), projectEdge(points, weights, 1, 3, u)]);
+      }
+      for (const axis of ["x", "y"]) {
+        const values = bounds.map(p => p[axis]);
+        const min = Math.min(...values), max = Math.max(...values);
+        frame.style.setProperty("--neck-center-" + axis, -50 * (min + max) + "%");
+        frame.style.setProperty("--neck-span-" + axis, Math.max(.1, (max - min) * 1.15));
+      }
+    }
+
+    zoom.addEventListener("click", () => {
+      if (points.length !== 4 || adjustment) return;
+      zoomToGrid(!zoomed());
+      guide();
+      target.focus({ preventScroll: true });
+    });
+
     options.addEventListener("change", event => {
       if (event.target === adjust) {
         if (adjust.value === "reset") {
@@ -702,6 +737,7 @@
           wires = null;
           adjust.value = "-1";
         }
+        if (zoomed()) zoomToGrid(true);
         guide();
         return target.focus({ preventScroll: true });
       }
@@ -718,6 +754,7 @@
         else origin.value = Number(endWire.value) - 1;
       }
       controls();
+      if (zoomed()) zoomToGrid(true);
     });
     map.addEventListener("click", () => {
       if (map.hidden || !canTrack || !ready) return;
@@ -751,7 +788,9 @@
         points = old.points;
         wires = old.wires;
         [origin.value, endWire.value] = old.span.split("/");
-        return controls();
+        controls();
+        if (zoomed()) zoomToGrid(true);
+        return;
       }
       wires = null;
       adjust.value = "-1";
@@ -813,7 +852,6 @@
       const rect = target.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       const hit = gridHit(e, rect);
-      adjust.value = String(hit.wire);
       adjustment = { id: e.pointerId, x: e.clientX, y: e.clientY, rect, from: points, ...hit };
       target.setPointerCapture?.(e.pointerId);
     });
@@ -828,7 +866,10 @@
       const { x, y, rect, from, corner, wire, stops } = adjustment;
       const dx = e.clientX - x, dy = e.clientY - y;
       if (!dragged && Math.hypot(dx, dy) < 3) return;
-      if (!dragged) rememberEdit();
+      if (!dragged) {
+        rememberEdit();
+        adjust.value = String(wire);
+      }
       dragged = true;
       if (wire > 0 && wire < stops.length - 1) {
         const u = (x, y) => alongNeck(from, { x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height });
@@ -875,8 +916,11 @@
         closeMap();
       } else if (event.key === "Backspace" && points.length) {
         undo.click();
+      } else if (points.length === 4 && event.key.toLowerCase() === "z" &&
+                 !event.ctrlKey && !event.metaKey && !event.altKey && event.target.tagName !== "SELECT") {
+        if (!event.repeat) zoom.click();
       } else if (event.target === target && event.key.startsWith("Arrow")) {
-        const delta = event.shiftKey ? 0.05 : 0.005;
+        const delta = event.shiftKey ? 0.05 : zoomed() ? 0.001 : 0.005;
         const dx = delta * ((event.key === "ArrowRight") - (event.key === "ArrowLeft"));
         const dy = delta * ((event.key === "ArrowDown") - (event.key === "ArrowUp"));
         if (points.length === 4) {

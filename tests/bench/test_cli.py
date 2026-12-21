@@ -61,6 +61,51 @@ class CliTests(unittest.TestCase):
                      ("--isolate", "missing.onnx")]:
             self.transcribe(*args, success=False)
 
+    def test_lead_hand_region_bridges_short_occlusions_only(self):
+        pluck(self.wav, 48000, pitch=329.628)
+        path = self.wav.with_suffix(".hints.json")
+        baseline = self.transcribe("--part", "lead")["notes"]
+        self.assertEqual([n["fret"] for n in baseline], [0])
+
+        def at(t, fret, confidence=0.9):
+            return {"timeSec": t, "contacts": [
+                {"finger": 1, "fret": fret, "confidence": confidence, "stringNumber": 0}]}
+
+        def guided(*frames):
+            path.write_text(json.dumps(frames), encoding="utf-8")
+            return self.transcribe("--part", "lead", "--fret-hints", path)["notes"]
+
+        left, right = at(0.03, 5), at(0.39, 5.5)
+        notes = guided(right, left)
+        self.assertEqual([(n["stringNumber"], n["fret"]) for n in notes], [(2, 5)])
+        for key in ("pitchHz", "onsetSec", "offsetSec"):
+            self.assertEqual(notes[0][key], baseline[0][key])
+        for frames in [(left,), (right,), (left, at(0.39, 10)), (left, at(0.39, 5, 0.4)),
+                       (left, at(0.52, 5)), (left, {"timeSec": 0.39, "fret": 5, "confidence": 1})]:
+            with self.subTest(frames=frames):
+                self.assertEqual(guided(*frames), baseline)
+        self.assertEqual(self.transcribe("--fret-hints", path), self.transcribe())
+
+    def test_sustained_lead_requires_a_stable_landing_and_respects_review(self):
+        pluck(self.wav, 48000, pitch=329.628)
+        path = self.wav.with_suffix(".hints.json")
+
+        def at(t, fret, string=0):
+            return {"timeSec": t, "contacts": [
+                {"finger": 1, "fret": fret, "confidence": 0.95, "stringNumber": string}]}
+
+        def frets(*frames):
+            path.write_text(json.dumps(frames), encoding="utf-8")
+            notes = self.transcribe("--part", "lead", "--fret-hints", path)["notes"]
+            return [n["fret"] for n in notes]
+
+        attack, first, last = at(0.18, 9), at(0.30, 5), at(0.37, 5)
+        self.assertEqual(frets(attack, first, last), [5])
+        self.assertEqual(frets(attack, first), [9])
+        self.assertEqual(frets(attack, first, first), [9])
+        self.assertEqual(frets(attack, first, at(0.37, 2)), [9])
+        self.assertEqual(frets(at(0.18, 9, 3), first, last), [9])
+
     def test_lead_wide_vibrato_and_semitone_trill(self):
         for trill in (False, True):
             rate = 48000

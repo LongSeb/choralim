@@ -639,7 +639,63 @@ FretContact consensus(const FingerWindow& frames)
     return result;
 }
 
-// Align observations to attacks, never interpolating through a tracking gap.
+// A broad hand position is weaker evidence than a fingertip on a string.
+// Treat the whole playable stretch of a hand equally.
+void applyHandPosition(NoteObservation& note, double centre, double strength)
+{
+    auto& prior = note.fretPrior.emplace();
+    for (std::size_t slot = 0; slot < prior.size(); ++slot) {
+        const double d = std::abs(static_cast<double>(slot % 25) - centre);
+        prior[slot] = static_cast<float>(std::exp(-strength * std::clamp(d - 2.5, 0., 4.)));
+    }
+}
+
+bool trackedHand(const FretHint& frame)
+{
+    return std::ranges::any_of(frame.contacts, [](const auto& c) {
+        return c.fret > 0 && c.fret <= 24 && c.confidence >= 0.35 && c.confidence <= 1;
+    });
+}
+
+// A fretting hand can still be moving in the frame nearest the attack.
+// For a sustained lead pitch, prefer a stable landing over a transient
+// projection. Keep reviewed string assignments anchored to the attack.
+double leadFrameTime(const NoteObservation& note, std::span<const FretHint* const> timeline)
+{
+    const auto onset = note.onsetSec;
+    if (note.offsetSec - onset < 0.30)
+        return onset;
+    const FretHint* attack = nullptr;
+    const FretHint* landing = nullptr;
+    double lastTime = onset;
+    for (const auto* frame : timeline) {
+        const double delta = frame->timeSec - onset;
+        if (delta > 0.25)
+            break;
+        if (!trackedHand(*frame))
+            continue;
+        if (delta < 0.12 && std::ranges::any_of(frame->contacts, [](const auto& c) {
+                return c.confidence >= 0.35 && c.confidence <= 1 && c.stringConfidence >= 0.6
+                    && c.stringConfidence <= 1 && c.stringNumber >= 1 && c.stringNumber <= 7;
+            }))
+            return onset;
+        if (std::abs(delta) <= 0.06 && (!attack || std::abs(delta) < std::abs(attack->timeSec - onset)))
+            attack = frame;
+        if (delta < 0.10)
+            continue;
+        if (!landing)
+            landing = frame;
+        if (std::abs(frame->fret - landing->fret) > 1.0)
+            return onset;
+        lastTime = frame->timeSec;
+    }
+    if (attack && landing && lastTime - landing->timeSec >= 0.05
+        && std::abs(attack->fret - landing->fret) >= 1.5)
+        return (landing->timeSec + lastTime) / 2;
+    return onset;
+}
+
+// Align observations to attacks. Never carry finger contacts across gaps.
 // The strongest local sample bounds confidence regardless of camera frame rate.
 void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> hints,
                     double duration, bool leadOnly)
@@ -662,12 +718,15 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
         while (first != timeline.end() && (*first)->timeSec <= note.onsetSec - radius)
             ++first;
 
+        const double target = leadOnly ? leadFrameTime(note, {first, timeline.end()}) : note.onsetSec;
         std::array<FingerWindow, FretContacts{}.size()> fingers{};
         bool hasContacts = false;
         double weight = 0, sum = 0, sumSquares = 0, strongest = 0;
-        for (auto it = first; it != timeline.end() && (*it)->timeSec < note.onsetSec + radius; ++it) {
+        for (auto it = first; it != timeline.end() && (*it)->timeSec < target + radius; ++it) {
             const auto& hint = **it;
-            const double delta = hint.timeSec - note.onsetSec;
+            const double delta = hint.timeSec - target;
+            if (delta <= -radius || (target != note.onsetSec && hint.timeSec >= note.offsetSec))
+                continue;
             const double age = std::abs(delta);
             const double w = hint.confidence * std::clamp((radius - age) / (radius - fullWeightSec), 0.0, 1.0);
             weight += w;
@@ -701,13 +760,18 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
             // Keep a broad position prior even if no individual fingertip
             // is clear. Suppress it when the tracked region is unstable.
             const auto centre = sum / weight;
-            if (sumSquares / weight - centre * centre <= 4.0) {
-                auto& prior = note.fretPrior.emplace();
-                for (std::size_t slot = 0; slot < prior.size(); ++slot) {
-                    const double d = std::abs(static_cast<double>(slot % 25) - centre);
-                    prior[slot] = static_cast<float>(std::exp(-strongest * std::clamp(d - 2.5, 0., 4.)));
-                }
-            }
+            if (sumSquares / weight - centre * centre <= 4.0)
+                applyHandPosition(note, centre, strongest);
+        } else if (leadOnly && weight == 0 && first != timeline.begin() && first != timeline.end()) {
+            // During a short occlusion, two agreeing hand detections can
+            // still distinguish an open string from a nearby fretted note.
+            // No extrapolation at either end or through a position shift.
+            const auto& left = **(first - 1);
+            const auto& right = **first;
+            if (right.timeSec - left.timeSec <= 0.45 && std::abs(right.fret - left.fret) <= 2
+                && trackedHand(left) && trackedHand(right))
+                applyHandPosition(note, (left.fret + right.fret) / 2,
+                                  (left.confidence + right.confidence) / 2);
         }
         if (hasContacts) {
             for (std::size_t i = 0; i < fingers.size(); ++i)

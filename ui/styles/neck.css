@@ -62,8 +62,29 @@
   font-weight: 600;
 }
 .neck-actions .neck-apply:hover { background: var(--accent-primary-hover); }
+.neck-actions .neck-zoom[aria-pressed="true"] {
+  color: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-wash);
+}
 .is-mapping .perf-map { color: var(--ink-secondary); }
 .is-mapping .perf-retry { display: none; }
+
+/* Size the actual frame instead of scaling a rasterized grid. Keep grips
+   and hairlines at their normal size as the dock changes dimensions. */
+.perf-screen.is-zoomed { overflow: clip; }
+.perf-screen.is-zoomed .perf-frame {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(calc(100cqw / var(--neck-span-x)),
+             calc(100cqh * var(--perf-aspect) / var(--neck-span-y)));
+  transform: translate(var(--neck-center-x), var(--neck-center-y));
+}
+.perf-screen.is-zoomed:has(.perf-target:focus-visible) {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
 
 .neck-grid {
   position: absolute;
@@ -118,7 +139,7 @@
   .neck-options select { flex: 1; }
   .neck-options .neck-mode, .neck-options .neck-adjust { flex: 1.25; }
 }
-@container performance (width < 495px) {
+@container performance (width < 545px) {
   .is-mapping .perf-tools {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: 28px 28px;

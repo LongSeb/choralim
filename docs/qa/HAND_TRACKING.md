@@ -15,9 +15,9 @@ The [local separator](../../models/README.md#backing-track-separation) uses ster
 
 ## Find and adjust the fretboard
 
-On Apple silicon with tracking enabled, opening a camera preview or a movie automatically looks for the fretboard locally. Choralim checks several frames for the neck edges, fret wires and inlays. The grid appears over the sampled frame. **Estimated frets** gives the range it inferred. Frame analysis stays on this computer and requires no API key. If the neck is unclear, scrub to a clearer frame and choose **Find neck**, or use **Map neck**. You can still transcribe from audio alone.
+On Apple silicon with tracking enabled, opening a camera preview or a movie automatically looks for the fretboard locally. Choralim checks several frames for the neck edges, fret wires and inlays. On movie imports, matching wire positions across frames get priority. If the opening is unclear, Choralim checks up to two later frames within the same five-second search limit. The grid appears over the selected frame. **Estimated frets** gives the range it inferred. Frame analysis stays on this computer and requires no API key. If the neck is unclear, scrub to a clearer frame and choose **Find neck**, or use **Map neck**. You can still transcribe from audio alone.
 
-Use **Edit neck** to adjust an automatic or saved four-corner map. Drag a wire along the neck to resize the two neighboring frets. Drag an end wire or corner to resize the entire grid. For precision, select a wire in the menu and use the arrow keys. Hold Shift for larger steps. **Undo** reverses the last edit. **Reset spacing** restores equal-tempered spacing between the anchors. Choose **Apply** to use the edited geometry for transcription.
+Use **Edit neck** to adjust an automatic or saved four-corner map. Drag a wire along the neck to resize the two neighboring frets. Drag an end wire or corner to resize the entire grid. Choose **Zoom** or press **Z** over the grid to fit the neck. Select a wire in the menu to focus on that fret and its neighbors. The arrow keys move in five times smaller steps while zoomed. Hold Shift for larger steps. Press **Z** again to check the whole frame. **Undo** reverses the last edit. **Reset spacing** restores equal-tempered spacing between the anchors. Choose **Apply** to use the edited geometry for transcription.
 
 When the wires line up but the labels are wrong, change the first fret number to shift the range. Changing the last number changes the count and restores standard spacing. The nut is fret zero. Count from an identifiable inlay when the headstock is cropped. Fret numbers are estimates, especially on instruments with unusual inlays, a capo or strong perspective. Check the outer string order on steeply angled guitars. **Forget map** clears an unwanted estimate.
 
@@ -44,7 +44,14 @@ The second option can incur API charges. Up to 32 sampled JPEG images, a string 
 
 The Apple silicon ONNX build uses [two local models](../../models/hands/README.md) to find a palm and 21 landmarks. For a mapped movie it samples up to 15 frames per second on a worker. The four corners define a perspective grid. Small patches along the neck estimate camera and instrument movement. The player uses the presented video clock for the overlay and interpolates only short gaps. Without a neck map, OpenAI review can supply sparse placements but there is no continuous skeleton. Windows supports video with audio-based transcription.
 
-The [solver](../../core/libchoralim-core/src/fretboard_solver.cpp) considers only positions compatible with a detected pitch. It weighs contacts within 120 ms of the attack and assigns each fingertip to at most one note per chord. Reviewed contacts take precedence over projected ones near the same time. A visible hand cannot establish string pressure, muting, or whether an audible note came from a backing track. Uncertain estimates, obscured thumbs, bends, motion blur and camera cuts need manual review. Single-string mode keeps the selected string.
+The [solver](../../core/libchoralim-core/src/fretboard_solver.cpp) considers only positions compatible with a detected pitch. It normally weighs contacts within 120 ms of the attack and assigns each fingertip to at most one note per chord.
+
+In **Lead + backing**, the solver checks for two common sources of wrong string choices.
+
+- On a note lasting at least 300 ms, the hand may still be moving at the attack. When two or more later frames agree on a new position 100–250 ms into the note, the solver can use that position. A confident reviewed string at the attack takes priority.
+- If the hand disappears briefly, detections on both sides of a gap up to 450 ms can suggest a broad fret range when their centers agree within two frets. No individual finger or string is carried across the gap.
+
+These adjustments affect string and fret selection only. Reviewed contacts take precedence over projected ones near the same time. A visible hand cannot establish string pressure, muting, or whether an audible note came from a backing track. Uncertain estimates, obscured thumbs, bends, motion blur and camera cuts need manual review. Single-string mode keeps the selected string.
 
 ## Local file format
 

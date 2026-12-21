@@ -325,13 +325,72 @@ const detected = () => ({
 });
 
 function pointerDrag(w, target, x, y, dx, dy) {
+  const rect = target.getBoundingClientRect();
   for (const type of ["pointerdown", "pointermove", "pointerup", "click"]) {
     const moving = type !== "pointerdown";
     target.dispatchEvent(new w.MouseEvent(type, {
-      clientX: 110 + (x + (moving ? dx : 0)) * 450, clientY: 20 + (y + (moving ? dy : 0)) * 800, detail: 1
+      clientX: rect.left + (x + (moving ? dx : 0)) * rect.width,
+      clientY: rect.top + (y + (moving ? dy : 0)) * rect.height, detail: 1
     }));
   }
 }
+
+test("Zoom follows the selected wire and keeps a fixed, normalized crop while dragging", t => {
+  const { w, view, find, map, apply, target, select, key } = setup(t, detected());
+  const zoom = find(".neck-zoom"), frame = find(".perf-frame");
+  const crop = () => frame.style.cssText;
+  map.click();
+  zoom.click();
+  assert.equal(w.document.activeElement, target);
+  assert.equal(zoom.getAttribute("aria-pressed"), "true");
+  assert.equal(parseFloat(frame.style.getPropertyValue("--neck-center-x")), -50);
+  const full = crop();
+  select(".neck-adjust", 1);
+  const detail = crop();
+  assert.notEqual(detail, full);
+  target.getBoundingClientRect = () => ({ left: -420, top: -700, width: 900, height: 1600 });
+  pointerDrag(w, target, .5, .5, 0, 0); // Comparing with the original keeps the selected wire.
+  assert.equal(target.getAttribute("aria-pressed"), "false");
+  target.click();
+  assert.equal(find(".neck-adjust").value, "1");
+  const x = u => .1 + .8 * (2 * u / (1 + u));
+  pointerDrag(w, target, x(.3), .5, x(.32) - x(.3), 0);
+  assert.equal(crop(), detail);
+  assert.deepEqual(plain(view.neck().wires), detected().wires);
+  key("ArrowRight");
+  key("z");
+  assert.equal(zoom.getAttribute("aria-pressed"), "false");
+  apply.click();
+  assert.ok(Math.abs(view.neck().wires[1] - .321) < .002);
+  assert.deepEqual(plain(view.neck().points), detected().points);
+});
+
+test("Zoom precision is temporary and does not consume undo or escape", t => {
+  const { view, find, map, apply, select, key } = setup(t, detected());
+  const zoom = find(".neck-zoom");
+  const saved = plain(view.neck());
+  map.click();
+  select(".neck-adjust", 2);
+  key("z");
+  key("ArrowLeft");
+  key("Escape");
+  assert.deepEqual(plain(view.neck()), saved);
+  assert.equal(zoom.getAttribute("aria-pressed"), "false");
+  map.click();
+  select(".neck-adjust", 2);
+  key("z");
+  key("ArrowLeft");
+  apply.click();
+  assert.equal(view.neck().wires[2], .549);
+  assert.equal(zoom.getAttribute("aria-pressed"), "false");
+  map.click();
+  zoom.click();
+  key("Backspace");
+  assert.equal(zoom.hidden, true);
+  assert.equal(find(".perf-screen").classList.contains("is-zoomed"), false);
+  key("Escape");
+  assert.equal(view.neck().wires[2], .549);
+});
 
 test("Auto detection runs only during import review and exposes an editable estimated range", async t => {
   const { w, view, movie, step, find, map, apply, select } = setup(t);
@@ -498,9 +557,11 @@ test("Auto camera retries on fresh frames, remembers resized wires, and honors F
   await frame();
   assert.equal(view.neck().timeSec, 0);
   map.click();
+  find(".neck-zoom").click();
   select(".neck-adjust", 1);
   key("ArrowRight", true);
   apply.click();
+  assert.equal(find(".perf-screen").classList.contains("is-zoomed"), false);
   view.preview(null);
   now += 700;
   await frame();

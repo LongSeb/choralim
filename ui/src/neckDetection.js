@@ -320,15 +320,58 @@
     });
   }
 
+  // Compare the same numbered wires, even if a hand hides one end of
+  // the neck in another sample. Work in pixels so portrait videos and
+  // diagonally held guitars get the same allowance for player motion.
+  function agrees(a, b, video) {
+    const first = Math.max(a.firstFret, b.firstFret);
+    const last = Math.min(a.lastFret, b.lastFret);
+    if (last - first < 4) return false;
+    const distance = (p, q) => Math.hypot((p.x - q.x) * video.videoWidth, (p.y - q.y) * video.videoHeight);
+    function axis({ points: [p, q, r, s], wires, firstFret }) {
+      const start = distance(p, q);
+      const end = distance(r, s);
+      function at(fret) {
+        const w = wires[fret - firstFret];
+        const t = (w * start) / (w * start + (1 - w) * end);
+        return {
+          x: ((p.x + q.x) * (1 - t) + (r.x + s.x) * t) / 2,
+          y: ((p.y + q.y) * (1 - t) + (r.y + s.y) * t) / 2
+        };
+      }
+      return { width: (start + end) / 2, first: at(first), last: at(last) };
+    }
+    const x = axis(a);
+    const y = axis(b);
+    const tolerance = Math.min(x.width, y.width) * 0.85;
+    return (
+      Math.abs(x.width - y.width) < tolerance &&
+      distance(x.first, y.first) < tolerance &&
+      distance(x.last, y.last) < tolerance
+    );
+  }
+
+  function selectFrame(hits, video) {
+    // A second view is worth a few strong wires. A fleeting or rapidly
+    // moving instrument can still win on a clear individual frame.
+    let best = null;
+    for (const hit of hits) {
+      const repeated = hits.some(other => other !== hit && agrees(hit, other, video));
+      if (!repeated && hit.score < 10) continue;
+      const rank = hit.score + (repeated ? 4 : 0);
+      if (!best || rank > best.rank) best = { hit, rank, repeated };
+    }
+    return best;
+  }
+
   window.ChoralimDetectNeck = async (media, { current = false, signal } = {}) => {
     if (signal?.aborted || !window.ChoralimNeckStrips) return null;
     const stop = new AbortController();
     const cancel = () => stop.abort();
     const timer = setTimeout(cancel, 5000);
     signal?.addEventListener("abort", cancel);
-    let video,
-      worker,
-      best = null;
+    let video, worker, selected;
+    const hits = [];
     try {
       worker = detector();
       if (!current && media.src) {
@@ -348,8 +391,15 @@
             Math.min(4, video.duration * 0.5)
           ]
         : [media.currentTime || 0];
-      for (const time of times) {
+      if (video) {
+        // Only pay for later seeks if the opening samples are inconclusive.
+        // Keep the existing deadline for the whole scan, including retries.
+        const tail = (video.duration - times[2]) / 3;
+        if (tail >= 0.1) times.push(times[2] + tail, times[2] + 2 * tail);
+      }
+      for (const [index, time] of times.entries()) {
         if (stop.signal.aborted) break;
+        if (index >= 3 && selected?.repeated) break;
         if (video) {
           const seek = waitFor(video, "seeked", stop.signal);
           video.currentTime = time;
@@ -360,7 +410,10 @@
         const frame = luminance(video || media);
         if (!frame) continue;
         const result = await analyze(worker, frame, stop.signal);
-        if (result && (!best || result.score > best.score)) best = { ...result, timeSec: time };
+        if (result) {
+          hits.push({ ...result, timeSec: time });
+          if (video) selected = selectFrame(hits, video);
+        }
       }
     } catch {
       /* Decoding and worker failures leave manual mapping available. */
@@ -373,6 +426,7 @@
         video.load();
       }
     }
-    return signal?.aborted ? null : best;
+    if (signal?.aborted || !hits.length) return null;
+    return video ? (selected?.hit ?? null) : hits[0];
   };
 })();
