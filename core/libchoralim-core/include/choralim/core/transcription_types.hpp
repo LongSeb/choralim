@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -44,6 +45,14 @@ struct FretContact {
 
 using FretContacts = std::array<FretContact, 4>; // index, middle, ring, little
 
+// Uniform samples relative to the attack. An empty sample marks a gap in
+// periodic audio evidence. Timeline copies share the immutable analysis.
+struct BendTrace {
+    static constexpr int stride = 4;
+    static constexpr double stepSec = double(stride * kAnalysisHop) / kAnalysisRate;
+    std::vector<std::optional<int>> cents;
+};
+
 struct NoteObservation {
     double onsetSec = 0;
     double offsetSec = 0;
@@ -61,6 +70,9 @@ struct NoteObservation {
         double confidence = 0;
         FretContacts contacts{};
     } hand;
+    // Lead pitch excursion above the original fretted note. Zero when unconfirmed.
+    double bendSemitones = 0;
+    std::shared_ptr<const BendTrace> bendTrace{};
 };
 
 struct Fingering {
@@ -73,6 +85,7 @@ struct TranscribedNote {
     NoteObservation note;
     Fingering position;
     std::vector<Fingering> alternatives;
+    int finger = 0; // 1 index through 4 little. Zero for absent or ambiguous evidence.
 };
 
 } // namespace choralim::core

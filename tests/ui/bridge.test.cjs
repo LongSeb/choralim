@@ -1503,6 +1503,18 @@ test("note lengths use take BPM, respect the next attack on that string and reta
   assert.equal(span().style.width, release);
 });
 
+test("a detected bend describes its finger and interval while the score keeps the starting fret", async t => {
+  const n = { ...readyTake().notes[0], fret: 15, stringNumber: 1, technique: "b", finger: 3, bendSemitones: 2 };
+  const studio = await openStudio(t, "standalone", false, readyTake({ notes: [n], splits: [] }));
+  timelineFixture(studio);
+  studio.id("tab-tablature").click();
+  const button = studio.id("scoreNotes").querySelector("button");
+  assert.equal(button.textContent, "15");
+  assert.equal(button.dataset.technique, "b");
+  assert.match(button.title, /Bend up 2 semitones, ring finger/);
+  assert.equal(button.getAttribute("aria-label"), button.title);
+});
+
 test("X toggles an unpitched dead note without a fret, guessed alternative or review underline", async t => {
   const n = { ...readyTake().notes[0], confidence: 0.35 };
   const take = readyTake({ notes: [n], splits: [] });

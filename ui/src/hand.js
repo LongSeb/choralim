@@ -50,6 +50,10 @@
           <path id="${id}-tips" class="hand-tips"/>
           <use href="#${id}-tips" class="hand-touch"/>
           <use href="#${id}-tips" class="hand-centre"/>
+          <path id="${id}-playing" class="hand-playing"/>
+          <use href="#${id}-playing" class="hand-ring"/>
+          <use href="#${id}-playing" class="hand-core"/>
+          <use href="#${id}-playing" class="hand-pin"/>
         </g>
       </svg>
       <div class="hand-detail">
@@ -57,14 +61,19 @@
           <canvas width="400" height="400"></canvas>
           <svg preserveAspectRatio="none"><use href="#${id}"/></svg>
         </div>
-        <div class="hand-contacts" hidden role="img">
-          <span><b></b><b>Fret</b><b>Str</b></span>
-          ${fingers.map(name => `<span><b>${name}</b><i></i><i></i></span>`).join("")}
+        <div class="hand-panel" hidden>
+          <div class="hand-now" role="img" hidden><strong></strong><span></span><span></span></div>
+          <div class="hand-contacts" hidden role="img">
+            <span><b></b><b>Fret</b><b>Str</b></span>
+            ${fingers.map(name => `<span><b>${name}</b><i></i><i></i></span>`).join("")}
+          </div>
         </div>
       </div>`;
-    const [bones, joints, tips] = layer.querySelectorAll("path");
+    const [bones, joints, tips, playing] = layer.querySelectorAll("path");
     const detail = layer.lastElementChild;
-    const [lens, grid] = detail.children;
+    const [lens, panel] = detail.children;
+    const [now, grid] = panel.children;
+    const [pitch, player, position] = now.children;
     const [canvas, magnified] = lens.children;
     const controls = document.createElement("div");
     controls.className = "hand-controls";
@@ -82,40 +91,105 @@
 
     const points = new Array(21);
     let samples = [], enabled = true, enlarge = true, disposed = false;
-    let time = NaN, visible = false, lastSample, context;
+    let time = NaN, visible = false, lastSample, context, pendingFrame = null;
     const xs = new Float64Array(21), ys = new Float64Array(21);
-    let active;
+    let active, notes = [], markers = 0;
+
+    // A fingertip is a location, not an attack. Only the solver can nominate
+    // a finger. Reject stale nominations when it moves away during a sustain.
+    function playedBy(sample, values) {
+      const result = Array(4).fill(null);
+      if (sample.confidence < 0.5) return result;
+      for (const { note, bend } of notes) {
+        const i = note.finger - 1;
+        const c = values[i];
+        if (!Number.isInteger(note.finger) || !c || c.confidence < 0.35 || note.edited ||
+            note.inserted || note.technique === "x" || !(note.fret > 0 && note.fret <= 24) ||
+            Math.abs(note.fret - c.fret) > 1.25) continue;
+        // A bent string moves across the neck under the same fingertip.
+        if (!bend && unit(c.stringConfidence) && c.stringConfidence >= 0.6 &&
+            c.stringNumber >= 1 && Math.abs(c.stringNumber - note.stringNumber) > 0.75) continue;
+        result[i] = result[i] === null ? note : false;
+      }
+      return result;
+    }
 
     function readout(sample) {
       const values = contacts(sample);
+      const matched = playedBy(sample, values);
+      markers = 0;
       const summary = [];
       let strings = false;
       for (let i = 0; i < 4; i++) {
         const c = values[i];
-        const [, fret, string] = grid.children[i + 1].children;
+        const column = grid.children[i + 1];
+        const [, fret, string] = column.children;
+        const played = matched[i];
+        column.classList.toggle("is-playing", !!played);
+        if (played) markers |= 1 << i;
         const n = c && unit(c.stringConfidence) && c.stringConfidence > 0 &&
           Number.isFinite(c.stringNumber) && c.stringNumber >= 1 && c.stringNumber <= 7
           ? Math.round(c.stringNumber) : 0;
-        text(fret, c ? String(Math.round(c.fret)) : "—");
-        text(string, n ? String(n) : "—");
-        fret.classList.toggle("uncertain", !!c && c.confidence < 0.85);
-        string.classList.toggle("uncertain", !!n && c.stringConfidence < 0.85);
-        if (n) strings = true;
-        if (c) summary.push(fingers[i] + " fret " + fret.textContent + (n ? ", string " + n : ""));
+        const str = played ? played.stringNumber : n;
+        text(fret, played ? String(played.fret) : c ? String(Math.round(c.fret)) : "—");
+        text(string, str ? String(str) : "—");
+        fret.classList.toggle("uncertain", !played && !!c && c.confidence < 0.85);
+        string.classList.toggle("uncertain", !played && !!str && c.stringConfidence < 0.85);
+        if (str) strings = true;
+        if (c) summary.push(fingers[i] + (played ? " playing" : "") + " fret " +
+          fret.textContent + (str ? ", string " + str : ""));
       }
       grid.classList.toggle("has-strings", strings);
       const label = summary.join(". ");
       if (grid.getAttribute("aria-label") !== label) grid.setAttribute("aria-label", label);
       show(grid, summary.length > 0);
+      if (notes.length === 1) {
+        const { note, pitch: name, bend } = notes[0];
+        const finger = matched.indexOf(note);
+        text(pitch, name);
+        text(player, finger >= 0 ? fingers[finger] : note.fret === 0 ? "Open" : "");
+        text(position, "S" + note.stringNumber + " · F" + note.fret + (bend ? "b" : ""));
+        const description = [name, player.textContent, "string " + note.stringNumber,
+          "fret " + note.fret, bend].filter(Boolean).join(", ");
+        if (now.getAttribute("aria-label") !== description) now.setAttribute("aria-label", description);
+      } else if (notes.length) {
+        text(pitch, notes.length + " notes");
+        text(player, "");
+        text(position, notes.map(n => n.pitch).join(" "));
+        now.setAttribute("aria-label", pitch.textContent + ", " + position.textContent);
+      }
+      show(now, notes.length > 0);
+      show(panel, !now.hidden || !grid.hidden);
       lastSample = sample;
       return values;
+    }
+
+    function mark() {
+      let path = "";
+      for (let i = 0; i < 4; i++) {
+        if (markers & (1 << i)) path += "M" + points[8 + 4 * i] + "h0.01";
+      }
+      if (playing.getAttribute("d") !== path) playing.setAttribute("d", path);
+    }
+
+    // Note boundaries can occur between two video frames. Update just the
+    // accents here, leaving the lens and its decoded frame untouched.
+    function sounding(next) {
+      if (disposed || (notes.length === next.length && next.every((n, i) =>
+          n.note === notes[i].note && n.pitch === notes[i].pitch && n.bend === notes[i].bend))) return;
+      notes = next;
+      if (layer.hidden) lastSample = null;
+      else {
+        active = readout(lastSample);
+        mark();
+      }
     }
 
     // A square in movie pixels is generally a rectangle in normalized space.
     // Crop only the fingertip region from the already decoded video frame.
     function crop() {
       const w = movie.videoWidth, h = movie.videoHeight;
-      if (!enlarge || zoom.hidden || movie.seeking || movie.readyState < 2 || !w || !h) {
+      if (!enlarge || zoom.hidden || movie.seeking || pendingFrame != null || movie.readyState < 2 || !w || !h) {
         show(lens, false);
         return;
       }
@@ -163,6 +237,7 @@
       bones.setAttribute("d", lines);
       joints.setAttribute("d", dots);
       tips.setAttribute("d", touches);
+      mark();
       // Keep the close-up opposite the palm, with a dead band at centre.
       if (xs[9] < 0.42 || xs[9] > 0.58) detail.classList.toggle("on-left", xs[9] > 0.58);
       crop();
@@ -212,6 +287,25 @@
       observer.observe(frame);
     } else resize(frame.clientWidth, frame.clientHeight);
 
+    function cancelFrame() {
+      if (pendingFrame == null) return;
+      movie.cancelVideoFrameCallback?.(pendingFrame);
+      pendingFrame = null;
+    }
+
+    function seeking() {
+      cancelFrame();
+      show(lens, false);
+      // On a paused WebKit seek, even seeked + readyState 4 can still
+      // return a black canvas until the decoder presents the new frame.
+      if (samples.length && movie.paused && movie.requestVideoFrameCallback) {
+        pendingFrame = movie.requestVideoFrameCallback(() => {
+          pendingFrame = null;
+          if (!disposed && movie.paused) refreshCrop();
+        });
+      }
+    }
+
     function refreshCrop() {
       // loadeddata and seeked can precede presentation. Reading the video
       // into a canvas then can block WebKit for a second. During playback
@@ -222,7 +316,7 @@
     }
     movie.addEventListener("loadeddata", refreshCrop);
     movie.addEventListener("seeked", refreshCrop);
-    movie.addEventListener("seeking", refreshCrop);
+    movie.addEventListener("seeking", seeking);
     toggle.addEventListener("click", () => {
       enabled = !enabled;
       toggle.setAttribute("aria-pressed", String(enabled));
@@ -237,6 +331,7 @@
 
     function set(hints) {
       if (disposed) return;
+      cancelFrame();
       samples = Array.isArray(hints) ? hints.filter(valid).sort((a, b) => a.timeSec - b.timeSec) : [];
       lastSample = active = null;
       time = NaN;
@@ -250,10 +345,10 @@
       observer?.disconnect();
       movie.removeEventListener("loadeddata", refreshCrop);
       movie.removeEventListener("seeked", refreshCrop);
-      movie.removeEventListener("seeking", refreshCrop);
+      movie.removeEventListener("seeking", seeking);
       layer.remove();
       controls.remove();
     }
-    return { set, draw, dispose };
+    return { set, draw, sounding, dispose };
   };
 })();

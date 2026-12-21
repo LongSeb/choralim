@@ -3375,12 +3375,15 @@
     const grid = () => Number(byId("tabGrid").value);
     const stepSeconds = () => beat() * 4 / (grid() || 16);
     const techniqueButtons = [...byId("techniques").querySelectorAll("button")];
-    const techniqueName = n => techniqueButtons.find(b => b.dataset.technique === n.technique)?.getAttribute("aria-label");
+    const techniqueName = n => n.technique === "b" && Number.isFinite(n.bendSemitones) && n.bendSemitones > 0
+      ? "Bend up " + n.bendSemitones + (n.bendSemitones === 1 ? " semitone" : " semitones")
+      : techniqueButtons.find(b => b.dataset.technique === n.technique)?.getAttribute("aria-label");
     const position = note => "String " + note.stringNumber + ", fret " + note.fret;
     const percent = seconds => clamp(seconds / (take.durationSec || 1), 0, 1) * 100 + "%";
     const label = note => (uncertain(note) ? "Uncertain voicing. " : "") +
       (dead(note) ? "Dead note, string " + note.stringNumber : midiToNoteName(pitch(note)) + ", " + position(note)) +
-      " at " + takeTime(note.onsetSec) + (note.technique && !dead(note) ? ", " + techniqueName(note) : "");
+      " at " + takeTime(note.onsetSec) + (note.technique && !dead(note) ? ", " + techniqueName(note) : "") +
+      (note.finger && !dead(note) ? ", " + ["", "index", "middle", "ring", "little"][note.finger] + " finger" : "");
     const neck = window.ChoralimFretboard(byId("tabFretboard"), {
       preview: previewPosition, commit: edit, pitchName: midiToNoteName
     });

@@ -22,7 +22,12 @@
     return lo;
   }
 
-  function createScope(panel) {
+  function bendLabel(n) {
+    if (!(Number.isFinite(n.bendSemitones) && n.bendSemitones > 0)) return n.technique === "b" ? "Bend" : "";
+    return "Bend +" + Number(n.bendSemitones.toFixed(1)) + " st";
+  }
+
+  function createScope(panel, skeleton) {
     panel.innerHTML = `
       <div class="perf-pitch">
         <div class="perf-meter">
@@ -71,10 +76,10 @@
       tab.hidden = !notes.length;
     }
 
-    function trace(samples, current, hz, live) {
-      text(label, live ? "Live pitch" : "Tab pitch");
+    function trace(samples, current, hz, live, bend = null) {
+      text(label, live ? "Live pitch" : bend?.measured ? "Bend pitch" : "Tab pitch");
       text(note, current == null ? "—" : name(Math.round(current)));
-      text(frequency, current == null ? (live ? "Play a note" : "Rest") : hz.toFixed(1) + " Hz");
+      text(frequency, bend?.label || (current == null ? (live ? "Play a note" : "Rest") : hz.toFixed(1) + " Hz"));
       let low = Infinity, high = -Infinity;
       for (const { midi } of samples) {
         low = Math.min(low, midi);
@@ -113,37 +118,72 @@
       trace(samples, midi, hz, true);
     }
 
+    // Plot only the visible part of each measured bend. A missing period
+    // breaks the line instead of connecting two unrelated pitch estimates.
+    function bendTrace(n, base, start, span, position, samples) {
+      const step = n.bendStepSec;
+      const values = n.bendCents;
+      const at = i => Number.isFinite(values[i]) ? base + values[i] / 100 : null;
+      const first = Math.max(0, Math.ceil((start - n.onsetSec) / step));
+      const end = Math.min(n.offsetSec, start + span);
+      let connect = false;
+      for (let i = first; i < values.length; ++i) {
+        const time = n.onsetSec + i * step;
+        if (time >= end) break;
+        const midi = at(i);
+        if (midi != null) samples.push({ x: (time - start) / span, midi, connect });
+        connect = midi != null;
+      }
+      const index = (position - n.onsetSec) / step;
+      const i = Math.floor(index);
+      const current = at(i), next = at(i + 1);
+      if (current == null || next == null) return current;
+      return current + (next - current) * (index - i);
+    }
+
     function score(position, a4, live) {
       const width = lanes.clientWidth || 480;
       const span = clamp(width / 200, 0.65, 6);
       const cursor = 0.38;
       const start = position - cursor * span;
       const visible = new Set(), active = [], samples = [], lastX = [];
-      let current = null;
+      const sounding = [];
+      let current = null, bend = null;
       for (let i = lowerBound(notes, "onsetSec", start - longest); i < notes.length; ++i) {
         const n = notes[i];
         if (n.onsetSec > start + span) break;
         if (n.offsetSec < start) continue;
         const dead = n.technique === "x";
         const playing = n.onsetSec <= position && n.offsetSec > position;
+        const rise = dead ? "" : bendLabel(n);
         const row = n.stringNumber - 1;
         const x = (n.onsetSec - start) / span;
         if (!dead && !live) {
           const midi = tuning[row].midiNote + n.fret;
-          samples.push({ x: Math.max(0, x), end: Math.min(1, (n.offsetSec - start) / span), midi });
-          if (playing) current = Math.max(current ?? midi, midi);
+          const measured = !!rise && Array.isArray(n.bendCents) && n.bendCents.length > 0 &&
+            Number.isFinite(n.bendStepSec) && n.bendStepSec > 0;
+          const played = measured ? bendTrace(n, midi, start, span, position, samples) : midi;
+          if (!measured) samples.push({ x: Math.max(0, x), end: Math.min(1, (n.offsetSec - start) / span), midi });
+          if (playing) {
+            if (current == null || (played != null && played > current)) {
+              current = played;
+              bend = rise ? { label: rise, measured } : null;
+            }
+            sounding.push({ note: n, pitch: name(midi), bend: rise });
+          }
         }
-        if (playing) active.push("String " + n.stringNumber + (dead ? " muted" : ", fret " + n.fret));
+        if (playing) active.push("String " + n.stringNumber + (dead ? " muted" :
+          ", fret " + n.fret + (rise ? ", " + rise : "")));
         if (!playing && x < 0) continue;
         // Give a sustained fret and its next attack separate, legible numerals.
         const at = playing ? cursor : Math.max(x, (lastX[row] ?? -1) + 21 / width);
         if (at > 1) continue;
-        lastX[row] = at;
+        lastX[row] = at + (rise ? 7 / width : 0);
         visible.add(n);
         let cell = cells.get(n);
         if (!cell) {
           cell = document.createElement("span");
-          cell.textContent = dead ? "x" : String(n.fret);
+          cell.textContent = dead ? "x" : String(n.fret) + (rise ? "b" : "");
           cell.classList.toggle("uncertain", !dead && !n.edited && n.confidence < 0.85);
           cells.set(n, cell);
           lanes.append(cell);
@@ -157,7 +197,10 @@
       }
       const summary = active.join(". ") || "No active notes";
       if (tab.getAttribute("aria-label") !== summary) tab.setAttribute("aria-label", summary);
-      if (!live) trace(samples, current, current == null ? null : a4 * 2 ** ((current - 69) / 12), false);
+      // Use the edited audio timeline for notes. Only the pose follows
+      // presented movie frames, which can be delayed or from a splice.
+      skeleton?.sounding(sounding);
+      if (!live) trace(samples, current, current == null ? null : a4 * 2 ** ((current - 69) / 12), false, bend);
     }
 
     return function render(take, hz, reference, force) {
@@ -174,6 +217,7 @@
       lastPosition = position;
       if (live) livePitch(hz, a4);
       if (notes.length) score(position, a4, live);
+      else skeleton?.sounding([]);
     };
   }
 
@@ -337,7 +381,7 @@
     origin.title = "Change the starting fret to shift the wire numbers together.";
     endWire.title = "Change the ending fret to fit more or fewer frets in the mapped span.";
     adjust.title = "Choose a wire, then use arrow keys to move it. Hold Shift for larger steps.";
-    const render = createScope(panel);
+    const render = createScope(panel, skeleton);
     let mode, take = {}, liveHz, reference;
     let blob, url, offset = 0, hints = [], attempt = null;
     let calibration = null, points = [], wires, cursor, frameTime;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <choralim/core/transcription.hpp>
 #include "lead_line.hpp"
+#include "lead_cleanup.hpp"
 #include "transcription_line.hpp"
 #include <choralim/core/calibration_analyzer.hpp>
 #include <choralim/core/fretboard_solver.hpp>
@@ -695,6 +696,62 @@ double leadFrameTime(const NoteObservation& note, std::span<const FretHint* cons
     return onset;
 }
 
+// A tip can be moving through the right fret at the attack. For a held
+// lead note look for the same stop in distinct frames during the sound.
+// Stay inside the note and keep reviewed contacts at their original times.
+void checkHeldContacts(NoteObservation& note, std::span<const FretHint* const> frames)
+{
+    if (note.offsetSec - note.onsetSec < .12) return;
+    std::array<FingerWindow, FretContacts{}.size()> held{};
+    // A bend can climb well after the attack. Observe the fingers
+    // through the rise, ignoring motion across string lanes.
+    const bool bend = note.bendSemitones > 0;
+    const double window = bend ? .96 : .32;
+    const double end = std::min(note.offsetSec, note.onsetSec + window);
+    std::array<std::array<double, FingerWindow{}.size()>, FretContacts{}.size()> times{};
+    for (const auto* frame : frames) {
+        if (frame->timeSec >= end) break;
+        const double elapsed = frame->timeSec - note.onsetSec;
+        for (std::size_t i = 0; i < held.size(); ++i) {
+            auto c = frame->contacts[i];
+            if (!(c.fret > 0 && c.fret <= 24 && c.confidence >= .35 && c.confidence <= 1))
+                continue;
+            if (c.stringConfidence >= .60 && c.stringConfidence <= 1 && c.stringNumber >= 1 && c.stringNumber <= 7)
+                return;
+            if (elapsed < 0) continue;
+            c.confidence *= frame->confidence;
+            if (bend) c.stringConfidence = 0;
+            const auto bin = std::min(held[i].size() - 1, static_cast<std::size_t>(elapsed * held[i].size() / window));
+            if (held[i][bin].confidence < c.confidence) {
+                held[i][bin] = c;
+                times[i][bin] = elapsed;
+            }
+        }
+    }
+    FretContacts stable{};
+    bool supported = false;
+    for (std::size_t i = 0; i < held.size(); ++i) {
+        const auto& observations = held[i];
+        const auto tip = consensus(observations);
+        if (!tip.confidence) continue;
+        std::size_t first = observations.size();
+        for (std::size_t j = 0; j < observations.size(); ++j) {
+            const auto& c = observations[j];
+            if (c.confidence == 0 || std::abs(c.fret - tip.fret) > .75) continue;
+            first = std::min(first, j);
+            // A support finger appearing only after the pitch started
+            // climbing is weak evidence of the finger that began the bend.
+            if (bend && times[i][first] > .25) break;
+            if (times[i][j] - times[i][first] >= .05) {
+                stable[i] = tip;
+                supported = true;
+                break;
+            }
+        }
+    }
+    if (supported) note.hand.contacts = stable;
+}
+
 // Align observations to attacks. Never carry finger contacts across gaps.
 // The strongest local sample bounds confidence regardless of camera frame rate.
 void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> hints,
@@ -776,6 +833,7 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
         if (hasContacts) {
             for (std::size_t i = 0; i < fingers.size(); ++i)
                 note.hand.contacts[i] = consensus(fingers[i]);
+            if (leadOnly) checkHeldContacts(note, {first, timeline.end()});
         } else if (weight > 0) {
             // Legacy hand regions allow about two frets of tracking scatter.
             const double centre = sum / weight;
@@ -946,6 +1004,9 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
         if (leadOnly) {
             result.provider = "lead";
             notes = detail::detectLeadLine(mono48k, frames, profile, hints);
+            const auto proposed = notes.size();
+            detail::cleanLeadLine(notes, frames, profile);
+            result.rejectedCandidates += proposed - notes.size();
         } else if (modelPath.empty()) {
             result.provider = "dsp";
             notes = detectGuitarNotes(frames, profile);

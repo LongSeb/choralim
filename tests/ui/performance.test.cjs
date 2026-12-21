@@ -435,3 +435,41 @@ test("An import can be mapped on a later frame without changing the playback clo
   assert.equal(map.hidden, true);
   assert.equal(seek.parentNode.hidden, true);
 });
+
+test("a bend retains its base note and reports the measured rise until release", t => {
+  const { view, find } = setup(t);
+  const note = { onsetSec: 1, offsetSec: 2, stringNumber: 1, fret: 15, technique: "b" };
+  const play = (bendSemitones, positionSec = 1) =>
+    view.update({ ...take, positionSec, notes: [{ ...note, bendSemitones }] });
+  play(2);
+  assert.equal(find(".current").textContent, "15b");
+  assert.equal(find(".perf-meter strong").textContent, "G5");
+  assert.equal(find(".perf-hz").textContent, "Bend +2 st");
+  assert.match(find(".perf-tab").getAttribute("aria-label"), /String 1, fret 15, Bend \+2 st/);
+  play(1.5);
+  assert.equal(find(".perf-hz").textContent, "Bend +1.5 st");
+  play(undefined);
+  assert.equal(find(".perf-hz").textContent, "Bend");
+  play(2, 2);
+  assert.equal(find(".perf-hz").textContent, "Rest");
+  assert.equal(find(".current"), null);
+});
+
+test("the pitch meter follows measured bends, leaves gaps and keeps the fretted tab", t => {
+  const { view, find } = setup(t);
+  const note = { onsetSec: 1, offsetSec: 2, stringNumber: 1, fret: 15, technique: "b",
+    bendSemitones: 2, bendStepSec: .125, bendCents: [0, 100, 200, 200, null, 100, 0, 0] };
+  const play = positionSec => view.update({ ...take, positionSec, notes: [note] });
+  play(1.25);
+  assert.equal(find(".current").textContent, "15b");
+  assert.equal(find(".perf-meter strong").textContent, "A5");
+  assert.equal(find(".perf-label").textContent, "Bend pitch");
+  assert.match(find(".perf-plot path").getAttribute("d"), /^M.*L.*M.*L/);
+  play(1.5);
+  assert.equal(find(".perf-plot i").hidden, true);
+  assert.equal(find(".perf-hz").textContent, "Bend +2 st");
+  play(1.75);
+  assert.equal(find(".perf-meter strong").textContent, "G5");
+  play(1.125);
+  assert.equal(find(".perf-meter strong").textContent, "A♭5");
+});

@@ -72,6 +72,7 @@ void validateNotes(std::span<const NoteObservation> notes)
     for (std::size_t i = 0; i < notes.size(); ++i) {
         const auto& note = notes[i];
         if (!nonnegative(note.onsetSec) || !std::isfinite(note.offsetSec) || note.offsetSec <= note.onsetSec
+            || !nonnegative(note.bendSemitones) || note.bendSemitones > 24
             || !positive(note.pitchHz) || !probability(note.velocity) || !std::isfinite(note.snrDb)
             || note.cleanPartials < 0 || (note.fletcherB && !nonnegative(*note.fletcherB))
             || !finite(note.spectralTiltDbPerOct) || !finite(note.attackHfRatioDb) || !finite(note.decayDbPerS)
@@ -207,6 +208,73 @@ bool hasContacts(const NoteObservation& note)
     });
 }
 
+// A finger behind a higher stop on the same string can support a bend
+// or prepare the next note. Only trust this ordering for clear string
+// assignments. A projected fingertip alone is too noisy across the neck.
+bool behindStop(const FretContact& contact, const FretContacts& hand, int stringCount)
+{
+    const auto onString = [stringCount](const FretContact& c) {
+        return c.stringNumber >= 1 && c.stringNumber <= stringCount &&
+               c.stringConfidence >= 0.65 && c.stringConfidence <= 1 &&
+               c.confidence >= 0.5 && c.confidence <= 1 && c.fret > 0 && c.fret <= 24;
+    };
+    return onString(contact) && std::ranges::any_of(hand, [&](const auto& other) {
+        return onString(other) && other.fret >= contact.fret + 0.75 &&
+               std::round(other.stringNumber) == std::round(contact.stringNumber);
+    });
+}
+
+// Attribute only solved audio events. A tip and an attack must each
+// prefer the other by a clear margin. Leave a possible barre ambiguous.
+void assignFingers(std::span<TranscribedNote> chord, int stringCount)
+{
+    struct Match {
+        int index = -1;
+        double best = 0, second = 0;
+        void offer(int i, double score)
+        {
+            if (score > best) {
+                index = i;
+                second = best;
+                best = score;
+            } else {
+                second = std::max(second, score);
+            }
+        }
+        bool clear() const { return best >= 0.18 && second < best * 0.70; }
+    };
+    std::array<Match, FretContacts{}.size()> fingers{};
+    std::array<Match, stringSlots> strings{};
+    for (const auto& entry : chord) {
+        const auto& position = entry.position;
+        if (!position.fret) continue;
+        const int string = position.stringNumber;
+        const auto& hand = entry.note.hand.contacts;
+        for (std::size_t i = 0; i < hand.size(); ++i) {
+            const auto& c = hand[i];
+            if (!(c.fret > 0 && c.fret <= 24 && c.confidence > 0 && c.confidence <= 1)
+                || behindStop(c, hand, stringCount))
+                continue;
+            const double distance = std::abs(position.fret - c.fret);
+            if (distance > 1.25) continue;
+            double score = c.confidence * std::exp(-0.5 * square(distance / 0.60));
+            if (c.stringNumber >= 1 && c.stringNumber <= stringCount && probability(c.stringConfidence)) {
+                const double error = std::abs(string - c.stringNumber);
+                if (c.stringConfidence >= 0.60 && error > 0.55) continue;
+                score *= std::lerp(1., std::exp(-0.5 * square(error / 0.75)), c.stringConfidence);
+            }
+            strings[string - 1].offer(static_cast<int>(i), score);
+            fingers[i].offer(string, score);
+        }
+    }
+    for (auto& entry : chord) {
+        const auto& match = strings[entry.position.stringNumber - 1];
+        if (match.clear() && fingers[match.index].clear()
+            && fingers[match.index].index == entry.position.stringNumber)
+            entry.finger = match.index + 1;
+    }
+}
+
 // Only audio-compatible positions get here. A contact near a fret can offset
 // the low-position preference. If the same pitch is available on an open
 // string, require evidence across the neck to outweigh a strong open prior.
@@ -337,6 +405,11 @@ std::vector<Candidate> makeCandidates(const NoteObservation& note, std::size_t i
                 timbreDistance += square((*note.decayDbPerS + *model.decay) / options.timbreDecayStdDbPerS);
             cost += options.timbreWeight * penalty(std::sqrt(timbreDistance) / model.timbreStdScale);
 
+            // A bent string normally needs a fretted anchor. Keep the
+            // open candidate available for the lowest notes on the guitar.
+            if (note.bendSemitones > 0 && fret == 0)
+                cost += 6.0;
+
             double positionCost = 0;
             if (options.style == PlayerStyle::Balanced)
                 positionCost = 0.06 * fret;
@@ -355,9 +428,11 @@ std::vector<Candidate> makeCandidates(const NoteObservation& note, std::size_t i
             candidates.push_back({slot, -cost});
             if (useContacts) {
                 auto& candidate = candidates.back();
-                for (std::size_t i = 0; i < hand.contacts.size(); ++i)
+                for (std::size_t i = 0; i < hand.contacts.size(); ++i) {
+                    if (behindStop(hand.contacts[i], hand.contacts, board.stringCount)) continue;
                     candidate.bonuses[i] = contactBonus(hand.contacts[i], string + 1, fret, positionCost,
                                                         board.stringCount, openPossible);
+                }
             }
         }
     }
@@ -1178,6 +1253,12 @@ std::vector<TranscribedNote> solveFretboard(std::span<const NoteObservation> not
         else
             solveLive(lattice, result);
         lattice.releaseIncompatibleStops(result);
+        for (std::size_t i = 0, end; i < result.size(); i = end) {
+            end = i + 1;
+            while (end < result.size() && inChordGroup(notes[i].onsetSec, notes[end].onsetSec, options))
+                ++end;
+            assignFingers(std::span(result).subspan(i, end - i), profile.instrument.stringCount);
+        }
     }
     return result;
 }

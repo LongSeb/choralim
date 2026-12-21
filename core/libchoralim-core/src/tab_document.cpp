@@ -250,7 +250,8 @@ TabDocument::TabDocument(int stringCount, std::vector<TranscribedNote> notes)
         for (const auto& p : source.alternatives)
             validate({p.stringNumber, p.fret}, stringCount);
         notes_.push_back({static_cast<int>(notes_.size()) + 1, chord, note.onsetSec, note.offsetSec,
-                          note.velocity, source.position, std::move(source.alternatives), pos, {}, false});
+                          note.velocity, source.position, std::move(source.alternatives), pos,
+                          note.bendSemitones > 0 ? "b" : "", false, source.finger, note.bendSemitones, note.bendTrace});
     }
     nextNoteId_ = static_cast<int>(notes_.size()) + 1;
 }
@@ -268,7 +269,9 @@ TabDocument::TabDocument(int stringCount,
         throw std::invalid_argument("Expected one technique per attack.");
     for (std::size_t i = 0; i < techniques.size(); ++i) {
         validateTechnique(techniques[i]);
-        notes_[i].technique = std::move(techniques[i]);
+        // A single continuous bend takes precedence over transition markers.
+        if (notes_[i].bendSemitones == 0)
+            notes_[i].technique = std::move(techniques[i]);
     }
 }
 

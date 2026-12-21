@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Offline benchmark entry point. Standard output is reserved for a single JSON document.
 #include "../src/AudioImport.h"
+#include "../src/BendData.h"
 #include "../src/HandAnnotations.h"
 
 #include <choralim/core/transcription.hpp>
@@ -130,6 +131,10 @@ juce::String serialize(const cc::Transcription& take)
         note.setProperty("onsetSec", entry.note.onsetSec);
         note.setProperty("offsetSec", entry.note.offsetSec);
         note.setProperty("pitchHz", entry.note.pitchHz);
+        if (entry.finger > 0)
+            note.setProperty("finger", entry.finger);
+        if (entry.note.bendSemitones > 0)
+            choralim::app::addBendData(note, entry.note.bendSemitones, entry.note.bendTrace);
         note.setProperty("velocity", entry.note.velocity);
         juce::Array<juce::var> alternatives;
         for (const auto& other : entry.alternatives)

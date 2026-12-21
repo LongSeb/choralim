@@ -1382,3 +1382,21 @@ TEST_CASE("setDuration validates bounds, respects timeline and next same-string 
     CHECK_FALSE(fpTab.setDuration(1, 0.2));
     CHECK(fpTab.canRedo());
 }
+
+TEST_CASE("A detected bend labels its starting fret and survives undo", "[tab][technique]")
+{
+    auto bent = plucked(0.1, 1, 15);
+    bent.note.bendSemitones = 2;
+    bent.finger = 3;
+    cc::TabDocument tab(6, {bent}, kRate, 1000, 0, {"/"});
+    REQUIRE(tab.notes().size() == 1);
+    CHECK(tab.notes()[0].technique == "b");
+    CHECK(tab.notes()[0].finger == 3);
+    CHECK(tab.notes()[0].bendSemitones == 2);
+    CHECK(tab.ascii().find("15b") != std::string::npos);
+    CHECK_FALSE(tab.canUndo());
+    REQUIRE(tab.setTechnique(1, ""));
+    CHECK(tab.ascii().find("15b") == std::string::npos);
+    tab.undo();
+    CHECK(tab.notes()[0].technique == "b");
+}

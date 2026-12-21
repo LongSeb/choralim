@@ -13,6 +13,14 @@ In the standalone ONNX builds, choose a tuning, leave **All strings** selected a
 
 The [local separator](../../models/README.md#backing-track-separation) uses stereo when available. The first pass may take several seconds and needs about 3 GB of free memory on the tested Apple silicon machine. The temporary guitar stem is discarded after analysis. A second guitar, bends, a masked attack or a quiet melody can still confuse it. With a neck map, visible hand position helps disambiguate octave errors and choose frets. A wrong tuning can produce correct pitches on the wrong strings. OpenAI review is optional.
 
+## Read the finger and bend display
+
+Use a fresh movie import with **All strings** and **Auto**, or choose **Lead + backing** explicitly. During playback, turn on **Hand** in Split or Overlay. The ring and the highlighted row identify the likely playing finger. The other fingertips show tracked locations. An open note, a missing hand, a manually changed position or competing fingertips can leave the finger blank. The same evidence appears in the magnifier. Hover a note on the tab staff to read its inferred finger and bend amount when available.
+
+A mark such as **15b** means the string started at fret 15. For a two-semitone bend on the high E string, the fret stays at 15 while **Bend pitch** can rise from G5 to A5 and fall back to G5. The trace samples the audio roughly every 21 ms. Gaps indicate an unclear period. The bend amount describes the detected rise over the note. A fresh pick can start a new note on the same fret. Use **B** on the selected note to correct the technique marker.
+
+Automatic bend detection targets continuous upward movements of one to three semitones in lead mode. Very fast bends, fractional bends, pre-bends, obscured fingertips and slides without usable video remain difficult. Saved projects keep the **b** technique. The measured curve, interval, finger identity and video belong to the current analysis session. MIDI export retains the base note without pitch-wheel automation.
+
 ## Find and adjust the fretboard
 
 On Apple silicon with tracking enabled, opening a camera preview or a movie automatically looks for the fretboard locally. Choralim checks several frames for the neck edges, fret wires and inlays. On movie imports, matching wire positions across frames get priority. If the opening is unclear, Choralim checks up to two later frames within the same five-second search limit. The grid appears over the selected frame. **Estimated frets** gives the range it inferred. Frame analysis stays on this computer and requires no API key. If the neck is unclear, scrub to a clearer frame and choose **Find neck**, or use **Map neck**. You can still transcribe from audio alone.
@@ -46,12 +54,17 @@ The Apple silicon ONNX build uses [two local models](../../models/hands/README.m
 
 The [solver](../../core/libchoralim-core/src/fretboard_solver.cpp) considers only positions compatible with a detected pitch. It normally weighs contacts within 120 ms of the attack and assigns each fingertip to at most one note per chord.
 
-In **Lead + backing**, the solver checks for two common sources of wrong string choices.
+A visible contact cannot start a note on its own. The solver considers the audio pitch first. Clear evidence of a higher fret on the same string reduces the influence of fingers behind it. For a finger highlight, the best match must stand out both among the fingers for this note and among the simultaneous notes for this finger.
+
+In **Lead + backing**, several checks help with string choice.
 
 - On a note lasting at least 300 ms, the hand may still be moving at the attack. When two or more later frames agree on a new position 100–250 ms into the note, the solver can use that position. A confident reviewed string at the attack takes priority.
+- For sustained notes, matching projections in separate frames during the sound favor a held stop over a finger passing through a fret. During a bend, fingers may move across string lanes while staying at the same fret.
 - If the hand disappears briefly, detections on both sides of a gap up to 450 ms can suggest a broad fret range when their centers agree within two frets. No individual finger or string is carried across the gap.
 
 These adjustments affect string and fret selection only. Reviewed contacts take precedence over projected ones near the same time. A visible hand cannot establish string pressure, muting, or whether an audible note came from a backing track. Uncertain estimates, obscured thumbs, bends, motion blur and camera cuts need manual review. Single-string mode keeps the selected string.
+
+The [lead detector](../../core/libchoralim-core/src/lead_line.cpp) follows a single pitch. It [checks pitch continuity](../../core/libchoralim-core/src/lead_bends.hpp) before merging a rise or release and [compares harmonics](../../core/libchoralim-core/src/lead_cleanup.hpp) to suppress false attacks. This can miss a soft repeated pick. Use **Guitar + backing** for material with simultaneous notes.
 
 ## Local file format
 

@@ -218,3 +218,120 @@ test("performance uses presented video time plus source offset and hides the ove
   present(0, { mediaTime: 34.7 });
   assert.ok(find(".hand-layer").hidden && find(".perf-marker").hidden);
 });
+
+test("only a sounding note can select a fingertip in the shared video and lens artwork", t => {
+  const { hand, d, find, copies, mutations } = setup(t);
+  const held = [1, 2, 3, 4].map(finger => ({
+    finger, fret: finger + 12, confidence: 0.95, stringNumber: 2, stringConfidence: 0.9
+  }));
+  hand.set([pose(1, 0.2, held)]);
+  hand.draw(1, true);
+  assert.equal(d("tips").match(/M/g).length, 4);
+  assert.equal(d("playing"), "");
+  const note = { stringNumber: 1, fret: 15, finger: 3 };
+  hand.sounding([{ note, pitch: "G5", bend: "Bend +2 st" }]);
+  assert.equal(d("playing"), "M2800 3400h0.01");
+  assert.equal(find(".hand-contacts .is-playing b").textContent, "Ring");
+  assert.equal(find(".hand-contacts .is-playing i:last-child").textContent, "1");
+  assert.match(find(".hand-now").getAttribute("aria-label"), /G5, Ring, string 1, fret 15, Bend \+2 st/);
+  assert.equal(find(".hand-playing").parentNode.id, find(".hand-lens use").getAttribute("href").slice(1));
+  mutations();
+  hand.sounding([{ note, pitch: "G5", bend: "Bend +2 st" }]);
+  assert.equal(mutations().length, 0);
+  hand.sounding([]);
+  assert.equal(d("playing"), "");
+  assert.equal(find(".hand-contacts .is-playing"), null);
+  assert.ok(find(".hand-now").hidden);
+  assert.equal(copies.length, 1, "changing a note should never require a new video decode");
+});
+
+test("missing, shifted or ambiguous contacts never substitute a neighboring finger", t => {
+  const { hand, d, find } = setup(t);
+  const fingers = [1, 2].map(finger => ({
+    finger, fret: 8, confidence: 0.9, stringNumber: 2, stringConfidence: 0.9
+  }));
+  hand.set([pose(0, 0.2, fingers), pose(0.1, 0.2, [{ ...fingers[0], fret: 11 }, fingers[1]]),
+    pose(0.2, 0.2, [{ ...fingers[0], confidence: 0.1 }]), pose(0.3)]);
+  const active = note => ({ note: { stringNumber: 2, fret: 8, ...note }, pitch: "G4" });
+  hand.draw(0, true);
+  for (const partial of [{}, { finger: 1.1 }, { finger: 3 }, { finger: 1, edited: true },
+    { finger: 1, technique: "x" }, { finger: 1, inserted: true }, { finger: 1, stringNumber: 1 },
+    { finger: 2, fret: 0 }]) {
+    hand.sounding([active(partial)]);
+    assert.equal(d("playing"), "");
+  }
+  assert.equal(find(".hand-now span").textContent, "Open");
+  hand.sounding([active({ finger: 1 }), active({ finger: 1 })]);
+  assert.equal(d("playing"), "");
+  hand.sounding([active({ finger: 1 }), active({ finger: 2 })]);
+  assert.equal(d("playing").match(/M/g).length, 2);
+  hand.sounding([active({ finger: 1 })]);
+  assert.equal(d("playing"), "M2400 4200h0.01");
+  for (const at of [0.1, 0.2, 0.3]) {
+    hand.draw(at, true);
+    assert.equal(d("playing"), "");
+    assert.equal(find(".hand-now span").textContent, "");
+  }
+});
+
+test("paused WebKit seeks wait for a presented frame and cancel superseded lens reads", t => {
+  const { hand, movie, copies, w, find } = setup(t);
+  let id = 0;
+  const requests = new Map();
+  movie.requestVideoFrameCallback = callback => { requests.set(++id, callback); return id; };
+  movie.cancelVideoFrameCallback = key => requests.delete(key);
+  hand.set([pose(1), pose(2)]);
+  hand.draw(1, true);
+  const seek = () => {
+    movie.seeking = true;
+    movie.dispatchEvent(new w.Event("seeking"));
+    movie.seeking = false;
+    movie.dispatchEvent(new w.Event("seeked"));
+  };
+  seek();
+  seek();
+  hand.draw(2, true);
+  movie.dispatchEvent(new w.Event("loadeddata"));
+  assert.ok(find(".hand-lens").hidden);
+  assert.equal(copies.length, 1);
+  assert.deepEqual([...requests.keys()], [2]);
+  requests.get(2)();
+  requests.delete(2);
+  assert.equal(copies.length, 2);
+  assert.ok(!find(".hand-lens").hidden);
+  seek();
+  hand.dispose();
+  assert.equal(requests.size, 0);
+});
+
+test("edited take time gates a held finger independently of video source time and camera delay", t => {
+  const { window: w } = new JSDOM("<main></main>", { runScripts: "outside-only" });
+  t.after(() => w.close());
+  w.URL.createObjectURL = () => "blob:hand";
+  w.eval(source);
+  w.eval(fs.readFileSync(path.join(__dirname, "../../ui/src/performance.js"), "utf8"));
+  const find = selector => w.document.querySelector(selector);
+  const view = w.ChoralimPerformance(find("main"));
+  const movie = find("video");
+  Object.defineProperties(movie, {
+    videoWidth: { value: 1280 }, videoHeight: { value: 720 }, duration: { value: 40 }
+  });
+  const notes = [{ onsetSec: 1, offsetSec: 1.1, stringNumber: 1, fret: 8, finger: 1 }];
+  const update = (positionSec, data = notes) => view.update({ phase: "ready", sourceSec: 35, positionSec,
+    strings: [{ stringNumber: 1, midiNote: 64 }], notes: data });
+  view.layout("split");
+  view.video(new w.Blob(), 0.5, [pose(35, 0.2, [{ fret: 8, finger: 1, confidence: 0.9 }])]);
+  movie.dispatchEvent(new w.Event("loadedmetadata"));
+  update(0.99);
+  assert.equal(find(".hand-playing").getAttribute("d"), "");
+  update(1);
+  assert.equal(movie.currentTime, 34.5);
+  assert.equal(find(".hand-now strong").textContent, "C5");
+  assert.equal(find(".hand-now span").textContent, "Index");
+  update(1.1);
+  assert.equal(find(".hand-playing").getAttribute("d"), "");
+  update(1.05);
+  assert.ok(find(".hand-playing").getAttribute("d"));
+  update(1.05, []);
+  assert.equal(find(".hand-playing").getAttribute("d"), "");
+});

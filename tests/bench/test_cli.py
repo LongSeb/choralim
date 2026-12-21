@@ -106,6 +106,27 @@ class CliTests(unittest.TestCase):
         self.assertEqual(frets(attack, first, at(0.37, 2)), [9])
         self.assertEqual(frets(at(0.18, 9, 3), first, last), [9])
 
+    def test_visible_chord_needs_audio_and_only_the_held_stop_lights(self):
+        pluck(self.wav, 48000, pitch=391.9954)
+        path = self.wav.with_suffix(".hints.json")
+        frames = []
+        for i in range(12):
+            # Index and middle are already down. The little finger
+            # crosses the sounding fret at the attack and then leaves.
+            contacts = [{"finger": finger, "fret": fret, "confidence": 0.78,
+                         "stringNumber": string, "stringConfidence": 0.45}
+                        for finger, fret, string in [(1, 1, 2), (2, 2, 3), (3, 3, 1),
+                                                     (4, 3 if i == 3 else 5, 1)]]
+            frames.append({"timeSec": i / 15, "confidence": 0.95, "contacts": contacts})
+        path.write_text(json.dumps(frames), encoding="utf-8")
+        args = ("--part", "lead", "--fret-hints", path)
+        notes = self.transcribe(*args)["notes"]
+        self.assertEqual([(n["stringNumber"], n["fret"], n.get("finger")) for n in notes], [(1, 3, 3)])
+        with wave.open(str(self.wav), "wb") as out:
+            out.setparams((1, 2, 48000, 0, "NONE", ""))
+            out.writeframes(bytes(96000))
+        self.assertEqual(self.transcribe(*args)["notes"], [])
+
     def test_lead_wide_vibrato_and_semitone_trill(self):
         for trill in (False, True):
             rate = 48000

@@ -35,7 +35,14 @@
 .hand-layer {
   container: hand / size;
   position: absolute;
-  inset: 0;
+  z-index: 1;
+  /* Put controls in the pillarbox when the film is narrower than the
+     screen. The landmark SVG still fits the exact movie rectangle. */
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100cqw;
+  height: 100%;
   pointer-events: none;
   overflow: hidden;
 }
@@ -45,21 +52,32 @@
   width: 100%;
   height: 100%;
 }
+.hand-pose {
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100cqw, 100cqh * var(--perf-aspect, 1));
+}
 .hand-layer svg {
   fill: none;
   stroke-linejoin: round;
   stroke-linecap: round;
   stroke: var(--border-recess);
 }
-.hand-bones, .hand-joints, .hand-tips { vector-effect: non-scaling-stroke; }
+.hand-bones, .hand-joints, .hand-tips, .hand-playing { vector-effect: non-scaling-stroke; }
 /* Each use inherits the same geometry with a slimmer foreground stroke. */
 .hand-bones { stroke-width: var(--hand-weight, 3px); }
 .hand-joints { stroke-width: var(--hand-weight, 5px); }
 .hand-tips { stroke-width: var(--hand-weight, 11px); }
 .hand-line { --hand-weight: 1.25px; stroke: var(--telemetry-di); }
 .hand-dot { --hand-weight: 3px; stroke: var(--ink-primary); }
-.hand-touch { --hand-weight: 8px; stroke: var(--accent-primary); }
+.hand-touch { --hand-weight: 8px; stroke: var(--ink-secondary); }
 .hand-centre { --hand-weight: 4px; stroke: var(--bg-void); }
+/* A target with a centre pin distinguishes the sounding finger in both
+   views, including on low-contrast footage or without colour cues. */
+.hand-playing { stroke-width: var(--hand-weight, 21px); }
+.hand-ring { --hand-weight: 18px; stroke: var(--accent-primary); }
+.hand-core { --hand-weight: 12px; stroke: var(--bg-void); }
+.hand-pin { --hand-weight: 6px; stroke: var(--ink-primary); }
 
 .hand-detail {
   position: absolute;
@@ -86,7 +104,14 @@
   background: var(--surface-recessed);
 }
 
-.hand-contacts {
+.hand-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 84px;
+  max-width: calc(100cqw - 2 * var(--space-2));
+}
+.hand-now, .hand-contacts {
   display: flex;
   gap: var(--space-1);
   padding: var(--space-1);
@@ -94,6 +119,26 @@
   border-radius: var(--radius-sm);
   background: var(--surface-1);
 }
+.hand-now {
+  align-items: baseline;
+  color: var(--ink-primary);
+  padding-inline: var(--space-2);
+  font: 500 11px/16px var(--font-sans);
+  white-space: nowrap;
+}
+.hand-now strong { color: var(--accent-primary); font: 600 13px/16px var(--font-mono); }
+.hand-now span:last-child {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hand-panel:has(.hand-contacts:not([hidden])) .hand-now {
+  border-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.hand-now:not([hidden]) + .hand-contacts { border-top-left-radius: 0; border-top-right-radius: 0; }
 .hand-contacts span {
   display: grid;
   grid-auto-rows: 16px;
@@ -105,14 +150,14 @@
 .hand-contacts i {
   font: 600 12px/16px var(--font-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--accent-primary-soft);
+  color: var(--ink-secondary);
 }
-.hand-contacts i:last-child { color: var(--ink-primary); }
+.hand-contacts .is-playing { background: var(--accent-primary); border-radius: var(--radius-xs); }
+.hand-contacts .is-playing > * { color: var(--ink-inverse); font-weight: 650; }
 .hand-contacts .uncertain { border-bottom: 2px solid var(--telemetry-warn); }
 .hand-contacts:not(.has-strings) span > :last-child { display: none; }
 /* Changing contact counts should never move the centre of the lens. */
-.hand-lens:not([hidden]) + .hand-contacts:not(.has-strings) { margin-bottom: 16px; }
-.hand-detail:has(.hand-contacts[hidden]) .hand-lens { margin-bottom: 66px; }
+.hand-detail:has(.hand-panel[hidden]) .hand-lens { margin-bottom: calc(84px + var(--space-2)); }
 
 /* Narrow overlay mode has pitch above and tab below the video. */
 @container performance (width < 680px) {
@@ -123,11 +168,28 @@
     align-items: center;
   }
   [data-performance="overlay"] .hand-detail .hand-lens { width: min(24cqw, 26cqh); margin-bottom: 0; }
+  [data-performance="overlay"] .hand-detail.on-left {
+    right: auto;
+    left: var(--space-2);
+    flex-direction: row-reverse;
+  }
+}
+@container performance (width < 540px) {
+  /* The chart occupies the top and bottom thirds. Keep the player's
+     hand clear by retaining just the sounding note above the chart. */
+  [data-performance="overlay"] .hand-detail {
+    bottom: 35%;
+    transform: none;
+  }
+  [data-performance="overlay"] .hand-panel { height: auto; }
+  [data-performance="overlay"] .hand-contacts { display: none; }
+  [data-performance="overlay"] .hand-now { min-width: 136px; }
 }
 @container hand (width < 400px) {
   .hand-contacts { gap: 0; }
   .hand-contacts span { min-width: 34px; }
   [data-performance="overlay"] .hand-detail { flex-direction: column; align-items: flex-end; }
+  [data-performance="overlay"] .hand-detail.on-left { flex-direction: column; align-items: flex-start; }
   .hand-bones { stroke-width: var(--hand-weight, 2px); }
   .hand-line { --hand-weight: 1px; }
   .hand-joints { stroke-width: var(--hand-weight, 3px); }
@@ -135,7 +197,16 @@
   .hand-tips { stroke-width: var(--hand-weight, 8px); }
   .hand-touch { --hand-weight: 6px; }
   .hand-centre { --hand-weight: 3px; }
+  .hand-playing { stroke-width: var(--hand-weight, 16px); }
+  .hand-ring { --hand-weight: 13px; }
+  .hand-core { --hand-weight: 9px; }
+  .hand-pin { --hand-weight: 4px; }
 }
-@container hand (width < 188px) or (height < 112px) {
+@container hand (width < 198px) or (height < 160px) {
+  .hand-panel { height: auto; }
   .hand-contacts { display: none; }
+  .hand-now { border: 1px solid var(--border-emphasis); border-radius: var(--radius-sm); }
+}
+@container hand (width < 152px) or (height < 92px) {
+  .hand-panel { display: none; }
 }

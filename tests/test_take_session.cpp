@@ -1235,3 +1235,39 @@ TEST_CASE("Imported performances retain their video clock through trims, undo an
     CHECK_FALSE(session.video());
     CHECK(clip.use_count() == 1);
 }
+
+TEST_CASE("Video labels follow the inferred position through edits and undo", "[take][session]")
+{
+    ca::TakeTransport transport(2.0);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    ca::TakeProject take;
+    take.sampleRate = 48000.0;
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    take.samples.assign(48000u, 0.0f);
+    cc::TabNote note;
+    note.id = note.chord = 1;
+    note.onsetSec = 0.1;
+    note.offsetSec = 0.7;
+    note.original = {1, 15, .92};
+    note.position = cc::TabPosition{1, 15};
+    note.technique = "b";
+    note.finger = 3;
+    note.bendSemitones = 2;
+    take.notes.push_back(note);
+    session.openProject(take, "Bend.choralim");
+    const auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(juce::String(json)), calibration, 48000, true);
+    };
+    REQUIRE(static_cast<int>(session.state()["notes"][0]["finger"]) == 3);
+    const auto moved = send(R"({"action":"edit","id":1,"stringNumber":2,"fret":20})");
+    CHECK_FALSE(moved["notes"][0].hasProperty("finger"));
+    CHECK_FALSE(moved["notes"][0].hasProperty("bendSemitones"));
+    const auto original = send(R"({"action":"undo"})");
+    CHECK(static_cast<int>(original["notes"][0]["finger"]) == 3);
+    CHECK(static_cast<double>(original["notes"][0]["bendSemitones"]) == 2);
+    const auto plain = send(R"({"action":"technique","id":1,"technique":""})");
+    CHECK_FALSE(plain["notes"][0].hasProperty("bendSemitones"));
+    const auto muted = send(R"({"action":"technique","id":1,"technique":"x"})");
+    CHECK_FALSE(muted["notes"][0].hasProperty("finger"));
+}

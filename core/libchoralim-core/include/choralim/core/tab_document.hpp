@@ -32,6 +32,10 @@ struct TabNote {
     std::optional<TabPosition> position; // A removed note keeps its identity for undo.
     std::string technique;
     bool inserted = false;
+    // Analysis metadata for the original position in the current video session.
+    int finger = 0;
+    double bendSemitones = 0;
+    std::shared_ptr<const BendTrace> bendTrace{};
 
     bool edited() const noexcept
     {

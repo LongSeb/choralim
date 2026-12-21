@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "lead_line.hpp"
+#include "lead_bends.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -200,6 +201,8 @@ std::vector<NoteObservation> detectLeadLine(std::span<const float> audio,
         best = previous[i][best];
     }
     mergeVibrato(path, frames, reference);
+    const auto originalKeys = path;
+    const auto bendMarkers = bends::merge(path, audio, profile, visible);
 
     // Smooth short semitone detours within sustained vibrato. Keep
     // distinct attacks and legato runs with sustained new pitch centres.
@@ -223,7 +226,7 @@ std::vector<NoteObservation> detectLeadLine(std::span<const float> audio,
         auto pitch = path[start];
         end = start + 1;
         float strength = evidence[start][pitch];
-        while (end < path.size() && path[end] == pitch) {
+        while (end < path.size() && path[end] == pitch && !bendMarkers[end].newAttack) {
             strength = std::max(strength, evidence[end][pitch]);
             ++end;
         }
@@ -274,6 +277,10 @@ std::vector<NoteObservation> detectLeadLine(std::span<const float> audio,
         const auto emit = [&](std::size_t from, std::size_t to) {
             auto& note = notes.emplace_back();
             note.pitchHz = hz;
+            for (auto j = from; j < to; ++j)
+                if (bendMarkers[j].steps) note.bendSemitones = bendMarkers[j].steps;
+            if (note.bendSemitones > 0)
+                note.bendTrace = bends::trace(audio, originalKeys, from, to, pitch, note.bendSemitones, reference);
             note.onsetSec = static_cast<double>(from) * hop;
             note.offsetSec = static_cast<double>(to) * hop;
             note.velocity = std::clamp(std::pow(strength / scale, 2.0), 0.1, 1.0);

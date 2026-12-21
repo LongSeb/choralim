@@ -165,6 +165,11 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME bench.cli
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_cli.py"
                     "$<TARGET_FILE:choralim-cli>" ${_cli_test_options})
+        foreach(suite IN ITEMS lead_bends lead_cleanup)
+            add_test(NAME bench.${suite}
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_${suite}.py"
+                        "$<TARGET_FILE:choralim-cli>")
+        endforeach()
     endif()
 else()
     message(STATUS "Python 3.10+ unavailable, skipping offline benchmark tests")

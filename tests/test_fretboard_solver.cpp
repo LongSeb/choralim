@@ -770,3 +770,68 @@ TEST_CASE("selectPlayableNotes propagates malformed input and does not mask unre
     profile.strings.pop_back();
     checkSelectError({}, profile, options, Code::InvalidProfile, {});
 }
+
+TEST_CASE("Only the audible stop earns a finger, even when other fingers prepare the note",
+          "[fretboard][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::array notes{noteAt(64)};
+    auto& contacts = notes[0].hand.contacts;
+    // The index appears to explain E4 at B5, but the middle is stopping
+    // that string higher. The ring is stopping the same E4 on G9.
+    contacts[0] = {5, 1, 2, 1};
+    contacts[1] = {7, 1, 2, 1};
+    contacts[2] = {9, .85, 3, 1};
+    const auto solved = cc::solveFretboard(notes, profile);
+    REQUIRE(solved.size() == 1);
+    CHECK(solved.front().position.stringNumber == 3);
+    CHECK(solved.front().finger == 3);
+
+    // Two plausible fingertips at the same sounding pitch are ambiguous.
+    contacts[3] = contacts[2];
+    CHECK(cc::solveFretboard(notes, profile).front().finger == 0);
+    contacts = {};
+    contacts[0] = {2, 1, 1, 1};
+    CHECK(cc::solveFretboard(notes, profile).front().finger == 0);
+}
+
+TEST_CASE("Chord finger labels are unique, pitch gated and optional", "[fretboard][fret-hints]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::array notes{noteAt(55), noteAt(64)};
+    for (auto& n : notes) {
+        n.hand.contacts[0] = {5, 1, 4, 1};
+        n.hand.contacts[2] = {5, 1, 2, 1};
+        n.hand.contacts[3] = {14, 1, 1, 1};
+    }
+    const auto solved = cc::solveFretboard(notes, profile);
+    REQUIRE(solved.size() == 2);
+    CHECK(solved[0].finger == 1);
+    CHECK(solved[1].finger == 3);
+    for (auto& n : notes) {
+        n.hand.contacts = {};
+        n.hand.contacts[1] = {5, 1};
+    }
+    prefer(notes[0], 4, 5);
+    prefer(notes[1], 2, 5);
+    const auto barre = cc::solveFretboard(notes, profile);
+    CHECK(barre[0].position.fret == 5);
+    CHECK(barre[1].position.fret == 5);
+    CHECK(barre[0].finger == 0);
+    CHECK(barre[1].finger == 0);
+}
+
+TEST_CASE("A bend favors a fretted unison and preserves the lowest playable note", "[fretboard]")
+{
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    std::array notes{noteAt(64)};
+    notes[0].bendSemitones = 2;
+    CHECK(cc::solveFretboard(notes, profile).front().position.fret == 5);
+    notes[0] = noteAt(40);
+    notes[0].bendSemitones = 1;
+    const auto low = cc::solveFretboard(notes, profile).front();
+    CHECK(low.position.fret == 0);
+    CHECK(low.finger == 0);
+    notes[0].bendSemitones = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS_AS(cc::solveFretboard(notes, profile), cc::FretboardSolverError);
+}

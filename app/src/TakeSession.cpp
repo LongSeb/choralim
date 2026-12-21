@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "TakeSession.h"
+#include "BendData.h"
 #include "TakeTransport.h"
 
 #include <choralim/core/transcription.hpp>
@@ -700,8 +701,13 @@ juce::var TakeSession::notePayload(const core::TabNote& note, unsigned occupied)
     obj.setProperty("stringNumber", current.stringNumber);
     obj.setProperty("fret", current.fret);
     // A slur or length edit says nothing about confidence in the fingering.
-    obj.setProperty("edited", note.inserted || deadNote ||
-                    current != core::TabPosition{note.original.stringNumber, note.original.fret});
+    const bool changed = note.inserted || deadNote ||
+                         current != core::TabPosition{note.original.stringNumber, note.original.fret};
+    obj.setProperty("edited", changed);
+    if (!changed && note.finger > 0)
+        obj.setProperty("finger", note.finger);
+    if (!changed && note.technique == "b" && note.bendSemitones > 0)
+        addBendData(obj, note.bendSemitones, note.bendTrace);
     obj.setProperty("confidence", deadNote ? 1.0 : note.original.confidence);
     obj.setProperty("technique", shell::toJuceString(note.technique));
     obj.setProperty("inserted", note.inserted);
