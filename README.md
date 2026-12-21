@@ -10,6 +10,10 @@
 
 Listen for the highlighted F♯ in the [interactive example](https://longseb.github.io/choralim/#interactive-demo). Choralim placed it at fret 7 on B, where the guitarist played it. Try fret 11 on G for the same pitch, then save your version.
 
+## Interview guide
+
+[Download the PDF](docs/interview/Choralim.pdf) · [Interactive guide and offline instructions](docs/interview/README.md) · [Pre-release checklist](docs/interview/TESTING.md)
+
 ## Studio preview · unreleased
 
 - In **Record**, choose **Import** to transcribe local audio or a movie. On Mac, use **Map neck** to mark the nut or a visible fret and then fret 12. Local hand tracking helps choose a string for pitches the audio model already detected. It works best with a stationary camera and a clear view of the fretting hand.
@@ -29,7 +33,9 @@ Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.2.
 
 These are prerelease builds. Check the release notes for signing status and any first-launch warnings. Use the standalone app for recording and tab editing. For an existing mono file, you can also [transcribe a WAV](#transcribe-a-wav) with the command-line tool built from source.
 
-## Your first take
+## Your first take in the public alpha
+
+The instructions through Editing and playback cover v0.2.0-alpha.2. For recorded effects, video and one-take DAW capture see the [studio preview](#studio-preview--unreleased).
 
 1. **Choose an input.** For direct electric guitar, select the interface channel with the guitar connected and check its instrument setting. For acoustic guitar, use a microphone and headphones. Play a few notes and check the meter. Keep the microphone in the same place through calibration and recording.
 2. **Tune and calibrate.** In **Tuner & Calibrate**, the chromatic tuner follows any note. Set the string targets to match your guitar. Start calibration, mute the strings for the noise check, then pluck each string as prompted. If you choose the 12th-fret pass, press down at fret 12. Save the profile for this guitar and tuning.
