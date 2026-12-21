@@ -317,7 +317,10 @@ double hostSeconds()
             return;
         CIImage* image = [CIImage imageWithCVPixelBuffer:buffer];
         const CGSize size = image.extent.size;
-        const CGFloat scale = 384.0 / std::max(size.width, size.height);
+        // Keep thin fret wires visible during alignment. Use the smaller
+        // preview again once the take is rolling.
+        const CGFloat side = self.writing ? 384.0 : 960.0;
+        const CGFloat scale = std::min<CGFloat>(1, side / std::max(size.width, size.height));
         image = [image imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         NSData* jpeg = [_context JPEGRepresentationOfImage:image colorSpace:space

@@ -18,6 +18,8 @@ juce_add_binary_data(ChoralimWebUI
         src/hand.js
         styles/hand.css
         styles/neck.css
+        src/neckLocator.js
+        src/neckDetection.js
         src/performance.js
         src/webcamera.js
         src/media.js

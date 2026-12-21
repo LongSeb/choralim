@@ -23,6 +23,8 @@ inline std::optional<NeckLine> readLine(const juce::var& value)
         return x;
     };
     if (!value.hasProperty("points")) {
+        if (value.hasProperty("wires"))
+            throw std::invalid_argument("Mark all four corners to adjust individual fret wires.");
         NeckLine line{number(value["x0"], -2, 3), number(value["y0"], -2, 3),
                       number(value["x12"], -2, 3), number(value["y12"], -2, 3)};
         if (std::hypot(line.x0 - line.x12, line.y0 - line.y12) < 0.05)
@@ -49,6 +51,20 @@ inline std::optional<NeckLine> readLine(const juce::var& value)
     line.firstFret = static_cast<int>(first);
     line.lastFret = static_cast<int>(last);
     line.timeSec = number(value.getProperty("timeSec", 0), 0, 300);
+    if (value.hasProperty("wires")) {
+        const auto* wires = value["wires"].getArray();
+        if (!wires || wires->size() != line.lastFret - line.firstFret + 1)
+            throw std::invalid_argument("Check the number of fret wires in the neck map.");
+        line.wires.reserve(static_cast<std::size_t>(wires->size()));
+        for (const auto& wire : *wires) {
+            const auto u = number(wire, 0, 1);
+            if (!line.wires.empty() && u <= line.wires.back())
+                throw std::invalid_argument("Keep fret wires in order without overlapping.");
+            line.wires.push_back(u);
+        }
+        if (line.wires.front() > 0 || line.wires.back() < 1)
+            throw std::invalid_argument("The outer wires must align with both ends of the map.");
+    }
     const auto start = std::exp2(-first/12);
     const auto scale = 1 / (start - std::exp2(-last/12));
     auto extrapolate = [&](double left, double right, double ratio) {
@@ -58,6 +74,18 @@ inline std::optional<NeckLine> readLine(const juce::var& value)
     line.y0 = extrapolate((a.y+b.y)/2, (c.y+d.y)/2, 1);
     line.x12 = extrapolate((a.x+b.x)/2, (c.x+d.x)/2, .5);
     line.y12 = extrapolate((a.y+b.y)/2, (c.y+d.y)/2, .5);
+    // Use the measured 12th wire to centre the hand search on long
+    // perspective views. The nominal midpoint can fall several frets away.
+    if (!line.wires.empty() && first < 12 && last > 12) {
+        const auto u = line.wires[static_cast<std::size_t>(12 - line.firstFret)];
+        const auto project = [u](double w0, double w1) {
+            return u*w1 / ((1-u)*w0 + u*w1);
+        };
+        const auto high = project(triangle(b,d,c), triangle(a,b,d));
+        const auto low = project(triangle(a,d,c), triangle(a,b,c));
+        line.x12 = (std::lerp(a.x,c.x,high) + std::lerp(b.x,d.x,low))/2;
+        line.y12 = (std::lerp(a.y,c.y,high) + std::lerp(b.y,d.y,low))/2;
+    }
     return line;
 }
 
@@ -81,6 +109,11 @@ inline juce::var neckData(const NeckLine& line)
             point->setProperty("y", static_cast<double>(p.y));
         }
         data->setProperty("points", std::move(points));
+        if (!line.wires.empty()) {
+            juce::Array<juce::var> wires;
+            for (const auto u : line.wires) wires.add(u);
+            data->setProperty("wires", std::move(wires));
+        }
     }
     return result;
 }
@@ -111,7 +144,18 @@ inline core::FretContact projectTip(const NeckLine& line, HandPoint tip, double 
         v = .5 + (ax*dy-ay*dx)/(.2*(dx*dx+dy*dy));
     }
     if (!(v >= -.16 && v <= 1.16 && u >= -.5 && u <= 1.65)) return {};
-    const double remaining = std::lerp(std::exp2(-line.firstFret/12.), std::exp2(-line.lastFret/12.), u);
+    // Interpolate string length between the two edited wires around the
+    // fingertip. Beyond a cropped map retain the full-span extrapolation.
+    int first = line.firstFret, last = line.lastFret;
+    if (line.mapped && !line.wires.empty() && u > 0 && u < 1) {
+        const auto next = std::upper_bound(line.wires.begin(), line.wires.end(), u);
+        if (next == line.wires.begin() || next == line.wires.end()) return {};
+        const auto previous = next - 1;
+        u = (u - *previous) / (*next - *previous);
+        first += static_cast<int>(previous - line.wires.begin());
+        last = first + 1;
+    }
+    const double remaining = std::lerp(std::exp2(-first/12.), std::exp2(-last/12.), u);
     // The fingertip normally sits just behind the sounding wire.
     const double fret = -12*std::log2(remaining)+.38;
     if (!(fret >= .45 && fret <= 24.5)) return {};

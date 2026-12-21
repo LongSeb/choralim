@@ -16,7 +16,7 @@ Listen for the highlighted F♯ in the [interactive example](https://longseb.git
 
 ## Studio preview · unreleased
 
-- In **Record**, choose **Import** to transcribe local audio or a movie. On Apple silicon, select **Map neck** and mark both outer strings on two visible fret wires for 21-point hand tracking. On Mac, **OpenAI…** accepts local annotations or an optional per-movie API review. Only the latter sends frames and can incur charges. See the [video guide and privacy details](docs/qa/HAND_TRACKING.md).
+- In **Record**, choose **Import** to transcribe local audio or a movie. On Apple silicon, Choralim automatically looks for the fretboard to guide 21-point hand tracking. Use **Edit neck** to resize individual frets or correct the estimated numbers. On Mac, **OpenAI…** accepts local annotations or an optional per-movie API review. Only the latter sends frames and can incur charges. See the [video guide and privacy details](docs/qa/HAND_TRACKING.md).
 - In builds with guitar separation, **Part → Auto** isolates a single lead for imported videos. Select **Guitar + backing** to keep chords or **Original** for an isolated instrument. Recordings and audio-only files default to the original signal. [Compare modes and retake a video](docs/qa/HAND_TRACKING.md).
 - Enable **Camera** before recording to capture silent video alongside guitar audio. Save the movie separately before closing. Project files keep audio and tab. Windows camera recording needs WebView2 camera support and uses audio-only transcription.
 - Switch on monitoring with VST3 effects before recording to keep stereo playback with your tone. Transcription and WAV export use dry DI. Missing effect returns and oversized takes fall back to DI.

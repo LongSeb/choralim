@@ -21,6 +21,9 @@ struct NeckLine {
     std::array<HandPoint, 4> points{}; // high/low string on first, then last wire
     bool mapped = false;
     double timeSec = 0;
+    // Optional physical positions before projection, first through last wire
+    // inclusive. An empty vector uses standard equal-tempered fret spacing.
+    std::vector<double> wires{};
 };
 
 struct HandFrame {

@@ -299,7 +299,8 @@ TrackingResult analyzeHands(const juce::File& file, const std::optional<NeckLine
                 auto map = neckData(*line);
                 map.getDynamicObject()->removeProperty("timeSec");
                 geometry += "x0,y0 nut and x12,y12 twelfth fret. Points high then low string at firstFret, "
-                            "then high and low at lastFret. Allow for motion. "+juce::JSON::toString(map,true).toStdString();
+                            "then high and low at lastFret. Optional wires are normalized longitudinal positions from firstFret (0) "
+                            "through lastFret (1), inclusive, before perspective projection. Allow for motion. "+juce::JSON::toString(map,true).toStdString();
             }
             try {
                 if (frames.empty()) throw std::runtime_error("No frames available for OpenAI review.");

@@ -51,6 +51,7 @@ function studio(t, respond, options = {}) {
     view: {
       video(...args) { videos.push(args); },
       preview(frame) { frames.push(frame); },
+      detecting: options.detecting,
       neck() { return neck; }
     },
     capabilities: { camera: true, video: true, tracking: true, ...options },
@@ -300,7 +301,7 @@ test("Review assembles exact bytes and passes the current string and optional ne
   assert.equal(blob.type, clip.mime);
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [0, 128, 255, 1, 3]);
   assert.equal(ui.el("Record").disabled, true);
-  assert.match(ui.el("MediaNote").textContent, /Study.mp4.*Map two frets.*optional/);
+  assert.match(ui.el("MediaNote").textContent, /Study.mp4.*Check the detected frets/);
   assert.equal(ui.window.document.activeElement, ui.el("Transcribe"));
   ui.render(empty, false, 3);
   await ui.click("Transcribe");
@@ -541,4 +542,22 @@ test("Only a fresh explicit camera request can start preview on an empty take", 
     assert.deepEqual(ui.actions(), ["info", "chunk"]);
     assert.equal(ui.blocked(), false);
   }
+});
+
+
+test("An immediate Transcribe waits for this movie's map, including custom wire spacing", async t => {
+  let finish;
+  const detection = new Promise(resolve => { finish = resolve; });
+  const ui = movieStudio(t, { detecting: () => detection });
+  ui.mark(null);
+  await ui.click("Import");
+  assert.equal(ui.videos[0][4], true);
+  await ui.click("Transcribe");
+  assert.deepEqual(ui.actions(), ["choose", "chunk"]);
+  const map = { ...line, firstFret: 3, lastFret: 5, wires: [0, .63, 1] };
+  ui.mark(map);
+  finish();
+  await settle();
+  assert.equal(ui.calls[2].action, "import");
+  assert.deepEqual(ui.calls[2].neck, map);
 });

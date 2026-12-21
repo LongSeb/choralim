@@ -318,3 +318,221 @@ test("Quick maps return on camera reopen and are invalidated by crop or tracking
   preview();
   assert.equal(view.neck(), null);
 });
+
+const detected = () => ({
+  points: [{ x: .1, y: .3 }, { x: .1, y: .7 }, { x: .9, y: .4 }, { x: .9, y: .6 }],
+  firstFret: 5, lastFret: 9, wires: [0, .3, .55, .8, 1], timeSec: 1.25
+});
+
+function pointerDrag(w, target, x, y, dx, dy) {
+  for (const type of ["pointerdown", "pointermove", "pointerup", "click"]) {
+    const moving = type !== "pointerdown";
+    target.dispatchEvent(new w.MouseEvent(type, {
+      clientX: 110 + (x + (moving ? dx : 0)) * 450, clientY: 20 + (y + (moving ? dy : 0)) * 800, detail: 1
+    }));
+  }
+}
+
+test("Auto detection runs only during import review and exposes an editable estimated range", async t => {
+  const { w, view, movie, step, find, map, apply, select } = setup(t);
+  const answer = detected();
+  let calls = 0;
+  w.ChoralimDetectNeck = async (source, options) => {
+    ++calls;
+    assert.equal(source, movie);
+    assert.equal(options.current, false);
+    return answer;
+  };
+  view.video(new w.Blob(), 0, [], null, true);
+  movie.dispatchEvent(new w.Event("loadedmetadata"));
+  assert.match(step(), /Finding/);
+  await view.detecting();
+  assert.equal(movie.currentTime, 1.25);
+  assert.match(step(), /Estimated frets 5–9/);
+  assert.equal(find(".neck-preview").hasAttribute("hidden"), false);
+  assert.equal(view.neck().x0 < 0, true);
+  answer.wires[1] = .1;
+  assert.equal(view.neck().wires[1], .3);
+  map.click();
+  select(".perf-origin", 7);
+  assert.equal(find(".neck-end").value, "11");
+  assert.equal(find(".neck-options").hidden, false);
+  apply.click();
+  assert.equal(view.neck().firstFret, 7);
+  assert.equal(view.neck().lastFret, 11);
+  assert.equal(view.neck().wires[1], .3);
+  assert.equal(step(), "");
+  assert.equal(find(".neck-detect").hidden, true);
+  find(".neck-forget").click();
+  assert.equal(view.neck(), null);
+  view.video(new w.Blob(), 0, [], detected(), true);
+  view.video(new w.Blob(), 0, []);
+  assert.equal(calls, 1);
+  assert.equal(view.detecting(), null);
+});
+
+test("Stale detections cannot replace a new source or a manual edit", async t => {
+  const { w, view, movie, map, mark, apply, find } = setup(t);
+  let resolve, signal;
+  w.ChoralimDetectNeck = (_, options) => new Promise(done => { resolve = done; signal = options.signal; });
+  const review = () => {
+    view.video(new w.Blob(), 0, [], null, true);
+    movie.dispatchEvent(new w.Event("loadedmetadata"));
+    return view.detecting();
+  };
+  const first = review();
+  view.video(null);
+  assert.ok(signal.aborted);
+  resolve(detected());
+  await first;
+  assert.equal(view.neck(), null);
+  const second = review();
+  map.click();
+  assert.ok(signal.aborted);
+  mark(.1, .1); mark(.1, .2); mark(.7, .1); mark(.7, .2);
+  apply.click();
+  resolve(detected());
+  await second;
+  assert.equal(view.neck().firstFret, 0);
+  assert.equal(find(".neck-detect").hidden, true);
+  const last = review();
+  view.update({ phase: "transcribing" });
+  resolve(detected());
+  await last;
+  assert.equal(view.neck(), null);
+});
+
+test("Detection keeps a scrubbed frame and manual retry uses just that frame", async t => {
+  const { w, view, seek, movie, find, step } = setup(t);
+  w.ChoralimDetectNeck = async () => detected();
+  view.video(new w.Blob(), 0, [], null, true);
+  movie.dispatchEvent(new w.Event("loadedmetadata"));
+  seek(4);
+  await view.detecting();
+  assert.equal(movie.currentTime, 4);
+  assert.equal(find(".neck-preview").hasAttribute("hidden"), true);
+  assert.equal(view.neck().timeSec, 1.25);
+  w.ChoralimDetectNeck = async (_, { current }) => current ? { ...detected(), timeSec: 4 } : null;
+  find(".neck-detect").click();
+  await view.detecting();
+  assert.equal(view.neck().timeSec, 4);
+  assert.equal(find(".neck-preview").hasAttribute("hidden"), false);
+  w.ChoralimDetectNeck = async () => { throw new Error("unsupported"); };
+  find(".neck-detect").click();
+  await view.detecting();
+  assert.equal(view.neck().timeSec, 4);
+  assert.match(step(), /Kept previous/);
+  find(".neck-forget").click();
+  find(".neck-detect").click();
+  await view.detecting();
+  assert.equal(view.neck(), null);
+  assert.match(step(), /another frame/);
+});
+
+test("Moving a wire in perspective resizes only neighboring frets and clamps without crossing", t => {
+  const { w, view, map, apply, target, find, select, key } = setup(t, detected());
+  map.click();
+  const x = u => .1 + .8 * (2 * u / (1 + u));
+  pointerDrag(w, target, x(.3), .5, x(.4) - x(.3), 0);
+  assert.equal(find(".neck-adjust").value, "1");
+  assert.equal(view.neck().wires[1], .3);
+  assert.ok(Math.abs(parseFloat(find(".neck-wire").getAttribute("x1")) / 100 - x(.4)) < .003);
+  find(".neck-undo").click();
+  assert.ok(Math.abs(parseFloat(find(".neck-wire").getAttribute("x1")) / 100 - x(.3)) < 1e-8);
+  pointerDrag(w, target, x(.3), .5, .5, 0);
+  apply.click();
+  assert.ok(view.neck().wires[1] < .55 && view.neck().wires[1] > .54);
+  assert.deepEqual(plain(view.neck().wires.slice(2)), [.55, .8, 1]);
+  map.click();
+  select(".neck-adjust", 3);
+  key("ArrowLeft");
+  apply.click();
+  assert.equal(view.neck().wires[3], .795);
+  map.click();
+  select(".neck-adjust", "reset");
+  apply.click();
+  assert.equal(view.neck().wires, undefined);
+});
+
+test("Dragging end wires resizes the span while keeping the opposite corners fixed", t => {
+  const { w, view, map, apply, target, select, find } = setup(t, detected());
+  map.click();
+  pointerDrag(w, target, .1, .5, .1, 0);
+  pointerDrag(w, target, .9, .5, -.1, 0);
+  apply.click();
+  assert.deepEqual(plain(view.neck().points.map(p => p.x)), [.2, .2, .8, .8]);
+  assert.deepEqual(plain(view.neck().wires), detected().wires);
+  map.click();
+  select(".neck-end", 10);
+  assert.equal(target.querySelectorAll(".neck-wire").length, 4);
+  find(".neck-undo").click();
+  assert.equal(target.querySelectorAll(".neck-wire").length, 3);
+  select(".neck-end", 12);
+  apply.click();
+  assert.equal(view.neck().lastFret, 12);
+  assert.equal(view.neck().wires, undefined);
+});
+
+test("Auto camera retries on fresh frames, remembers resized wires, and honors Forget", async t => {
+  const { w, view, find, map, apply, select, key } = setup(t);
+  let now = 0, calls = 0;
+  w.performance.now = () => now;
+  const image = find("img");
+  Object.defineProperties(image, { naturalWidth: { value: 450 }, naturalHeight: { value: 800 } });
+  w.ChoralimDetectNeck = async input => {
+    assert.equal(input, image);
+    ++calls;
+    return calls === 1 ? null : detected();
+  };
+  async function frame() {
+    view.preview("AAAA");
+    image.dispatchEvent(new w.Event("load"));
+    await view.detecting();
+  }
+  view.video(null);
+  await frame();
+  assert.equal(view.neck(), null);
+  await frame();
+  assert.equal(calls, 1);
+  now += 700;
+  await frame();
+  assert.equal(view.neck().timeSec, 0);
+  map.click();
+  select(".neck-adjust", 1);
+  key("ArrowRight", true);
+  apply.click();
+  view.preview(null);
+  now += 700;
+  await frame();
+  assert.equal(calls, 2);
+  assert.equal(view.neck().wires[1], .35);
+  find(".neck-forget").click();
+  now += 700;
+  await frame();
+  assert.equal(calls, 2);
+  assert.equal(view.neck(), null);
+});
+
+test("An in-flight camera crop change discards the old geometry and samples the new frame", async t => {
+  const { w, view, find } = setup(t);
+  const image = find("img");
+  let width = 450;
+  Object.defineProperties(image, { naturalWidth: { get: () => width }, naturalHeight: { value: 800 } });
+  const jobs = [];
+  w.ChoralimDetectNeck = (_, { signal }) => new Promise(resolve => jobs.push({ signal, resolve }));
+  view.video(null);
+  view.preview("AAAA");
+  image.dispatchEvent(new w.Event("load"));
+  const old = view.detecting();
+  width = 900;
+  view.preview("BBBB");
+  image.dispatchEvent(new w.Event("load"));
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs[0].signal.aborted);
+  jobs[0].resolve(detected());
+  await old;
+  assert.equal(view.neck(), null);
+  jobs[1].resolve({ ...detected(), firstFret: 6, lastFret: 10 });
+  await view.detecting();
+  assert.equal(view.neck().firstFret, 6);
+});

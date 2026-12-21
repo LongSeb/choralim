@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: Apache-2.0
+// Geometric fretboard detection. Runs on local luminance samples only.
+(() => {
+  "use strict";
+
+  // Self-contained so the WebView can run this in a short-lived worker.
+  window.ChoralimFitNeck = function (gray, width, height, strips) {
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const mix = (a, b, t) => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) });
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    function sample({ x, y }) {
+      const i = Math.round(x),
+        j = Math.round(y);
+      return i >= 0 && i < width && j >= 0 && j < height ? gray[j * width + i] : 0;
+    }
+    const rows = 21;
+    const results = [];
+    const prior = [];
+    for (let index = 0; index < Math.min(23, strips.length); ++index) {
+      const [a, b, c, d] = strips[index].points;
+      const A = mix(a, b, 0.5),
+        B = mix(c, d, 0.5);
+      const n = Math.round(distance(A, B)),
+        w = (distance(a, b) + distance(c, d)) / 2;
+      if (n < 85 || w < 14 || n < 3.15 * w || n > 16 * w) continue;
+      if (prior.some(p => distance(p.A, A) < 7 && distance(p.B, B) < 7 && Math.abs(p.w - w) < 5)) continue;
+      prior.push({ A, B, w });
+      // Sample across the whole width. Strings run along the rectified
+      // strip. A wire produces an aligned ridge across many strings.
+      const pixels = new Uint8Array(n * rows);
+      for (let j = 0; j < rows; j++) {
+        const p = mix(a, b, (j + 1) / (rows + 1)),
+          q = mix(c, d, (j + 1) / (rows + 1));
+        for (let i = 0; i < n; i++) {
+          const x = Math.round(lerp(p.x, q.x, i / n)),
+            y = Math.round(lerp(p.y, q.y, i / n));
+          if (x >= 0 && x < width && y >= 0 && y < height) pixels[j * n + i] = gray[y * width + x];
+        }
+      }
+      const ridges = new Float32Array(n * rows);
+      for (let j = 0; j < rows; j++) {
+        for (let i = j * n + 3; i < (j + 1) * n - 3; i++) {
+          const l = pixels[i] - (pixels[i - 2] + pixels[i - 3]) * 0.5;
+          const r = pixels[i] - (pixels[i + 2] + pixels[i + 3]) * 0.5;
+          // Reject a single step in brightness. Cap the contribution
+          // from one row so a shiny string or inlay can't win alone.
+          if (l * r > 0)
+            ridges[i] = clamp(
+              (l + r) * 0.25 + 0.5 * Math.sign(l) * Math.min(Math.abs(l), Math.abs(r)),
+              -48,
+              48
+            );
+        }
+      }
+      const sign = new Int8Array(n),
+        profile = new Float32Array(n),
+        tilt = new Float32Array(n);
+      const shifts = new Int32Array(rows);
+      const limit = Math.ceil(0.42 * w);
+      for (let u = -limit; u <= limit; u += 2) {
+        for (let j = 0; j < rows; j++) shifts[j] = j * n + Math.round(u * ((j + 1) / (rows + 1) - 0.5));
+        for (let i = Math.ceil(Math.abs(u) / 2) + 2; i < n - Math.ceil(Math.abs(u) / 2) - 2; i++) {
+          let sum = 0;
+          for (let j = 0; j < rows; j++) sum += ridges[i + shifts[j]];
+          const v = Math.abs(sum) / rows;
+          if (v > profile[i]) {
+            profile[i] = v;
+            tilt[i] = u;
+            sign[i] = Math.sign(sum);
+          }
+        }
+      }
+      let peaks = [];
+      for (let i = 3; i < n - 3; i++) {
+        if (profile[i] < 6 || profile[i] < profile[i - 1] || profile[i] <= profile[i + 1]) continue;
+        peaks.push(i);
+      }
+      peaks.sort((i, j) => profile[j] - profile[i]);
+      const keep = [];
+      for (const p of peaks) {
+        if (keep.every(q => Math.abs(q - p) > Math.max(3, w * 0.065))) keep.push(p);
+        if (keep.length === 32) break;
+      }
+      if (keep.length < 7) continue;
+      // A picket fence or a set of blinds has uniform intervals. Reject
+      // these before the grid fit can skip alternate slats to fake taper.
+      const main = keep.filter(i => profile[i] >= profile[keep[0]] * 0.65).sort((a, b) => a - b);
+      if (main.length >= 7) {
+        const gaps = main
+          .slice(1)
+          .map((v, i) => v - main[i])
+          .sort((a, b) => a - b);
+        const median = gaps[gaps.length >> 1];
+        if (
+          gaps.filter(g => Math.abs(g - median) <= Math.max(1, median * 0.055)).length >=
+          gaps.length * 0.84
+        )
+          continue;
+      }
+      const nearby = new Int32Array(n + 1);
+      for (let i = 0; i <= n; i++)
+        nearby[i] = keep.reduce((best, k) => (Math.abs(k - i) < Math.abs(best - i) ? k : best));
+      // Fit both directions. Successive spacings shrink by 2^(-1/12)
+      // on a level neck. Allow the camera perspective to alter that ratio.
+      let best = null;
+      for (const direction of [1, -1]) {
+        const ordered = keep
+          .filter(i => profile[i] >= profile[keep[0]] * 0.47)
+          .sort((a, b) => (a - b) * direction);
+        const strong = [
+          ...new Set([...keep.slice(0, 14), ...ordered.slice(0, 3), ...ordered.slice(-3)])
+        ].sort((a, b) => (a - b) * direction);
+        for (let i = 0; i < strong.length; i++)
+          for (let j = i + 1; j < strong.length; j++) {
+            if (sign[strong[i]] !== sign[strong[j]]) continue;
+            const start = strong[i],
+              span = strong[j] - start;
+            if (Math.abs(span) < Math.max(w * 1.7, n * 0.25)) continue;
+            for (let count = 5; count <= Math.min(24, Math.abs(span) / 5); count++) {
+              const average = Math.abs(span) / count;
+              if (average > w * 1.25 || average < w * 0.135) continue;
+              for (let step = 0; step <= 10; step++) {
+                const ratio = step === 10 ? 2 ** (-1 / 12) : 0.908 + step * 0.008;
+                const delta = (span * (1 - ratio)) / (1 - ratio ** count);
+                if (Math.abs(delta) > w * 1.5 || Math.abs(delta) * ratio ** (count - 1) < 4.6) continue;
+                if (Math.abs(delta) < w * 0.35 * 2 ** (-(24 - count) / 12)) continue;
+                let pos = start,
+                  gap = delta,
+                  score = 0,
+                  matches = 0,
+                  even = 0,
+                  odd = 0;
+                for (let k = 0; k <= count; k++) {
+                  const p = nearby[Math.round(pos)],
+                    err = Math.abs(pos - p) / Math.max(1.65, Math.abs(gap) * 0.145);
+                  if (sign[p] === sign[start] && err <= 1 && Math.abs(p - pos) < Math.abs(gap) * 0.35) {
+                    score += Math.min(1, profile[p] / 26) * (1 - 0.65 * err * err);
+                    matches++;
+                    if (k % 2) odd += profile[p];
+                    else even += profile[p];
+                  } else score -= 0.31;
+                  pos += gap;
+                  gap *= ratio;
+                }
+                if (matches < 6 || matches < (count + 1) * 0.58) continue;
+                // Suppress half-period aliases from shadows between real wires.
+                const balance = Math.min(even, odd) / Math.max(even, odd);
+                score *= Math.min(1, balance / 0.68) * (1 - 2 * Math.abs(ratio - 0.944));
+                if (!best || score > best.score) best = { start, delta, count, ratio, score, matches };
+              }
+            }
+          }
+      }
+      if (!best) continue;
+      const { start, delta, count, ratio, matches } = best;
+      const cols = [],
+        angles = [];
+      for (let k = 0; k <= count; k++) {
+        const pos = start + (delta * (1 - ratio ** k)) / (1 - ratio);
+        const p = nearby[Math.round(pos)];
+        const valid =
+          sign[p] === sign[start] &&
+          Math.abs(p - pos) <= Math.max(1.65, Math.abs(delta) * ratio ** k * 0.145);
+        cols.push(valid ? p : pos);
+        if (valid) angles.push([p, tilt[p]]);
+      }
+      // A perspective view makes the projected wires fan out. Estimate
+      // their common vanishing direction with a robust linear fit.
+      const median = arr => arr.sort((a, b) => a - b)[arr.length >> 1];
+      const slopes = [];
+      for (const [x, t] of angles)
+        for (const [y, u] of angles)
+          if (y - x > Math.abs(cols[count] - start) * 0.25) slopes.push((u - t) / (y - x));
+      const slope = clamp(median(slopes) || 0, -0.16, 0.16);
+      const intercept = median(angles.map(([x, t]) => t - x * slope));
+      const skew = x => clamp(slope * x + intercept, -0.45 * w, 0.45 * w);
+      const at = (x, t) => mix(mix(a, b, t), mix(c, d, t), (x + skew(x) * (t - 0.5)) / n);
+      const high = a.y > b.y ? 0.065 : 0.935;
+      const points = [at(start, high), at(start, 1 - high), at(cols[count], high), at(cols[count], 1 - high)];
+      const marks = [];
+      for (let i = 1; i <= count; i++) {
+        let center = 0,
+          outer = 0;
+        for (let j = 2; j < 19; j++) {
+          const t = j / 20;
+          const pick = f => sample(at(lerp(cols[i - 1], cols[i], f), t));
+          const bg = (pick(0.2) + pick(0.8)) * 0.5;
+          const feature = Math.abs((pick(0.42) + pick(0.5) + pick(0.58)) / 3 - bg);
+          if (j >= 8 && j <= 12) center += feature / 5;
+          else outer += feature / 12;
+        }
+        marks.push([Math.round(center), Math.round(outer)]);
+      }
+      // Approximate the nut only when markers cannot disambiguate a
+      // cropped neck. The first interval is about 80% of the nut width.
+      const nearWidth = distance(at(start, 0), at(start, 1));
+      const estimate = -12 * Math.log2(Math.abs(delta) / (0.8 * nearWidth));
+      let firstFret = 0,
+        maxMark = -Infinity;
+      // An isolated bright cell may just be the edge of a finger.
+      // Look for a pattern, including small off-centre dot inlays.
+      const rich = marks.filter(([center, outer]) => center > 13 || outer > 10).length >= 3;
+      for (let first = 0; first <= 24 - count; first++) {
+        let confidence = 0;
+        marks.forEach(([center, outer], i) => {
+          const label = (i + 1 + first) % 12;
+          const expected = [3, 5, 7, 9].includes(label);
+          const strength = clamp((center - 13) / 18, 0, 1);
+          const pair = clamp((outer - 10) / 16, 0, 1);
+          confidence += expected ? strength : label === 0 ? Math.max(pair * 1.5, strength) : -strength;
+        });
+        confidence = (rich ? confidence : 0) - Math.abs(first - estimate) * 0.1;
+        if (confidence > maxMark) {
+          firstFret = first;
+          maxMark = confidence;
+        }
+      }
+      // Undo the grid renderer’s perspective scaling. The saved values
+      // and all subsequent edits live in the native projector's coordinates.
+      const length = cols[count] - start;
+      const taper = distance(points[0], points[1]) / distance(points[2], points[3]);
+      const wires = cols.map(x => {
+        if (x === start) return 0;
+        const t = (x - start) / length;
+        return t / (t + (1 - t) * taper);
+      });
+      if (
+        points.some(p => p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) ||
+        wires.some((t, i) => !Number.isFinite(t) || (i && t <= wires[i - 1]))
+      )
+        continue;
+      const deviation = median(angles.map(([x, t]) => Math.abs(t - skew(x))));
+      const score =
+        best.score *
+        (1 + 0.04 * clamp(maxMark, 0, 6)) *
+        (0.65 + 0.35 * Math.min(1, Math.abs(cols[count] - start) / (n * 0.75))) *
+        Math.min(1, 3 / Math.max(0.1, deviation)) *
+        (1 - (0.15 * index) / 23);
+      // Do not silently apply a weak or nearly uniform grid. The UI
+      // offers a fresh scan or manual mapping if all candidates fail.
+      if (score >= 6.1 && matches >= 7 && matches >= wires.length * 0.78 && ratio <= 0.98)
+        results.push({ score, points, firstFret, lastFret: firstFret + count, wires });
+    }
+    results.sort((a, b) => b.score - a.score);
+    const found = results[0];
+    if (!found) return null;
+    const { points, firstFret, lastFret, wires } = found;
+    return {
+      score: found.score,
+      points: points.map(p => ({ x: clamp(p.x / width, 0, 1), y: clamp(p.y / height, 0, 1) })),
+      firstFret,
+      lastFret,
+      wires
+    };
+  };
+
+  // Use a fresh decoder for automatic import scans. Seeking it never
+  // moves the visible playhead or interferes with the user's scrubber.
+  function waitFor(video, event, signal) {
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        video.removeEventListener(event, finish);
+        video.removeEventListener("error", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1400);
+      signal.addEventListener("abort", finish);
+      video.addEventListener(event, finish);
+      video.addEventListener("error", finish);
+      if (signal.aborted) finish();
+    });
+  }
+
+  function luminance(media) {
+    const w = media.videoWidth || media.naturalWidth;
+    const h = media.videoHeight || media.naturalHeight;
+    if (!w || !h) return null;
+    const scale = Math.min(1, 960 / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    const width = (canvas.width = Math.round(w * scale));
+    const height = (canvas.height = Math.round(h * scale));
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(media, 0, 0, width, height);
+    const pixels = context.getImageData(0, 0, width, height).data;
+    const gray = new Uint8Array(width * height);
+    for (let i = 0, k = 0; i < gray.length; ++i, k += 4)
+      gray[i] = (54 * pixels[k] + 183 * pixels[k + 1] + 19 * pixels[k + 2]) >> 8;
+    return { gray, width, height };
+  }
+
+  function detector() {
+    const program = `const locate = ${window.ChoralimNeckStrips};
+      const fit = ${window.ChoralimFitNeck};
+      onmessage = ({ data: { gray, width, height } }) =>
+        postMessage(fit(gray, width, height, locate(gray, width, height)));`;
+    const url = URL.createObjectURL(new Blob([program], { type: "text/javascript" }));
+    try {
+      return new Worker(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function analyze(worker, frame, signal) {
+    return new Promise(resolve => {
+      const done = value => {
+        worker.onmessage = worker.onerror = null;
+        signal.removeEventListener("abort", cancel);
+        resolve(value);
+      };
+      const cancel = () => done(null);
+      if (signal.aborted) return cancel();
+      signal.addEventListener("abort", cancel);
+      worker.onerror = cancel;
+      worker.onmessage = event => done(event.data);
+      worker.postMessage(frame, [frame.gray.buffer]);
+    });
+  }
+
+  window.ChoralimDetectNeck = async (media, { current = false, signal } = {}) => {
+    if (signal?.aborted || !window.ChoralimNeckStrips) return null;
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    const timer = setTimeout(cancel, 5000);
+    signal?.addEventListener("abort", cancel);
+    let video,
+      worker,
+      best = null;
+    try {
+      worker = detector();
+      if (!current && media.src) {
+        video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        const ready = waitFor(video, "loadedmetadata", stop.signal);
+        video.src = media.src;
+        await ready;
+        if (!Number.isFinite(video.duration) || !video.duration) return null;
+      }
+      const times = video
+        ? [
+            Math.min(0.1, video.duration * 0.1),
+            Math.min(2, video.duration * 0.25),
+            Math.min(4, video.duration * 0.5)
+          ]
+        : [media.currentTime || 0];
+      for (const time of times) {
+        if (stop.signal.aborted) break;
+        if (video) {
+          const seek = waitFor(video, "seeked", stop.signal);
+          video.currentTime = time;
+          await seek;
+          if (video.error || video.seeking || video.readyState < 2) continue;
+        }
+        if (stop.signal.aborted) break;
+        const frame = luminance(video || media);
+        if (!frame) continue;
+        const result = await analyze(worker, frame, stop.signal);
+        if (result && (!best || result.score > best.score)) best = { ...result, timeSec: time };
+      }
+    } catch {
+      /* Decoding and worker failures leave manual mapping available. */
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      worker?.terminate();
+      if (video) {
+        video.removeAttribute("src");
+        video.load();
+      }
+    }
+    return signal?.aborted ? null : best;
+  };
+})();

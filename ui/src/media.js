@@ -82,7 +82,7 @@
     let pending = null, camera = null, movie = null;
     let previousLayout = null;
     let error = "";
-    const marking = capabilities.tracking ? " Map two frets to guide fingering (optional)." : "";
+    const marking = capabilities.tracking ? " Check the detected frets or map the neck manually." : "";
     const blocked = () => switchingCameraTake || !!pending || (!!camera && !camera.ready);
     const workspace = () => controls.closest(".workspace-view");
     const previewActive = source => source === camera && !source.stopping && !source.failed;
@@ -243,7 +243,7 @@
         file.preview = true;
         file.stage = "review";
         reveal();
-        view.video(blob, 0, []);
+        view.video(blob, 0, [], null, true);
         changed();
         transcribe.focus();
       } catch (failure) {
@@ -265,7 +265,7 @@
       dialog.innerHTML = `
         <h2 class="empty-stage-title" id="takeReviewTitle">OpenAI review</h2>
         <p id="takeReviewMovie"><span></span>
-          <span class="tracking">Map the neck before transcription to see 21 hand landmarks.</span>
+          <span class="tracking">Check the detected fretboard before transcription to guide hand tracking.</span>
         </p>
         <label><input type="radio" name="review" id="takeReviewOff">
           <span><strong>No extra review</strong></span>
@@ -363,6 +363,11 @@
       file.stage = "importing";
       changed();
       try {
+        if (file.preview && !choice?.neck) {
+          const detection = view.detecting?.();
+          if (detection) await detection;
+          if (file !== pending || file.stage !== "importing") return;
+        }
         const fields = { singleString, neck: file.preview ? choice?.neck ?? view.neck() : null,
           ...partFields(file.preview) };
         if (choice?.openAI) fields.openAI = true;

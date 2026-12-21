@@ -13,14 +13,22 @@ In the standalone ONNX builds, choose a tuning, leave **All strings** selected a
 
 The [local separator](../../models/README.md#backing-track-separation) uses stereo when available. The first pass may take several seconds and needs about 3 GB of free memory on the tested Apple silicon machine. The temporary guitar stem is discarded after analysis. A second guitar, bends, a masked attack or a quiet melody can still confuse it. With a neck map, visible hand position helps disambiguate octave errors and choose frets. A wrong tuning can produce correct pitches on the wrong strings. OpenAI review is optional.
 
+## Find and adjust the fretboard
+
+On Apple silicon with tracking enabled, opening a camera preview or a movie automatically looks for the fretboard locally. Choralim checks several frames for the neck edges, fret wires and inlays. The grid appears over the sampled frame. **Estimated frets** gives the range it inferred. Frame analysis stays on this computer and requires no API key. If the neck is unclear, scrub to a clearer frame and choose **Find neck**, or use **Map neck**. You can still transcribe from audio alone.
+
+Use **Edit neck** to adjust an automatic or saved four-corner map. Drag a wire along the neck to resize the two neighboring frets. Drag an end wire or corner to resize the entire grid. For precision, select a wire in the menu and use the arrow keys. Hold Shift for larger steps. **Undo** reverses the last edit. **Reset spacing** restores equal-tempered spacing between the anchors. Choose **Apply** to use the edited geometry for transcription.
+
+When the wires line up but the labels are wrong, change the first fret number to shift the range. Changing the last number changes the count and restores standard spacing. The nut is fret zero. Count from an identifiable inlay when the headstock is cropped. Fret numbers are estimates, especially on instruments with unusual inlays, a capo or strong perspective. Check the outer string order on steeply angled guitars. **Forget map** clears an unwanted estimate.
+
 ## Retake without mapping again
 
-Map the neck once in the camera preview. After recording, use **New camera take** to keep the previous take and reopen preview. Check the grid and press **Record** when ready. Drag the grid or adjust individual corners if the guitar moved. **Forget map** clears the remembered mapping. Camera maps live in memory for this session. A different preview aspect ratio invalidates the map. A camera change with the same aspect ratio needs a visual check. An imported movie has its own mapping.
+Check the initial alignment in the camera preview. After recording, use **New camera take** to keep the previous take and reopen preview. Check the grid and press **Record** when ready. Drag the grid or adjust individual corners if the guitar moved. **Forget map** clears the remembered mapping. Camera maps live in memory for this session. A different preview aspect ratio invalidates the map. A camera change with the same aspect ratio needs a visual check. An imported movie has its own mapping.
 
 ## Compare two takes
 
-1. In **Record**, start a new take, choose **Import** and select a local H.264 MP4 with sound. Choose **All strings** and check the tuning. Choose **Transcribe** without a map for the audio baseline.
-2. In another new take, import the same movie. Scrub to an unobstructed frame and choose **Map neck**. Pick two widely separated visible fret wires, starting with the lower number. The nut is zero. On each wire, mark the high string first and the low string second. Check the grid against the inlays, then choose **Apply**. A cropped headstock is fine. The optional two-centre shortcut estimates frets only.
+1. In **Record**, start a new take, choose **Import** and select a local H.264 MP4 with sound. Choose **All strings** and check the tuning. After detection finishes, choose **Forget map** if a grid appeared. Choose **Transcribe** for the audio baseline.
+2. In another new take, import the same movie. Use the automatic grid or adjust it with **Edit neck**. For a manual map, clear the existing grid, scrub to an unobstructed frame and choose **Map neck**. Pick two widely separated visible fret wires, starting with the lower number. The nut is zero. On each wire, mark the high string first and the low string second. Check the grid against the inlays, then choose **Apply**. A cropped headstock is fine. The optional two-centre shortcut estimates frets only.
 3. For extra review, open **OpenAI…** before choosing **Transcribe**. Pick either of the options below, or leave review off. When a JSON file includes a neck map it replaces your manual map for that import.
 4. Play the result in the split or overlay performance panel. **Hand** shows or hides the joint traces. The lens button toggles a magnified crop when the panel has room. A dash indicates missing evidence. Compare placements by pitch and attack time. Check a pause, seek, loop, take switch and a trimmed passage.
 5. Save the movie separately. Projects preserve the recording and edited tab. The video, analysis frames and review settings stay outside the project.
@@ -39,6 +47,8 @@ The Apple silicon ONNX build uses [two local models](../../models/hands/README.m
 The [solver](../../core/libchoralim-core/src/fretboard_solver.cpp) considers only positions compatible with a detected pitch. It weighs contacts within 120 ms of the attack and assigns each fingertip to at most one note per chord. Reviewed contacts take precedence over projected ones near the same time. A visible hand cannot establish string pressure, muting, or whether an audible note came from a backing track. Uncertain estimates, obscured thumbs, bends, motion blur and camera cuts need manual review. Single-string mode keeps the selected string.
 
 ## Local file format
+
+A four-corner neck map may include `wires`. Supply one number per fret wire from `firstFret` through `lastFret`, including both endpoints. Values increase strictly from 0 to 1 in physical neck coordinates before perspective projection. Omitting the array uses equal-tempered spacing.
 
 Use movie seconds, normalized coordinates from the upper left and numbered strings from high to low. Points run high then low on the first wire and high then low on the last wire. Finger numbers 1 through 4 mean index through little finger. Use string 0 for unknown. This example illustrates the format only.
 
