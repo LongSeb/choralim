@@ -48,8 +48,12 @@ def output(*cmd):
 
 def source_state():
     # Refuse a moving baseline (for instance, a new test against an older CLI).
-    return {p: p.stat().st_mtime_ns for area in (*AREAS, "tests") for p in (ROOT / area).rglob("*")
-            if (p.suffix.lower() in NATIVE | {".py"} or p.name == "CMakeLists.txt") and p.is_file()}
+    inputs = NATIVE | {".py", ".cmake"}
+    paths = [ROOT / "CMakeLists.txt"]
+    for area in (*AREAS, "tests", "cmake"):
+        paths.extend(p for p in (ROOT / area).rglob("*")
+                     if p.suffix.lower() in inputs or p.name == "CMakeLists.txt")
+    return {p: p.stat().st_mtime_ns for p in paths}
 
 
 def build(deps):
@@ -259,8 +263,14 @@ def main():
     try:
         if sys.platform != "darwin" or platform.machine() != "arm64":
             raise RuntimeError("The full native coverage configuration requires macOS arm64 with Xcode")
-        before = source_state()
-        build(args.deps)
+        for attempt in range(2):
+            before = source_state()
+            build(args.deps)
+            if source_state() == before:
+                break
+            if attempt:
+                raise RuntimeError("Sources kept changing during the build. Rerun on a stable tree.")
+            print("Sources changed during the build. Refreshing affected targets before CTest.", flush=True)
         files, units = objects()
         tests = run_tests()
         lines = measure(files)
