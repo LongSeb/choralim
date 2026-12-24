@@ -292,7 +292,28 @@ std::vector<NoteObservation> detectLeadLine(std::span<const float> audio,
                     notes.back().offsetSec == static_cast<double>(from) * hop &&
                     notes.back().offsetSec - notes.back().onsetSec < .2)
                     source = static_cast<std::size_t>(std::round(notes.back().onsetSec / hop));
-                if (auto trace = bends::unison(frames, profile, visible, pitch - 2, source, from, to)) {
+                auto trace = bends::unison(frames, profile, visible, pitch - 2, source, from, to);
+                if (!trace) {
+                    auto first = source;
+                    if (!notes.empty() && notes.back().offsetSec == static_cast<double>(from) * hop &&
+                        ((notes.back().pitchHz == hz && !notes.back().bendSemitones) ||
+                         (notes.back().pitchHz == baseHz && notes.back().bendSemitones == 2))) {
+                        first = std::min(from, static_cast<std::size_t>(std::round(notes.back().onsetSec / hop)) + 24);
+                    }
+                    std::size_t onset = source;
+                    trace = bends::maskedRise(frames, profile, visible, pitch - 2, first, from, to, onset);
+                    if (trace && source == from && onset < from) {
+                        notes.back().offsetSec = static_cast<double>(onset) * hop;
+                        if (notes.back().bendTrace) {
+                            auto shorter = std::make_shared<BendTrace>(*notes.back().bendTrace);
+                            const auto prior = static_cast<std::size_t>(std::round(notes.back().onsetSec / hop));
+                            shorter->cents.resize((onset - prior + BendTrace::stride - 1) / BendTrace::stride);
+                            notes.back().bendTrace = std::move(shorter);
+                        }
+                        from = source = onset;
+                    }
+                }
+                if (trace) {
                     if (source < from) {
                         note.velocity = notes.back().velocity;
                         notes.pop_back();

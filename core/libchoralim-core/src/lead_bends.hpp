@@ -262,6 +262,100 @@ inline std::shared_ptr<const BendTrace> unison(std::span<const FeatureFrame> fra
     return result;
 }
 
+// A masked rise can survive on one loud upper partial while the other
+// harmonics intermittently merge with the stationary voice. Keep that
+// partial's order fixed, requiring agreement at both ends and in transit.
+inline std::shared_ptr<const BendTrace> maskedRise(std::span<const FeatureFrame> frames,
+    const GuitarProfile& profile, std::span<const FretHint* const> hints,
+    int base, std::size_t first, std::size_t cut, std::size_t to, std::size_t& onset)
+{
+    if (first > cut || cut > to || to > frames.size() || to - cut < 16 || !std::ranges::any_of(profile.strings, [&](const auto& s) {
+            return base > s.midiNote && base <= s.midiNote + 24;
+        })) return {};
+    const double hz = profile.instrument.referenceA4Hz * std::exp2((base - 69) / 12.);
+    // A louder note can delay the attack boundary. Inspect about 210 ms
+    // before the cut, never moving an onset over an unrelated attack.
+    constexpr std::size_t lookback = 40, lookahead = 48;
+    first = std::max(first, cut - std::min(cut, lookback));
+    const auto end = std::min(to - 12, cut + lookahead);
+    struct Point { double pitch = 0, level = 0; };
+    using Row = std::array<Point, 6>;
+    std::array<Row, lookback + lookahead> data{};
+    for (auto i = first; i < end; ++i) {
+        auto& row = data[i - first];
+        double level = 0;
+        for (const auto& peak : frames[i].peaks) {
+            level = std::max(level, peak.magnitude);
+            const auto order = static_cast<int>(std::round(peak.hz / (hz * 1.04)));
+            if (order < 1 || order > 6) continue;
+            const double ratio = peak.hz / (hz * order);
+            if (ratio < .982 || ratio > 1.103) continue;
+            auto& p = row[static_cast<std::size_t>(order - 1)];
+            if (peak.magnitude > p.level) p = {12 * std::log2(ratio), peak.magnitude};
+        }
+        if (level > 0)
+            for (auto& p : row) p.level /= level;
+    }
+    for (std::size_t order = 1; order < Row{}.size(); ++order) {
+        std::size_t start = first, last = first;
+        int anchored = 0, middle = 0, matched = 0, high = 0, overlap = 0;
+        double previous = 0;
+        for (auto i = first; i < end; ++i) {
+            const auto& row = data[i - first];
+            const auto [f, level] = row[order];
+            if (level < .4) continue;
+            if (i > last + 3 || f < previous - .14 || f > previous + .75 ||
+                i - start > 28 || (middle && f < .25)) {
+                anchored = middle = matched = high = overlap = 0;
+            }
+            previous = f;
+            last = i;
+            const auto votes = std::ranges::count_if(row, [f](const Point& p) {
+                return p.level >= .05 && std::abs(p.pitch - f) <= .20;
+            });
+            if (f < .25) {
+                if (votes >= 2 && partialPitch(frames[i], hz, 1.8, 2.2)) {
+                    if (!anchored) start = i;
+                    ++anchored;
+                    start = std::max(start, i - std::min(i, std::size_t{6}));
+                }
+                continue;
+            }
+            if (anchored < 3) continue;
+            if (f >= .4 && f < 1.4) {
+                ++middle;
+                if (votes >= 2) ++matched;
+                if (partialPitch(frames[i], hz, 1.8, 2.2)) ++overlap;
+            }
+            if (f >= 1.35 && votes >= 2) ++high;
+            if (f < 1.5 || high < 2 || middle < 6 || matched < 2 || overlap < 4 ||
+                i + 16 < cut || i > start + 28) continue;
+            if (motion(hints, profile, base, 2, static_cast<double>(start) * hop, static_cast<double>(i) * hop) == Motion::slide) break;
+            int held = 0, returning = 0;
+            for (auto j = i + 5; j <= i + 12; ++j)
+                if (partialPitch(frames[j], hz, 1.75, 2.25)) ++held;
+            for (auto j = i + 16; j < std::min(to, i + 45); ++j)
+                if (partialPitch(frames[j], hz, -.3, 1.7)) ++returning;
+            if (held < 6 || returning >= 8) break;
+            auto result = std::make_shared<BendTrace>();
+            onset = std::min(onset, start);
+            for (auto j = onset; j < to; j += BendTrace::stride) {
+                auto& cents = result->cents.emplace_back();
+                if (j < start) {
+                    if (const auto p = partialPitch(frames[j], hz, -.3, .3))
+                        cents = static_cast<int>(std::round(100 * p->semitones));
+                } else if (j <= i) {
+                    const auto& p = data[j - first][order];
+                    if (p.level >= .4) cents = static_cast<int>(std::round(100 * p.pitch));
+                } else if (const auto p = partialPitch(frames[j], hz, 1.65, 2.35))
+                    cents = static_cast<int>(std::round(100 * p->semitones));
+            }
+            return result;
+        }
+    }
+    return {};
+}
+
 // Follow a single continuous ramp through the intervening fractional
 // pitches. Reject a dead spot, renewed attack or sudden legato jump.
 // Require stronger acoustic evidence if the hand is hidden.

@@ -71,6 +71,7 @@ add_executable(choralim-core-tests
     test_core_edges.cpp
     test_profile_coverage.cpp
     test_fret_reliability.cpp
+    test_masked_bend.cpp
     test_score_pdf.cpp
 )
 
