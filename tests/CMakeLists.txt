@@ -208,6 +208,27 @@ if(CHORALIM_BUILD_PLUGIN)
         test_plugin_di_fixtures.cpp   # opt-in: CHORALIM_DI_FIXTURE_DIR, skipped when unset
     )
 
+    if(APPLE AND CHORALIM_BUILD_APP)
+        # Link the same media implementation, with online review disabled. The
+        # command-line test process has no camera permission description.
+        target_sources(choralim-plugin-tests PRIVATE
+            test_studio_media.cpp test_audio_engine.cpp test_shell_edges.cpp test_video_analysis.mm
+            ../app/src/AudioEngine.cpp
+            ../app/src/StudioMedia.cpp ../app/src/StudioCamera.mm
+            ../app/src/VideoAnalysis.mm ../app/src/LocalReview.cpp)
+        set_source_files_properties(test_video_analysis.mm ../app/src/StudioCamera.mm ../app/src/VideoAnalysis.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
+        target_link_libraries(choralim-plugin-tests PRIVATE
+            "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
+            "-framework CoreImage" "-framework CoreGraphics" "-framework ImageIO" "-framework Foundation")
+        if(CHORALIM_ENABLE_ONNX)
+            target_sources(choralim-plugin-tests PRIVATE ../app/src/HandModel.cpp)
+            target_link_libraries(choralim-plugin-tests PRIVATE choralim_onnxruntime)
+            set_source_files_properties(test_video_analysis.mm ../app/src/VideoAnalysis.mm
+                PROPERTIES COMPILE_DEFINITIONS CHORALIM_VIDEO_PROBE=1)
+        endif()
+    endif()
+
     # choralim/shell/ProfileStore.h (shared app/plugin profile store used by the state tests).
     target_include_directories(choralim-plugin-tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../app/shared ${CMAKE_CURRENT_SOURCE_DIR}/../app/src)

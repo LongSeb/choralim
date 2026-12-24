@@ -22,6 +22,11 @@
 
 #if defined(CHORALIM_ROUTING_TESTS_WITH_JUCE)
 #  include "SplitAudioIODevice.h"
+#  include "FakeAudioIODevice.h"
+#  if JUCE_MAC
+#    include <CoreFoundation/CoreFoundation.h>
+#    include <chrono>
+#  endif
 #endif
 
 namespace {
@@ -515,122 +520,287 @@ TEST_CASE("AsyncAudioBridge recovers click-free from stalls and clock discontinu
 //==============================================================================================
 namespace {
 
-class FakeAudioIODevice final : public juce::AudioIODevice {
-public:
-    FakeAudioIODevice(const juce::String& name,
-                      bool hasInputs,
-                      bool hasOutputs,
-                      int numChans,
-                      int fixedLatencySamples)
-        : juce::AudioIODevice(name, "CoreAudio"),
-          hasInputs_(hasInputs),
-          hasOutputs_(hasOutputs),
-          fixedLatencySamples_(fixedLatencySamples)
+struct RouteObserver : juce::AudioIODeviceCallback {
+    int starts = 0, stops = 0, errors = 0;
+    juce::String lastError;
+    void audioDeviceAboutToStart(juce::AudioIODevice*) override { ++starts; }
+    void audioDeviceStopped() override { ++stops; }
+    void audioDeviceError(const juce::String& error) override { ++errors; lastError = error; }
+};
+
+struct SplitRoute {
+    SplitRoute()
+        : SplitRoute(std::make_unique<FakeAudioIODevice>("DI", true, false, 2, 30),
+                     std::make_unique<FakeAudioIODevice>("Monitor", false, true, 2, 40)) {}
+
+    SplitRoute(std::unique_ptr<FakeAudioIODevice> source, std::unique_ptr<FakeAudioIODevice> sink)
+        : input(*source), output(*sink),
+          device(std::make_unique<choralim::app::SplitAudioIODevice>(
+              "Route", "Fake", std::move(source), std::move(sink), [this] { ++changes; })) {}
+
+    RouteObserver observer;
+    int changes = 0;
+    FakeAudioIODevice& input;
+    FakeAudioIODevice& output;
+    const std::unique_ptr<choralim::app::SplitAudioIODevice> device;
+    choralim::app::SplitAudioIODevice& split = *device;
+
+    juce::String open(double rate = 48000, int size = 64)
     {
-        for (int i = 0; i < numChans; ++i) {
-            if (hasInputs_)
-                inNames_.add("In " + juce::String(i + 1));
-            if (hasOutputs_)
-                outNames_.add("Out " + juce::String(i + 1));
-        }
+        return split.open(juce::BigInteger(3), juce::BigInteger(3), rate, size);
     }
-
-    juce::StringArray getOutputChannelNames() override { return outNames_; }
-    juce::StringArray getInputChannelNames() override { return inNames_; }
-    juce::Array<double> getAvailableSampleRates() override { return { 44100.0, 48000.0, 96000.0 }; }
-    juce::Array<int> getAvailableBufferSizes() override { return { 16, 32, 64, 96, 128, 256, 512 }; }
-    int getDefaultBufferSize() override { return 512; } // intentionally mirrors JUCE CoreAudio default
-
-    juce::String open(const juce::BigInteger& inputChannels,
-                      const juce::BigInteger& outputChannels,
-                      double sampleRate,
-                      int bufferSizeSamples) override
-    {
-        sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
-        bufferSize_ = bufferSizeSamples > 0 ? bufferSizeSamples : 64;
-        activeIns_.clear();
-        if (hasInputs_) {
-            for (int i = 0; i < inNames_.size(); ++i)
-                if (inputChannels[i])
-                    activeIns_.setBit(i);
-        }
-        activeOuts_.clear();
-        if (hasOutputs_) {
-            for (int i = 0; i < outNames_.size(); ++i)
-                if (outputChannels[i])
-                    activeOuts_.setBit(i);
-        }
-        open_ = true;
-        return {};
-    }
-
-    void close() override
-    {
-        stop();
-        open_ = false;
-    }
-
-    bool isOpen() override { return open_; }
-
-    void start(juce::AudioIODeviceCallback* cb) override
-    {
-        callback_ = cb;
-        playing_ = (cb != nullptr && open_);
-        if (playing_)
-            callback_->audioDeviceAboutToStart(this);
-    }
-
-    void stop() override
-    {
-        auto* prev = callback_;
-        callback_ = nullptr;
-        playing_ = false;
-        if (prev != nullptr)
-            prev->audioDeviceStopped();
-    }
-
-    bool isPlaying() override { return playing_; }
-    juce::String getLastError() override { return {}; }
-    int getCurrentBufferSizeSamples() override { return bufferSize_; }
-    double getCurrentSampleRate() override { return sampleRate_; }
-    int getCurrentBitDepth() override { return 32; }
-    juce::BigInteger getActiveOutputChannels() const override { return activeOuts_; }
-    juce::BigInteger getActiveInputChannels() const override { return activeIns_; }
-    int getInputLatencyInSamples() override { return hasInputs_ ? (fixedLatencySamples_ + bufferSize_) : 0; }
-    int getOutputLatencyInSamples() override { return hasOutputs_ ? (fixedLatencySamples_ + bufferSize_) : 0; }
-
-    void fireInputBlock(const float* const* inData, int numIn, int numSamples, std::uint64_t hostTimeNs)
-    {
-        if (callback_ != nullptr) {
-            const juce::AudioIODeviceCallbackContext ctx { &hostTimeNs };
-            callback_->audioDeviceIOCallbackWithContext(inData, numIn, nullptr, 0, numSamples, ctx);
-        }
-    }
-
-    void fireOutputBlock(float* const* outData, int numOut, int numSamples, std::uint64_t hostTimeNs)
-    {
-        if (callback_ != nullptr) {
-            const juce::AudioIODeviceCallbackContext ctx { &hostTimeNs };
-            callback_->audioDeviceIOCallbackWithContext(nullptr, 0, outData, numOut, numSamples, ctx);
-        }
-    }
-
-private:
-    bool hasInputs_ = false;
-    bool hasOutputs_ = false;
-    int fixedLatencySamples_ = 0;
-    juce::StringArray inNames_;
-    juce::StringArray outNames_;
-    juce::BigInteger activeIns_;
-    juce::BigInteger activeOuts_;
-    double sampleRate_ = 48000.0;
-    int bufferSize_ = 64;
-    bool open_ = false;
-    bool playing_ = false;
-    juce::AudioIODeviceCallback* callback_ = nullptr;
 };
 
 } // namespace
+
+TEST_CASE("Split routes reject missing hardware without publishing a callback", "[routing][split]")
+{
+    RouteObserver cb;
+    choralim::app::SplitAudioIODevice split("Route", "Fake", nullptr, nullptr);
+    CHECK(split.getAvailableSampleRates().isEmpty());
+    CHECK(split.getAvailableBufferSizes().isEmpty());
+    CHECK(split.getDefaultBufferSize() == 64);
+    CHECK(split.getCurrentSampleRate() == 48000.0);
+    CHECK(split.getCurrentBitDepth() == 32);
+    CHECK(split.getInputLatencyInSamples() == 0);
+    CHECK(split.getOutputLatencyInSamples() == 0);
+    CHECK_FALSE(static_cast<bool>(split.getWorkgroup()));
+    CHECK(split.open({}, {}, 0, 0).isNotEmpty());
+    CHECK(split.getLastError().contains("requires both"));
+    split.start(&cb);
+    CHECK_FALSE(split.isPlaying());
+    CHECK(cb.starts == 0);
+}
+
+TEST_CASE_METHOD(SplitRoute, "Split routes negotiate clocks and report latency in input frames", "[routing][split]")
+{
+    CHECK(split.inputDeviceName() == "DI");
+    CHECK(split.outputDeviceName() == "Monitor");
+    CHECK(split.getInputChannelNames()[1] == "In 2");
+    CHECK(split.getOutputChannelNames()[0] == "Out 1");
+    input.bitDepth = 24;
+    input.xruns = 3;
+    CHECK(split.getCurrentBitDepth() == 24);
+    CHECK(split.getXRunCount() == 3);
+    output.xruns = 7;
+    CHECK(split.getXRunCount() == 10);
+    CHECK_FALSE(static_cast<bool>(split.getWorkgroup()));
+
+    SECTION("Disjoint formats preserve the input choices and select the nearest output")
+    {
+        input.rates = { 96000.0, 44100.0 };
+        input.sizes = { 256, 64 };
+        output.rates = { 88200.0, 48000.0 };
+        output.sizes = { 512, 96 };
+        CHECK(split.getAvailableSampleRates().getFirst() == 44100.0);
+        CHECK(split.getAvailableBufferSizes().getFirst() == 64);
+        REQUIRE(open(46000, 70).isEmpty());
+        CHECK(input.getCurrentSampleRate() == 44100.0);
+        CHECK(input.getCurrentBufferSizeSamples() == 64);
+        CHECK(output.getCurrentSampleRate() == 48000.0);
+        CHECK(output.getCurrentBufferSizeSamples() == 96);
+        const auto latency = std::lround((40 + 96) * 44100.0 / 48000.0);
+        CHECK(split.getOutputLatencyInSamples() == latency + split.getBridgeTargetLatencySamples());
+    }
+    SECTION("Auto selection follows shared capabilities as devices change")
+    {
+        output.rates = { 96000.0, 44100.0 };
+        REQUIRE(open(0, 0).isEmpty());
+        CHECK(split.getCurrentSampleRate() == 44100.0);
+        output.rates = { 96000.0 };
+        REQUIRE(open(0, 0).isEmpty());
+        CHECK(split.getCurrentSampleRate() == 96000.0);
+        output.rates = { 44100.0, 48000.0 };
+        REQUIRE(open(0, 0).isEmpty());
+        CHECK(split.getCurrentSampleRate() == 48000.0);
+    }
+    SECTION("Unknown driver formats retain safe defaults or the explicit request")
+    {
+        input.rates.clear();
+        output.rates.clear();
+        input.sizes.clear();
+        output.sizes.clear();
+        input.reportFormat = output.reportFormat = false;
+        REQUIRE(open(0, 0).isEmpty());
+        CHECK(split.getCurrentSampleRate() == 48000.0);
+        CHECK(split.getCurrentBufferSizeSamples() == 64);
+        REQUIRE(open(96000, 128).isEmpty());
+        CHECK(split.getCurrentSampleRate() == 96000.0);
+        CHECK(split.getCurrentBufferSizeSamples() == 128);
+        CHECK(split.getOutputLatencyInSamples() == 168 + split.getBridgeTargetLatencySamples());
+    }
+}
+
+TEST_CASE_METHOD(SplitRoute, "Split open failure rolls back both devices and allows a clean retry", "[routing][split]")
+{
+    input.openError = "Input unavailable";
+    CHECK(open() == input.openError);
+    CHECK(output.openCount == 0);
+    input.openError.clear();
+    output.openError = "Output unavailable";
+    CHECK(open() == output.openError);
+    CHECK_FALSE(input.isOpen());
+    CHECK_FALSE(output.isOpen());
+    CHECK_FALSE(split.isOpen());
+    output.openError.clear();
+    REQUIRE(open().isEmpty());
+    CHECK(split.getLastError().isEmpty());
+    CHECK(split.isOpen());
+}
+
+TEST_CASE_METHOD(SplitRoute, "Split startup failure shuts down both streams and reports the driver error once", "[routing][split]")
+{
+    REQUIRE(open().isEmpty());
+    juce::String expected;
+    SECTION("Capture failed") {
+        input.failStart = true;
+        expected = input.startError = "Input busy";
+    }
+    SECTION("Monitor failed") {
+        output.failStart = true;
+        expected = output.startError = "Output busy";
+    }
+    SECTION("No driver diagnostics") {
+        output.failStart = true;
+        expected = "Failed to start both split audio devices.";
+    }
+    split.start(&observer);
+    CHECK_FALSE(input.isPlaying());
+    CHECK_FALSE(output.isPlaying());
+    CHECK_FALSE(split.isPlaying());
+    CHECK(observer.errors == 1);
+    CHECK(observer.lastError == expected);
+    CHECK(split.getLastError() == expected);
+
+    input.failStart = output.failStart = false;
+    split.start(&observer);
+    REQUIRE(split.isPlaying());
+    CHECK(split.getLastError().isEmpty());
+    input.callback()->audioDeviceError({});
+    CHECK(observer.lastError == "Split audio device error.");
+    output.callback()->audioDeviceError("Disconnected");
+    CHECK(observer.lastError == "Disconnected");
+    CHECK(observer.errors == 3);
+    split.start(nullptr);
+    CHECK_FALSE(split.isPlaying());
+    CHECK(observer.stops == 1);
+    split.close();
+    CHECK(observer.stops == 1);
+}
+
+TEST_CASE_METHOD(SplitRoute, "Oversized callbacks preserve dry slices and late output is silenced", "[routing][split]")
+{
+    struct Slices final : RouteObserver {
+        int calls = 0;
+        std::array<int, 3> sizes {};
+        std::array<float, 3> first {};
+        std::array<std::uint64_t, 3> times {};
+        bool channelsValid = true;
+        void audioDeviceIOCallbackWithContext(const float* const* in, int ins, float* const* out, int outs,
+                                               int n, const juce::AudioIODeviceCallbackContext& ctx) override
+        {
+            const auto i = static_cast<std::size_t>(calls++);
+            if (i >= sizes.size() || in == nullptr || ins != 2 || in[0] == nullptr || in[1] != nullptr ||
+                outs != 2 || out == nullptr) {
+                channelsValid = false;
+                return;
+            }
+            sizes[i] = n;
+            first[i] = in[0][0];
+            times[i] = ctx.hostTimeNs != nullptr ? *ctx.hostTimeNs : 0;
+            for (int ch = 0; ch < outs; ++ch)
+                std::fill_n(out[ch], n, 0.0f);
+        }
+    } cb;
+    REQUIRE(open().isEmpty());
+    split.setClockSourceForTesting(nullptr, nullptr);
+    split.start(&cb);
+    auto* const capture = input.callback();
+    auto* const monitor = output.callback();
+    std::array<float, 147> dry {};
+    dry[64] = 0.25f;
+    dry[128] = -0.5f;
+    const float* ins[] { dry.data(), nullptr, nullptr };
+    std::array<float, 64> dirty;
+    dirty.fill(1.0f);
+    float* outs[] { dirty.data(), nullptr };
+    choralim::core::resetRealTimeAllocationCount();
+    {
+        const choralim::core::RTAllocGuard guard;
+        input.fireInputBlock(ins, 3, 0, 20);
+        input.fireInputBlock(ins, 3, 147, 32);
+        output.fireOutputBlock(nullptr, 2, 64, 12);
+    }
+    split.stop();
+    REQUIRE(capture != nullptr);
+    REQUIRE(monitor != nullptr);
+    // Simulate driver calls already enqueued before stop() unregistered the proxies.
+    {
+        const choralim::core::RTAllocGuard guard;
+        capture->audioDeviceIOCallbackWithContext(ins, 3, nullptr, 0, 64, {});
+        monitor->audioDeviceIOCallbackWithContext(nullptr, 0, outs, 2, 64, {});
+    }
+    CHECK(choralim::core::getRealTimeAllocationCount() == 0);
+    CHECK(cb.calls == 3);
+    CHECK(cb.channelsValid);
+    CHECK(cb.sizes == std::array<int, 3>{64, 64, 19});
+    CHECK(cb.first == std::array<float, 3>{0.0f, 0.25f, -0.5f});
+    CHECK(cb.times == std::array<std::uint64_t, 3>{32, 0, 0});
+    CHECK(std::all_of(dirty.begin(), dirty.end(), [](float v) { return v == 0.0f; }));
+}
+
+#if JUCE_MAC
+TEST_CASE("Split route reconciles external format changes through the macOS event loop", "[routing][split]")
+{
+    juce::ScopedJuceInitialiser_GUI events;
+    SplitRoute route;
+    REQUIRE(route.open().isEmpty());
+    route.split.start(&route.observer);
+    REQUIRE(route.split.isPlaying());
+
+    // The production AsyncUpdater coalesces driver notifications, then debounces
+    // them with an 80 ms timer. Dispatch until the actual notification arrives.
+    const auto waitForChange = [&](int count) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (route.changes < count && std::chrono::steady_clock::now() < deadline)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+        REQUIRE(route.changes == count);
+    };
+
+    route.input.changeFormat(96000, 128);
+    route.output.changeFormat(44100, 256);
+    waitForChange(1);
+    CHECK(route.output.getCurrentSampleRate() == 96000);
+    CHECK(route.output.getCurrentBufferSizeSamples() == 128);
+    CHECK(route.observer.starts == 2);
+    CHECK(route.observer.stops == 1);
+
+    route.output.changeFormat(44100, 256);
+    waitForChange(2);
+    CHECK(route.input.getCurrentSampleRate() == 44100);
+    CHECK(route.input.getCurrentBufferSizeSamples() == 256);
+
+    // The old mode disappeared while the monitor was disconnected.
+    route.output.rates = { 48000.0 };
+    route.output.sizes = { 64 };
+    route.output.stop();
+    waitForChange(3);
+    CHECK(route.split.getCurrentSampleRate() == 48000);
+    CHECK(route.split.getCurrentBufferSizeSamples() == 64);
+    CHECK(route.split.getActiveInputChannels() == juce::BigInteger(3));
+    CHECK(route.split.getActiveOutputChannels() == juce::BigInteger(3));
+    CHECK(route.split.isPlaying());
+    CHECK(route.observer.errors == 0);
+
+    route.input.openError = "Device removed";
+    route.input.stop();
+    waitForChange(4);
+    CHECK_FALSE(route.split.isOpen());
+    CHECK_FALSE(route.output.isPlaying());
+    CHECK(route.observer.errors == 1);
+    CHECK(route.observer.lastError == route.input.openError);
+}
+#endif
 
 TEST_CASE("SplitAudioIODevice preserves dry input clock, compensates drift, and reports accurate latency", "[routing][split]")
 {
@@ -801,6 +971,17 @@ TEST_CASE("SplitAudioIODevice preserves dry input clock, compensates drift, and 
     CHECK(std::abs(stats.currentRatio - (1.0 + driftPpm * 1.0e-6)) < 1.5e-5);
     CHECK(lastOutPeak > 0.45);
     CHECK(lastOutPeak < 0.55);
+
+    // A short output stall with a backward input timestamp and a large output
+    // timestamp jump needs one resync, even though the FIFO has not overflowed.
+    for (int i = 0; i < 6; ++i) {
+        simClockNs += 666667;
+        inPtr->fireInputBlock(inRaw, 4, bs, 1 + static_cast<std::uint64_t>(i) * 666667);
+    }
+    outPtr->fireOutputBlock(outRaw, 2, bs, static_cast<std::uint64_t>(simClockNs) + 100'000'000);
+    CHECK(split.getBridgeStats().resyncs == 1);
+    CHECK(split.getBridgeStats().overflows == 0);
+    CHECK(split.getXRunCount() == 1);
 
     // Rate change to 96 kHz / 128 samples reopens cleanly.
     split.stop();

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.3.0-alpha.1] · 2026-12-24
+## [0.3.0-alpha.2] · 2026-12-24
 
 - Added Original, Synthesized and Both playback with separate levels, a built-in virtual guitar, an isolated VST3 instrument and effect, pitch-compensated speed and A/B looping.
 - Adapted playback to the device sample rate while preserving the source clock, dry audio and note positions.
@@ -11,7 +11,9 @@
 - Added stereo monitored take playback, optional DAW inserts and experimental per-track helpers for Live and FL Studio.
 - Redesigned the product site around the real editor and added UI and native coverage reporting, compiler caching and shared release checks.
 
-See the [release notes and platform limits](docs/releases/v0.3.0-alpha.1.md).
+The first release candidate failed to build on the hosted Mac toolchain. Alpha 2 uses a compatible asynchronous VST3 worker and expands native device, import and calibration testing.
+
+See the [release notes and platform limits](docs/releases/v0.3.0-alpha.2.md).
 
 ## [0.2.0-alpha.2] · 2026-12-16
 

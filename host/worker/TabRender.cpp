@@ -5,8 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <memory>
-#include <thread>
 
 namespace choralim::host::tab {
 namespace {
@@ -137,18 +137,19 @@ Result process(Mapping& mapping)
 
     auto instrument = load(job.instrument, true, job.rate);
     auto effect = load(job.effect, false, job.rate);
-    Result result = Result::processing;
     auto* loop = juce::MessageManager::getInstance();
-    std::jthread offline([&] {
+    auto offline = std::async(std::launch::async, [&] {
+        Result result = Result::processing;
         try {
             result = render(mapping, job, instrument, effect);
         } catch (...) {
             result = Result::processing;
         }
         loop->stopDispatchLoop();
+        return result;
     });
     loop->runDispatchLoop();
-    offline.join();
+    const auto result = offline.get();
     if (effect) effect->releaseResources();
     if (instrument) instrument->releaseResources();
     return result;
