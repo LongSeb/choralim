@@ -14,6 +14,40 @@
     try { localStorage.setItem('choralim.theme', theme.value); } catch { /* Session only. */ }
   });
 
+  // All three figures and their full-size links work without scripting.
+  const switches = document.querySelectorAll('.switches [aria-controls]');
+  const viewer = document.querySelector('.studio dialog');
+  function showStudioView(selected) {
+    for (const button of switches) {
+      const active = selected === button;
+      button.setAttribute('aria-pressed', active);
+      byId(button.getAttribute('aria-controls')).hidden = !active;
+    }
+  }
+  for (const button of switches) {
+    button.addEventListener('click', () => showStudioView(button));
+  }
+  showStudioView(switches[0]);
+  root.classList.add('interactive');
+
+  const currentView = () => document.querySelector('.studio figure:not([hidden]) .screen');
+  byId('expand').addEventListener('click', () => currentView().click());
+  if (viewer.showModal) {
+    for (const link of document.querySelectorAll('.screen')) {
+      link.addEventListener('click', event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        const viewport = viewer.querySelector('div');
+        viewport.replaceChildren(link.querySelector('img').cloneNode());
+        viewer.showModal();
+        viewport.scrollTo(0, 0);
+      });
+    }
+    viewer.addEventListener('click', event => {
+      if (event.target === viewer) viewer.close();
+    });
+  }
+
   // Choralim CLI output for the included mic excerpt with standard.onnx.
   // Each tuple is the detected attack in seconds, string (high E = 1), fret.
   const take = [
@@ -28,6 +62,7 @@
   const staff = byId('staff');
   const position = byId('position');
   const seek = byId('seek');
+  const timeline = document.querySelector('.timeline');
   const choices = document.querySelectorAll('[data-string]');
   const notes = [];
   let activeNote = -1;
@@ -77,10 +112,18 @@
     renderTab();
     position.textContent = original ? 'Original · F♯4 on B' : 'Alternate · F♯4 on G';
   }));
+  document.querySelector('.options').addEventListener('keydown', event => {
+    if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const button = choices[event.key === 'ArrowUp' ? 0 : 1];
+    button.focus();
+    button.click();
+  });
 
   function updatePlayhead() {
     const t = recording.currentTime;
     seek.value = t;
+    timeline.style.setProperty('--playhead', (t / duration * 100) + '%');
     seek.setAttribute('aria-valuetext', t.toFixed(2) + ' seconds');
     byId('time').textContent = t.toFixed(2) + ' / 3.77 s';
     let index = -1;

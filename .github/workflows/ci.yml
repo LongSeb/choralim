@@ -21,9 +21,30 @@ jobs:
   governance-and-docs:
     name: Governance, YAML & Docs Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      native: ${{ steps.changes.outputs.native }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # PR checkout is the synthetic merge. Compare its entire tree against
+      # the first parent so earlier commits and renames cannot escape CI.
+      # Always run main and manual checks, even after a cancelled push.
+      - name: Identify changes that need native checks
+        id: changes
+        run: |
+          native=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+            git diff --quiet --no-renames HEAD^1 HEAD -- . \
+              ':(exclude)docs' ':(exclude)prototype' ':(exclude,top,glob)*.md' &&
+            git diff --quiet --no-renames HEAD^1 HEAD -- docs/assets/mark.svg docs/qa/DAW_INSERT.md; then
+            native=false
+          fi
+          echo "native=$native" >> "$GITHUB_OUTPUT"
 
       - name: Verify required commercial OSS governance files
         run: |
@@ -52,7 +73,11 @@ jobs:
 
       - name: Validate GitHub YAML files
         run: |
-          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          if ! python3 -c "import yaml" 2>/dev/null; then
+            python3 -m venv "$RUNNER_TEMP/yaml"
+            export PATH="$RUNNER_TEMP/yaml/bin:$PATH"
+            python3 -m pip install --quiet pyyaml
+          fi
           python3 - <<'PY'
           import pathlib, sys, yaml
 
@@ -68,6 +93,15 @@ jobs:
                   errors += 1
           sys.exit(errors)
           PY
+
+      - name: Lint workflow expressions, dependencies and action inputs
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
 
       - name: Verify local Markdown links and guard against uncommitted large audio blobs
         run: |
@@ -110,221 +144,191 @@ jobs:
   web-prototype-check:
     name: Studio & Website Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/ui/package-lock.json
 
       - name: Validate HTML structure, local asset links & JavaScript syntax
-        run: |
-          node - <<'JS'
-          const fs = require("fs");
-          const path = require("path");
-          const vm = require("vm");
-          const { execFileSync } = require("child_process");
+        run: node .github/ci/check-web.cjs
 
-          const ignoreDirs = new Set([".git", "node_modules", "build", "dist", "out"]);
-          const htmlFiles = [];
-          const jsFiles = [];
-
-          function walk(dir) {
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-              if (ignoreDirs.has(entry.name)) continue;
-              const full = path.join(dir, entry.name);
-              if (entry.isDirectory()) walk(full);
-              else if (entry.name.endsWith(".html") || entry.name.endsWith(".htm")) htmlFiles.push(full);
-              else if (entry.name.endsWith(".js") || entry.name.endsWith(".mjs")) jsFiles.push(full);
-            }
-          }
-          walk(".");
-
-          let failures = 0;
-
-          // 1. Check standalone JS files with `node --check`
-          for (const file of jsFiles) {
-            try {
-              execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
-              console.log(`OK JS: ${file}`);
-            } catch (err) {
-              console.error(`::error file=${file}::JavaScript syntax error:\n${err.stderr?.toString() || err.message}`);
-              failures++;
-            }
-          }
-
-          // 2. Check HTML files: doctype/closing tag sanity, local src/href resolution, inline <script> syntax
-          const scriptRe = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
-          const assetRe = /\b(?:src|href)=["']([^"']+)["']/gi;
-
-          for (const file of htmlFiles) {
-            const content = fs.readFileSync(file, "utf8");
-            if (!/<!doctype html>/i.test(content)) {
-              console.error(`::warning file=${file}::Missing <!DOCTYPE html> declaration`);
-            }
-            if (!/<\/html>/i.test(content)) {
-              console.error(`::error file=${file}::Missing closing </html> tag`);
-              failures++;
-            }
-
-            // Validate inline JavaScript syntax (non-module & module-tolerant)
-            let scriptIdx = 0;
-            let match;
-            while ((match = scriptRe.exec(content)) !== null) {
-              scriptIdx++;
-              const code = match[1].trim();
-              if (!code) continue;
-              // Skip JSON-LD or non-JS script types
-              const tagHead = match[0].slice(0, match[0].indexOf(">"));
-              if (/type=["'](application\/json|application\/ld\+json|importmap)["']/i.test(tagHead)) continue;
-              try {
-                new vm.Script(code, { filename: `${file}#script-${scriptIdx}` });
-                console.log(`OK Inline Script: ${file}#script-${scriptIdx}`);
-              } catch (err) {
-                console.error(`::error file=${file}::Inline script #${scriptIdx} syntax error: ${err.message}`);
-                failures++;
-              }
-            }
-
-            // Verify relative static asset references exist
-            while ((match = assetRe.exec(content)) !== null) {
-              const ref = match[1].split(/[?#]/)[0];
-              if (!ref || ref.startsWith("http://") || ref.startsWith("https://") || ref.startsWith("//") || ref.startsWith("data:") || ref.startsWith("mailto:") || ref.startsWith("#")) {
-                continue;
-              }
-              const resolved = path.resolve(path.dirname(file), ref);
-              if (!fs.existsSync(resolved)) {
-                console.error(`::error file=${file}::Missing local asset referenced in HTML: ${ref}`);
-                failures++;
-              }
-            }
-            console.log(`OK HTML: ${file}`);
-          }
-
-          console.log(`Checked ${htmlFiles.length} HTML file(s) and ${jsFiles.length} JS file(s).`);
-          process.exit(failures);
-          JS
-
-      - name: Check WebView controls against JUCE messages
+      - name: Check WebView controls and collect UI coverage
         working-directory: tests/ui
         run: |
-          npm ci --ignore-scripts
-          npm test
-          node --test ../../plugin/bridges/live/choralim-track-gate.test.cjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run coverage
 
-  # ============================================================================
-  # Native C++20 DSP Build, Catch2 Unit Tests & Offline Golden-WAV Gate
-  # ============================================================================
+      - name: Check the Live track gate
+        run: node --test plugin/bridges/live/choralim-track-gate.test.cjs
+
+      - name: Require more than 95% UI line coverage
+        working-directory: tests/ui
+        run: |
+          node - <<'JS'
+          const { covered, total, pct } = require("./.cache/coverage/coverage-summary.json").total.lines;
+          require("node:fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            `UI line coverage **${pct}%** (${covered} of ${total} lines)\n`);
+          if (!(total > 0 && covered * 100 > 95 * total)) {
+            throw new Error("UI line coverage must exceed 95%.");
+          }
+          JS
+
+      - name: Save UI coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-coverage
+          path: tests/ui/.cache/coverage/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
   native-build-and-test:
     name: Native DSP & Plugin Matrix (${{ matrix.name }})
+    needs: governance-and-docs
+    if: needs.governance-and-docs.outputs.native == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macOS Universal (arm64 + x86_64)
             os: macos-15
-            cmake_args: >-
-              -G Ninja
-              -DCMAKE_BUILD_TYPE=Release
-              -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-              -DCHORALIM_BUILD_TESTS=ON
+            variant: macos
           - name: Windows x64 (MSVC)
             os: windows-2022
-            cmake_args: >-
-              -G Ninja
-              -DCMAKE_BUILD_TYPE=Release
-              -DCHORALIM_BUILD_TESTS=ON
-              -DCHORALIM_ENABLE_ONNX=ON
-
+            variant: windows
     steps:
-      - name: Checkout repository (with submodules)
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-
-      - name: Set up MSVC x64 developer environment (cl.exe for Ninja)
-        if: ${{ runner.os == 'Windows' }}
-        uses: ilammy/msvc-dev-cmd@v1
+          persist-credentials: false
+      - uses: ./.github/actions/desktop
         with:
-          arch: x64
-
-      - name: Set up Python for offline transcription tests
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Ensure Ninja is installed (macOS)
-        if: ${{ runner.os == 'macOS' }}
-        shell: bash
-        run: |
-          if ! command -v ninja >/dev/null; then brew install ninja; fi
-          ninja --version
-
-      # msvc-dev-cmd puts Visual Studio's bundled Ninja on PATH; fall back to Chocolatey.
-      - name: Ensure Ninja is installed (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja --no-progress -y }
-          ninja --version
-
-      - name: Configure CMake
-        run: cmake -B build ${{ matrix.cmake_args }}
-
-      - name: Build Choralim Standalone, Plugins & Catch2 Tests
-        run: cmake --build build --parallel
-
-      - name: Run Catch2, real-time safety, WAV decoding and benchmark tests
-        run: python scripts/check_desktop.py build
-
-      - name: Save native test diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ctest-${{ runner.os }}
-          path: |
-            build/Testing/Temporary/*.log
-            build/Testing/desktop.xml
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Run Offline Golden-WAV Regression Gate (Choralim-Bench-Mini)
-        if: ${{ hashFiles('tests/fixtures/golden/suite.json', 'tests/fixtures/golden/**/*.wav') != '' }}
-        shell: bash
-        run: |
-          cli=build/choralim-cli
-          if [[ "$RUNNER_OS" == "Windows" ]]; then cli="$cli.exe"; fi
-          suite=tests/fixtures/golden
-          baseline=()
-          if [[ -f "$suite/baseline_metrics.json" ]]; then
-            baseline=(--baseline "$suite/baseline_metrics.json")
-          fi
-          python tests/bench/eval_golden_wav.py --cli "$cli" --suite "$suite" "${baseline[@]}"
-
+          variant: ${{ matrix.variant }}
+          compiler-cache: 'true'
       - name: Verify the desktop package, plug-ins and isolated helpers
         run: python scripts/package_preview.py build build/preview ci
 
-  core-isolation-check:
-    name: Pure Core C++20 Isolation (Zero JUCE, -Werror)
-    runs-on: ubuntu-latest
+  coverage:
+    name: Native coverage (Apple silicon)
+    needs: governance-and-docs
+    if: needs.governance-and-docs.outputs.native == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-
-      - name: Configure & Build Core + Tests Only
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check native coverage tools
         run: |
+          command -v ninja >/dev/null || brew install ninja
+          xcrun --find llvm-profdata
+          xcrun --find llvm-cov
+      - name: Reuse Apple silicon dependency sources
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/_deps/*-src
+            build/_deps/webview2
+          key: sources-v1-${{ runner.os }}-${{ runner.arch }}-apple-silicon-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/OnnxRuntime.cmake') }}
+      - name: Measure native code coverage
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+        run: python scripts/coverage.py
+      - name: Show native coverage in the run summary
+        if: always()
+        run: |
+          if [[ -f build/coverage/report/summary.md ]]; then
+            cat build/coverage/report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Save native coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-coverage
+          path: build/coverage/report/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Stage freshly downloaded sources for the next run
+        run: |
+          mkdir -p build/_deps
+          for src in build/coverage/_deps/*-src; do
+            if [[ -d "$src" ]]; then mv "$src" build/_deps/; fi
+          done
+
+  core-isolation-check:
+    name: ${{ matrix.name }}
+    needs: governance-and-docs
+    if: needs.governance-and-docs.outputs.native == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Pure Core C++20 Isolation (Zero JUCE, -Werror)
+            os: ubuntu-24.04
+            compiler: g++
+            rtsan: 'OFF'
+            werror: 'ON'
+          - name: RealtimeSanitizer (core and routing)
+            os: ubuntu-latest
+            compiler: clang++-21
+            rtsan: 'ON'
+            werror: 'OFF'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Cache Catch2
+        id: deps
+        uses: actions/cache@v6
+        with:
+          path: build-core/_deps/catch2-src
+          key: sources-v1-${{ runner.os }}-${{ runner.arch }}-core-${{ hashFiles('cmake/Dependencies.cmake') }}
+      - name: Install the Clang runtime if missing
+        if: matrix.rtsan == 'ON'
+        run: |
+          if ! test -f "$(clang++-21 -print-file-name=libclang_rt.rtsan-x86_64.a)"; then
+            sudo apt-get update && sudo apt-get install -y libclang-rt-21-dev
+          fi
+      - name: Configure & Build Core + Tests Only
+        env:
+          CXX: ${{ matrix.compiler }}
+          RTSAN: ${{ matrix.rtsan }}
+        run: |
+          if ! command -v ninja >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ninja-build
+          fi
           cmake -B build-core -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.deps.outputs.cache-hit == 'true' && 'ON' || 'OFF' }} \
             -DCHORALIM_BUILD_APP=OFF \
             -DCHORALIM_BUILD_PLUGIN=OFF \
             -DCHORALIM_BUILD_HOST=ON \
             -DCHORALIM_BUILD_TESTS=ON \
-            -DCHORALIM_WARNINGS_AS_ERRORS=ON
-          cmake --build build-core --parallel
-          ctest --test-dir build-core --output-on-failure --no-tests=error
+            -DCHORALIM_ENABLE_RTSAN="$RTSAN" \
+            -DCHORALIM_WARNINGS_AS_ERRORS=${{ matrix.werror }}
+          if [[ "$RTSAN" == ON ]]; then
+            # The CMake helper otherwise warns and silently skips instrumentation.
+            grep -q '^CHORALIM_HAVE_RTSAN:INTERNAL=1$' build-core/CMakeCache.txt
+            cmake --build build-core --parallel --target choralim-core-tests choralim-routing-tests
+            ctest --test-dir build-core --output-on-failure --no-tests=error -R '^(core|routing)[.]'
+          else
+            cmake --build build-core --parallel
+            ctest --test-dir build-core --output-on-failure --no-tests=error
+          fi

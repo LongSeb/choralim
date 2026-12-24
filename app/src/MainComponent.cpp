@@ -265,6 +265,10 @@ MainComponent::MainComponent()
                                               completion(response);
                                               return;
                                           }
+                                          if (!args.isEmpty() && args[0]["action"] == "tabPlugin") {
+                                              tabPlugin(args[0], std::move(completion));
+                                              return;
+                                          }
                                           const auto status = engine_.getDeviceStatus();
                                           const auto* device = engine_.getDeviceManager().getCurrentAudioDevice();
                                           const bool output = status.isOpen && device != nullptr &&
@@ -395,6 +399,12 @@ void MainComponent::timerCallback()
         }
     }
     if (timerTicks_ % kCalibrationEmitDivider == 0) {
+        if (take_.rendering()) {
+            const auto* output = engine_.getDeviceManager().getCurrentAudioDevice();
+            if (output == nullptr || output->getActiveOutputChannels().isZero() ||
+                calibrationSession().getSnapshot().active)
+                take_.pausePractice();
+        }
         const auto event = take_.tick(webView_ != nullptr && pageLoaded_ && webView_->isShowing());
         if (!event.isVoid())
             webView_->emitEventIfBrowserIsVisible("take", event);
@@ -436,6 +446,68 @@ void MainComponent::finishExport(const juce::String& error, bool cancelled)
     savingSet_ = false;
     if (auto callback = std::exchange(exportCallback_, {}))
         callback(response);
+}
+
+void MainComponent::tabPlugin(const juce::var& request, ExportCallback done)
+{
+    const auto slot = request.getProperty("slot", {}).toString();
+    const auto operation = request.getProperty("operation", {}).toString();
+    const bool instrument = slot == "instrument";
+    const int takeId = take_.activeId();
+    auto finish = [this, instrument, takeId, done = std::move(done)](
+                      std::optional<juce::File> file, juce::String error = {}) {
+        try {
+            if (file) {
+                if (takeId != take_.activeId() || projectBusy())
+                    throw std::logic_error("Choose the sound again on the active take.");
+                take_.selectTabPlugin(instrument, *file);
+            }
+        } catch (const std::exception& e) {
+            error = juce::String::fromUTF8(e.what());
+        }
+        auto response = take_.state();
+        if (error.isNotEmpty()) response.getDynamicObject()->setProperty("error", error);
+        done(response);
+    };
+    if (!take_.ready() || choosingTabPlugin_ || exportCallback_ ||
+        (request.hasProperty("expectedTakeId") && static_cast<int>(request["expectedTakeId"]) != takeId) ||
+        (!instrument && slot != "effect"))
+        return finish({}, "Choose an active take and finish any open dialog first.");
+    if (operation == "clear") return finish(juce::File{});
+   #if CHORALIM_WITH_MONITOR
+    if (!instrument && operation == "monitor") {
+        const auto state = engine_.monitorPluginState();
+        if (state["status"] == "active" && !static_cast<bool>(state["bypassed"])) {
+            if (const auto* slots = state["slots"].getArray()) {
+                for (const auto& item : *slots)
+                    if (!static_cast<bool>(item["bypassed"]) && item["path"].toString().isNotEmpty())
+                        return finish(juce::File(item["path"].toString()));
+            }
+        }
+        return finish({}, "Enable a VST3 effect in Monitor first.");
+    }
+    if (operation != "choose") return finish({}, "Choose an instrument or effect.");
+   #if JUCE_WINDOWS
+    const auto root = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory)
+                          .getChildFile("Common Files/VST3");
+   #else
+    const juce::File root("/Library/Audio/Plug-Ins/VST3");
+   #endif
+    // The WebView can request a picker, but cannot supply a loadable file path.
+    tabChooser_ = std::make_unique<juce::FileChooser>(
+        instrument ? "Choose a VST3 instrument" : "Choose a VST3 effect", root, "*.vst3", true, false);
+    choosingTabPlugin_ = true;
+    using Browser = juce::FileBrowserComponent;
+    tabChooser_->launchAsync(Browser::openMode | Browser::canSelectFiles,
+        [this, finish = std::move(finish)](const juce::FileChooser& chooser) {
+            choosingTabPlugin_ = false;
+            const auto file = chooser.getResult();
+            if (file == juce::File{}) finish({});
+            else finish(file);
+        });
+   #else
+    finish({}, "This build does not include the VST3 host.");
+   #endif
 }
 
 void MainComponent::projectFile(const juce::var& request, ExportCallback completion)

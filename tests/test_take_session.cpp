@@ -1271,3 +1271,111 @@ TEST_CASE("Video labels follow the inferred position through edits and undo", "[
     const auto muted = send(R"({"action":"technique","id":1,"technique":"x"})");
     CHECK_FALSE(muted["notes"][0].hasProperty("finger"));
 }
+
+TEST_CASE("Practice playback keeps the original project clock across modes and edits", "[take][practice]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    transport.setDeviceSampleRate(48000);
+    ca::TakeProject take;
+    take.sampleRate = 44100;
+    take.samples.assign(44100, .25f);
+    take.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    session.openProject(take, "Practice");
+    const auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(juce::String(json)), {}, 48000, true);
+    };
+    const auto wait = [&] {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (session.rendering() && std::chrono::steady_clock::now() < limit) {
+            session.tick(false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        REQUIRE_FALSE(session.rendering());
+        REQUIRE(session.state()["error"].toString().isEmpty());
+    };
+    CHECK(session.state()["playback"]["mode"].toString() == "original");
+    CHECK(send(R"({"action":"playback","mode":"invalid"})")["error"].toString().isNotEmpty());
+    CHECK(send(R"({"action":"playback","speed":2})")["error"].toString().isNotEmpty());
+    CHECK(send(R"({"action":"playback","synthGain":-1})")["error"].toString().isNotEmpty());
+    CHECK(send(R"({"action":"playback","loopStart":0.9,"loopEnd":0.2})")["error"].toString().isNotEmpty());
+    REQUIRE(send(R"({"action":"playback","mode":"synthesized"})")["error"].toString().isEmpty());
+    CHECK(send(R"({"action":"play"})")["error"].toString().isNotEmpty());
+    REQUIRE(send(R"({"action":"insert","onsetSec":0,"offsetSec":0.4,"stringNumber":1,"fret":0})")["notes"].size() == 1);
+    const auto play = send(R"({"action":"play"})");
+    REQUIRE(static_cast<bool>(play["playback"]["rendering"]));
+    wait();
+    REQUIRE(transport.isPlaying());
+    std::vector<float> left(4800), right(4800);
+    const auto read = [&] {
+        std::fill(left.begin(), left.end(), 0.f);
+        std::fill(right.begin(), right.end(), 0.f);
+        transport.processPlayback(left.data(), right.data(), left.size(), 48000);
+    };
+    read();
+    REQUIRE(std::ranges::any_of(left, [](float v) { return std::abs(v) > .001f; }));
+    CHECK(std::abs(transport.positionSeconds() - .1) < .0001);
+    auto edit = request("edit");
+    auto& fields = *edit.getDynamicObject();
+    fields.setProperty("id", session.state()["notes"][0]["id"]);
+    fields.setProperty("stringNumber", 1);
+    fields.setProperty("fret", 3);
+    send(R"({"action":"pause"})");
+    REQUIRE(session.command(edit, {}, 48000, true)["error"].toString().isEmpty());
+    REQUIRE(static_cast<bool>(send(R"({"action":"play"})")["playback"]["rendering"]));
+    wait();
+    send(R"({"action":"pause"})");
+    REQUIRE(send(R"({"action":"playback","mode":"both","originalGain":0.4,"synthGain":0,"speed":0.75,"loopStart":0.1,"loopEnd":0.2})")["error"].toString().isEmpty());
+    send(R"({"action":"play"})");
+    wait();
+    read();
+    CHECK(std::abs(left[2400] - .1f) < .001f);
+    read();
+    CHECK(std::abs(transport.positionSeconds() - .15) < .0001);
+    send(R"({"action":"pause"})");
+    const auto saved = session.snapshotForProject();
+    CHECK(saved.samples == take.samples);
+    CHECK(saved.sampleRate == take.sampleRate);
+    REQUIRE(send(R"({"action":"playback","mode":"original","speed":1,"loopStart":0,"loopEnd":0,"originalGain":1})")["error"].toString().isEmpty());
+    REQUIRE(static_cast<bool>(send(R"({"action":"play"})")["playing"]));
+    read();
+    CHECK(left[2400] == .25f);
+    CHECK_FALSE(session.rendering());
+}
+
+TEST_CASE("A 171-event project keeps every timestamp after playback on a different device clock", "[take][practice]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    ca::TakeProject input;
+    input.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    input.sampleRate = 44100;
+    input.samples.resize(44100 * 10);
+    for (int i = 0; i < 171; ++i) {
+        auto& marker = input.notes.emplace_back();
+        marker.id = i + 1;
+        marker.position = cc::TabPosition{1, 0};
+        marker.original = {1, 0, 1.0};
+        marker.technique = "x";
+        marker.onsetSec = (i * 2441.0 + 1) / input.sampleRate;
+        marker.offsetSec = marker.onsetSec + .04;
+    }
+    juce::TemporaryFile temp(".choralim");
+    REQUIRE(input.write(temp.getFile()).wasOk());
+    transport.setDeviceSampleRate(48000);
+    session.openProject(ca::TakeProject::read(temp.getFile()), "Timing");
+    REQUIRE(static_cast<bool>(session.command(request("play"), {}, 48000, true)["playing"]));
+    std::array<float, 480> buffer{};
+    for (int i = 0; i < 1000; ++i)
+        transport.processPlayback(buffer.data(), nullptr, buffer.size(), 48000);
+    CHECK_FALSE(transport.isPlaying());
+    CHECK_FALSE(session.projectDirty());
+    const auto saved = session.snapshotForProject();
+    CHECK(saved.sampleRate == 44100);
+    REQUIRE(saved.notes.size() == input.notes.size());
+    for (std::size_t i = 0; i < saved.notes.size(); ++i) {
+        CHECK(saved.notes[i].id == input.notes[i].id);
+        CHECK(saved.notes[i].onsetSec == input.notes[i].onsetSec);
+        CHECK(saved.notes[i].offsetSec == input.notes[i].offsetSec);
+    }
+}

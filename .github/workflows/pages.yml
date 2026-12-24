@@ -4,15 +4,17 @@ on:
   push:
     branches: [main]
     paths:
-      - "docs/**"
+      - "docs/index.html"
+      - "docs/styles.css"
+      - "docs/script.js"
+      - "docs/assets/**"
       - "prototype/**"
+      - ".github/ci/check-web.cjs"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -21,9 +23,20 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout site files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /docs/index.html
+            /docs/styles.css
+            /docs/script.js
+            /docs/assets/
+            /prototype/
+            /.github/ci/check-web.cjs
 
       - name: Assemble the product page and browser demo
         run: |
@@ -38,19 +51,24 @@ jobs:
               -e 's|"styles.css"|"docs/styles.css"|g' \
               -e 's|"script.js"|"docs/script.js"|g' \
               docs/index.html > _site/index.html
+          node .github/ci/check-web.cjs _site
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: build
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

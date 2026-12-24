@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.0-alpha.1] · 2026-12-24
+
+- Added Original, Synthesized and Both playback with separate levels, a built-in virtual guitar, an isolated VST3 instrument and effect, pitch-compensated speed and A/B looping.
+- Adapted playback to the device sample rate while preserving the source clock, dry audio and note positions.
+- Added audio and video import, camera takes, local hand tracking on Apple silicon, editable fret maps, bend traces and customizable workspaces.
+- Improved absolute fret estimates and detection of bends masked by sustained notes. Fixed an overlay style that blocked editing on the virtual fretboard.
+- Added stereo monitored take playback, optional DAW inserts and experimental per-track helpers for Live and FL Studio.
+- Redesigned the product site around the real editor and added UI and native coverage reporting, compiler caching and shared release checks.
+
+See the [release notes and platform limits](docs/releases/v0.3.0-alpha.1.md).
+
 ## [0.2.0-alpha.2] · 2026-12-16
 
 The first downloadable studio preview includes a new Choralim app icon, matching studio and site branding, and portable desktop builds.

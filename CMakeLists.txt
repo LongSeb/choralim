@@ -22,7 +22,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 
 project(Choralim
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Guitar transcription and tablature studio"
     HOMEPAGE_URL "https://github.com/LongSeb/choralim"
     LANGUAGES C CXX)

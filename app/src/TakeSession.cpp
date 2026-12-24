@@ -138,6 +138,7 @@ void TakeSession::selectTake(int id)
         slot.key() = takeId_;
         alternates_.insert(std::move(slot));
     }
+    practice_.reset();
     takeId_ = id;
     phase_ = id == 0 ? Phase::empty : Phase::ready;
     error_.clear();
@@ -434,8 +435,16 @@ void TakeSession::transcribe(std::vector<float> side)
     }
 }
 
+void TakeSession::selectTabPlugin(bool instrument, const juce::File& file)
+{
+    if (!ready()) throw std::logic_error("Choose a ready take first.");
+    practice_.selectPlugin(instrument, file);
+    ++revision_;
+}
+
 void TakeSession::advance()
 {
+    if (practice_.advance()) ++revision_;
     // Includes capture stopping at the time limit or on a device change.
     if (recording() && !transport_.isRecording()) {
         transport_.stopRecording();
@@ -480,7 +489,8 @@ juce::var TakeSession::command(const juce::var& request, const core::Calibration
         // A long song can have thousands of notes. Transport-only changes must
         // not serialize that whole score on every click or play/pause.
         const bool playheadOnly = revision_ == publishedRevision_ && phase_ == Phase::ready &&
-            (action == "seek" || action == "play" || action == "pause");
+            (action == "seek" || action == "play" || action == "pause" || action == "playback" ||
+             (action == "get" && practice_.rendering()));
         const int inserted = apply(request, calibration, inputRate, outputAvailable);
         publishedRevision_ = revision_;
         wasPlaying_ = transport_.isPlaying();
@@ -546,6 +556,7 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
     } else if (action == "clear") {
         takeId_ = 0;
         transport_.clear();
+        practice_.reset();
         video_.reset();
         result_.reset();
         projectDirty_ = false;
@@ -560,18 +571,16 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         return 0;
     } else if (phase_ == Phase::empty) {
         throw std::logic_error("Record a take first.");
+    } else if (action == "playback" && ready()) {
+        practice_.configure(request);
     } else if (action == "play") {
         if (!outputAvailable)
             throw std::logic_error("Select an audio output to play this take.");
         if (calibration.active)
             throw std::logic_error("Finish calibration before playing the take.");
-        const auto pos = transport_.positionSeconds();
-        if (!transport_.play(pos >= transport_.durationSeconds() ? 0.0 : pos)) {
-            const auto problem = transport_.error();
-            throw std::runtime_error(problem.empty() ? "Check the playback sample rate." : problem);
-        }
+        practice_.play(result_ ? &result_->tab : nullptr, profile_);
     } else if (action == "pause" || action == "stop") {
-        transport_.pause();
+        practice_.pause();
     } else if (action == "seek") {
         transport_.seek(std::clamp(numeric(request.getProperty("seconds", {})), 0.0, transport_.durationSeconds()));
     } else if (action == "section" && result_) {
@@ -653,8 +662,10 @@ int TakeSession::apply(const juce::var& request, const core::CalibrationSnapshot
         } else {
             throw std::invalid_argument("Unknown take command.");
         }
-        if (action != "copy")
+        if (action != "copy") {
+            practice_.invalidate(false);
             projectDirty_ = true;
+        }
     } else {
         throw std::logic_error("Retry transcription or discard the take.");
     }
@@ -686,6 +697,7 @@ void TakeSession::syncTimeline(const core::TimelineEditResult& edit, Rollback ro
         const auto problem = transport_.error();
         throw std::runtime_error(problem.empty() ? "Could not apply this edit to the take audio." : problem);
     }
+    practice_.invalidate(true);
     result_->waveform = waveformPeaks(transport_);
 }
 
@@ -795,8 +807,10 @@ juce::var TakeSession::state(bool full) const
         }
     }
     obj.setProperty("playing", transport_.isPlaying());
+    obj.setProperty("playback", practice_.state());
     obj.setProperty("wetPlayback", transport_.hasWetPlayback());
-    obj.setProperty("error", error_.isEmpty() ? shell::toJuceString(transport_.error()) : error_);
+    const auto problem = error_.isEmpty() ? shell::toJuceString(transport_.error()) : error_;
+    obj.setProperty("error", practice_.error.isNotEmpty() ? practice_.error : problem);
     obj.setProperty("canUndo", result_ && result_->tab.canUndo());
     obj.setProperty("canRedo", result_ && result_->tab.canRedo());
     obj.setProperty("clipboardSeconds", result_ ? result_->tab.clipboardSeconds() : 0.0);

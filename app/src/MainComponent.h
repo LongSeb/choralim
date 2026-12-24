@@ -59,6 +59,7 @@ private:
     void revealWebView();
     void saveSettings();
     using ExportCallback = std::function<void(juce::var)>;
+    void tabPlugin(const juce::var& request, ExportCallback done);
     void projectFile(const juce::var& request, ExportCallback completion);
     void exportTake(const juce::var& request, ExportCallback completion);
     void finishExport(const juce::String& error, bool cancelled = false);
@@ -79,6 +80,8 @@ private:
    #if CHORALIM_WITH_MONITOR
     std::unique_ptr<PluginPicker> pluginPicker_ = std::make_unique<PluginPicker>(engine_);
    #endif
+    bool choosingTabPlugin_ = false;
+    std::unique_ptr<juce::FileChooser> tabChooser_;
     std::unique_ptr<juce::FileChooser> exportChooser_;
     ExportCallback exportCallback_;
     std::future<juce::Result> exportJob_;

@@ -68,6 +68,9 @@ add_executable(choralim-core-tests
     test_technique_detection.cpp
     test_fretboard_solver.cpp
     test_tab_document.cpp
+    test_core_edges.cpp
+    test_profile_coverage.cpp
+    test_fret_reliability.cpp
     test_score_pdf.cpp
 )
 
@@ -190,6 +193,10 @@ if(CHORALIM_BUILD_PLUGIN)
         test_take_project.cpp
         test_studio_score.cpp
         ../app/src/TakeSession.cpp
+        ../app/src/PracticePlayback.cpp
+        ../app/src/TabPluginRender.cpp
+        test_tab_guitar.cpp
+        test_practice_speed.cpp
         test_take_session.cpp
         test_audio_import.cpp
         test_neck_motion.cpp
@@ -209,7 +216,8 @@ if(CHORALIM_BUILD_PLUGIN)
             CONTENT "constexpr auto workerPath = \"$<TARGET_FILE:choralim-plugin-host>\";\nconstexpr auto scannerPath = \"$<TARGET_FILE:choralim-scanner>\";\n")
         add_dependencies(choralim-plugin-tests choralim-scanner choralim-plugin-host)
         target_include_directories(choralim-plugin-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
-        target_sources(choralim-plugin-tests PRIVATE test_monitor_worker.cpp ../app/src/MonitorHostClient.cpp)
+        include(HostFixture.cmake)
+        target_sources(choralim-plugin-tests PRIVATE test_monitor_worker.cpp test_tab_plugins.cpp ../app/src/MonitorHostClient.cpp)
         target_compile_definitions(choralim-plugin-tests PRIVATE CHORALIM_WITH_MONITOR=1)
         # MonitorHostClient finds the helper beside the test binary. Refresh it even when
         # only the worker changed, so its benchmark and the direct IPC tests use the same build.

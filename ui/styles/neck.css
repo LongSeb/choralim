@@ -86,7 +86,7 @@
   outline-offset: -2px;
 }
 
-.neck-grid {
+svg.neck-grid {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -94,17 +94,17 @@
   pointer-events: none;
   filter: drop-shadow(0 0 1px var(--bg-void));
 }
-.neck-grid line { stroke: var(--ink-primary); stroke-width: 1; }
-.neck-grid .neck-string { stroke-opacity: 0.55; }
-.neck-grid .neck-edge { stroke: var(--accent-primary); stroke-width: 1.5; }
-.neck-grid circle { stroke: var(--bg-void); fill: var(--accent-primary); }
-.neck-grid .neck-grip {
+svg.neck-grid line { stroke: var(--ink-primary); stroke-width: 1; }
+svg.neck-grid .neck-string { stroke-opacity: 0.55; }
+svg.neck-grid .neck-edge { stroke: var(--accent-primary); stroke-width: 1.5; }
+svg.neck-grid circle { stroke: var(--bg-void); fill: var(--accent-primary); }
+svg.neck-grid .neck-grip {
   transform: translate(-2.5px, -2.5px);
   stroke: var(--bg-void);
   fill: var(--ink-primary);
 }
-.neck-grid line.is-selected { stroke: var(--accent-primary); stroke-width: 3; }
-.neck-grid .neck-grip.is-selected { fill: var(--accent-primary); }
+svg.neck-grid line.is-selected { stroke: var(--accent-primary); stroke-width: 3; }
+svg.neck-grid .neck-grip.is-selected { fill: var(--accent-primary); }
 .neck-preview { opacity: .65; }
 .neck-preview circle { r: 2px; }
 .neck-forget, .neck-detect {

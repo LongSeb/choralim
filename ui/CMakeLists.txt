@@ -23,6 +23,8 @@ juce_add_binary_data(ChoralimWebUI
         src/performance.js
         src/webcamera.js
         src/media.js
+        src/playback.js
+        styles/playback.css
         styles/media.css
         styles/workspaces.css
         styles/performance.css

@@ -2,9 +2,14 @@
   "name": "choralim-webview-tests",
   "private": true,
   "scripts": {
-    "test": "node --test bridge.test.cjs monitor.test.cjs fretboard.test.cjs tabmap.test.cjs media.test.cjs performance.test.cjs hand.test.cjs neck.test.cjs neckDetection.test.cjs workspaces.test.cjs webcamera.test.cjs insert.test.cjs"
+    "test": "node --test",
+    "coverage": "node coverage.cjs"
   },
   "devDependencies": {
+    "istanbul-lib-coverage": "3.2.2",
+    "istanbul-lib-instrument": "6.0.3",
+    "istanbul-lib-report": "3.0.1",
+    "istanbul-reports": "3.2.0",
     "jsdom": "26.1.0"
   }
 }

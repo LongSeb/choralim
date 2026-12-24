@@ -752,10 +752,62 @@ void checkHeldContacts(NoteObservation& note, std::span<const FretHint* const> f
     if (supported) note.hand.contacts = stable;
 }
 
+struct AlignedHand {
+    double centre = 0, strength = 0;
+    bool reviewed = false;
+    bool outside = false;
+    int vote = 0;
+};
+
+// Compare the projection with every legal stop, never with the solver's
+// preferred string. Otherwise we'd reject exactly the useful ambiguities.
+void checkProjection(AlignedHand& hand, const NoteObservation& note, const GuitarProfile& profile,
+                     const SolverOptions& options)
+{
+    const auto& tips = note.hand.contacts;
+    hand.reviewed = std::ranges::any_of(tips, [&](const auto& tip) {
+        return tip.stringConfidence >= .6 && tip.stringNumber >= 1
+            && tip.stringNumber <= profile.instrument.stringCount;
+    });
+    const bool direct = note.hand.confidence >= .5
+        || std::ranges::any_of(tips, [](const auto& tip) { return tip.confidence >= .35; });
+    if (!direct && hand.strength == 0) return;
+
+    bool open = false, reachable = false;
+    const auto centre = hand.strength > 0 ? hand.centre : note.hand.centre;
+    const bool region = hand.strength > 0 || note.hand.confidence > 0;
+    const double tolerance = (options.pitchToleranceCents + 1e-9) / 100;
+    for (const auto& string : profile.strings) {
+        const double hz = string.calibrated ? string.f0Hz : string.targetHz;
+        const double pitch = 12 * (std::log2(note.pitchHz) - std::log2(hz));
+        // Include both candidates at the solver's half-semitone boundary.
+        open |= std::abs(pitch) <= tolerance;
+        const int first = std::max(1, static_cast<int>(std::ceil(pitch - tolerance)));
+        const int last = std::min(options.maxFret, static_cast<int>(std::floor(pitch + tolerance)));
+        for (int fret = first; fret <= last; ++fret) {
+            // Allow the full hand span or any tip within the solver's contact
+            // radius. Projected string lanes alone can't rule out a position.
+            reachable |= (region && std::abs(centre - fret) <= 2.5)
+                || std::ranges::any_of(tips, [fret](const auto& tip) {
+                    return tip.confidence > 0 && std::abs(tip.fret - fret) <= 2;
+                });
+        }
+    }
+    hand.outside = !reachable;
+    // Open strings can sound anywhere. Interpolations, bends and unseen
+    // fingers also say little about the accuracy of the camera map.
+    if (direct && !hand.reviewed && !open && note.bendSemitones == 0)
+        hand.vote = reachable ? 1 : -1;
+}
+
+} // namespace
+
+namespace detail {
+
 // Align observations to attacks. Never carry finger contacts across gaps.
 // The strongest local sample bounds confidence regardless of camera frame rate.
 void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> hints,
-                    double duration, bool leadOnly)
+                    double duration, bool leadOnly, const GuitarProfile& profile, const SolverOptions& options)
 {
     if (hints.empty() || notes.empty())
         return;
@@ -770,8 +822,11 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
 
     constexpr double radius = 0.12;
     constexpr double fullWeightSec = 0.06;
+    std::vector<AlignedHand> hands(notes.size());
     auto first = timeline.begin();
-    for (auto& note : notes) {
+    for (std::size_t n = 0; n < notes.size(); ++n) {
+        auto& note = notes[n];
+        auto& hand = hands[n];
         while (first != timeline.end() && (*first)->timeSec <= note.onsetSec - radius)
             ++first;
 
@@ -818,7 +873,7 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
             // is clear. Suppress it when the tracked region is unstable.
             const auto centre = sum / weight;
             if (sumSquares / weight - centre * centre <= 4.0)
-                applyHandPosition(note, centre, strongest);
+                hand = {centre, strongest};
         } else if (leadOnly && weight == 0 && first != timeline.begin() && first != timeline.end()) {
             // During a short occlusion, two agreeing hand detections can
             // still distinguish an open string from a nearby fretted note.
@@ -827,8 +882,7 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
             const auto& right = **first;
             if (right.timeSec - left.timeSec <= 0.45 && std::abs(right.fret - left.fret) <= 2
                 && trackedHand(left) && trackedHand(right))
-                applyHandPosition(note, (left.fret + right.fret) / 2,
-                                  (left.confidence + right.confidence) / 2);
+                hand = {(left.fret + right.fret) / 2, (left.confidence + right.confidence) / 2};
         }
         if (hasContacts) {
             for (std::size_t i = 0; i < fingers.size(); ++i)
@@ -840,8 +894,41 @@ void alignFretHints(std::span<NoteObservation> notes, std::span<const FretHint> 
             if (sumSquares / weight - centre * centre <= 4.0)
                 note.hand = {centre, strongest};
         }
+        checkProjection(hand, note, profile, options);
+        // One chord can have several pitches behind a single visible finger.
+        if ((n && note.onsetSec - notes[n - 1].onsetSec <= options.chordOnsetToleranceSec)
+            || (n + 1 < notes.size() && notes[n + 1].onsetSec - note.onsetSec <= options.chordOnsetToleranceSec))
+            hand.vote = 0;
+    }
+
+    // A shifted grid can coincide with an occasional alternate string.
+    // Require at least three independent misses and 75% disagreement
+    // nearby. A camera cut mustn't invalidate another section of the take.
+    constexpr double neighbourhood = 2.0;
+    std::size_t left = 0, right = 0, hits = 0, misses = 0;
+    for (std::size_t n = 0; n < notes.size(); ++n) {
+        auto& note = notes[n];
+        while (right < notes.size() && notes[right].onsetSec <= note.onsetSec + neighbourhood) {
+            const auto vote = hands[right++].vote;
+            hits += vote > 0;
+            misses += vote < 0;
+        }
+        while (notes[left].onsetSec < note.onsetSec - neighbourhood) {
+            const auto vote = hands[left++].vote;
+            hits -= vote > 0;
+            misses -= vote < 0;
+        }
+        const auto& hand = hands[n];
+        if (hand.outside || (!hand.reviewed && misses >= 3 && misses >= 3 * hits))
+            note.hand = {};
+        else if (hand.strength > 0 && !note.fretPrior)
+            applyHandPosition(note, hand.centre, hand.strength);
     }
 }
+
+} // namespace detail
+
+namespace {
 
 // Two strongly identified fretted neighbours can establish a local hand
 // position. Leave a compatible melody note to the solver without pulling
@@ -1133,7 +1220,7 @@ Transcription transcribeGuitar(std::span<const float> mono48k, const GuitarProfi
             options.inharmonicityWeight = 2.0;
             options.maxEvidencePenalty = 4.0;
         }
-        alignFretHints(playable, hints, duration, leadOnly);
+        detail::alignFretHints(playable, hints, duration, leadOnly, profile, options);
         result.notes = solveFretboard(playable, inferred ? *inferred : profile, options);
     }
     return result;

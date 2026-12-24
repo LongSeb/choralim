@@ -3,115 +3,177 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Choralim — Turn your guitar playing into editable tab</title>
-  <meta name="description" content="Record guitar, edit the fingering and print your tab. Download the open-source Choralim alpha for Windows x64 or Mac with Apple silicon, or play the browser demo.">
+  <title>Choralim — Guitar transcription and tab editor for Mac and Windows</title>
+  <meta name="description" content="Turn a guitar recording or video into editable tablature. Compare the notes with your take, change the fingering and print a part. Try Choralim, an open-source desktop studio.">
   <link rel="canonical" href="https://longseb.github.io/choralim/">
-  <meta property="og:title" content="Choralim — Your take, in guitar tab">
-  <meta property="og:description" content="Turn a guitar recording into editable tab on Windows or Mac. Try a real take in the browser or download the desktop alpha.">
+  <meta property="og:title" content="Choralim — Your guitar, in tablature">
+  <meta property="og:description" content="Record guitar, check the tab by ear and print the part. Try a real take in your browser or download the open-source desktop alpha.">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://longseb.github.io/choralim/">
   <meta property="og:image" content="https://longseb.github.io/choralim/docs/assets/hero-rig.jpg">
-  <meta property="og:image:alt" content="A flame-maple electric guitar in deep purple">
+  <meta property="og:image:alt" content="A close view of a flame-maple electric guitar in deep purple">
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&amp;family=Inter+Tight:wght@500;600&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <script defer src="script.js"></script>
 </head>
 <body id="top">
-  <a class="skip" href="#interactive-demo">Skip to guitar demo</a>
+  <a class="skip" href="#overview">Skip to content</a>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 20 20"><path d="M4 16 16 4M5 4h11v11"/></symbol>
+    <symbol id="download" viewBox="0 0 20 20"><path d="M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4"/></symbol>
+    <symbol id="enlarge" viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></symbol>
+    <symbol id="brand" viewBox="0 0 32 32">
+      <path d="M25.192 6.808A13 13 0 1 0 25.192 25.192L21.303 21.303A7.5 7.5 0 1 1 21.303 10.697ZM8 15V17H29V15Z"/>
+      <circle class="contact" cx="16" cy="16" r="3.75"/>
+    </symbol>
+  </svg>
   <header class="wrap">
-    <a href="#top" class="wordmark">
-      <img src="assets/mark.svg" width="32" height="32" alt="">Choralim
-    </a>
+    <a href="#top" class="wordmark"><svg aria-hidden="true"><use href="#brand"/></svg>Choralim</a>
     <nav aria-label="Main">
-      <a href="#interactive-demo">Play a take</a>
+      <a href="#features">Studio</a>
+      <a href="#interactive-demo">Example</a>
       <a href="#calibration">Tuning</a>
-      <a href="#releases">Setup</a>
+      <a href="#releases">Download</a>
     </nav>
     <div class="tools">
       <label class="theme">
-        <span aria-hidden="true"></span>
-        <select id="themeSelect" aria-label="Theme">
+        <select id="themeSelect" aria-label="Color theme">
           <option value="obsidian-amber">Amber</option>
           <option value="royal-purple">Purple</option>
         </select>
       </label>
-      <a href="https://github.com/LongSeb/choralim">GitHub ↗</a>
+      <a class="inline" href="https://github.com/LongSeb/choralim">GitHub <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
     </div>
   </header>
   <main>
-    <section id="overview" class="hero">
-      <img src="assets/hero-rig.jpg" width="1344" height="756" fetchpriority="high" alt="">
+    <section id="overview" class="hero" aria-labelledby="title">
+      <img class="instrument" src="assets/hero-rig.jpg" width="1344" height="756" fetchpriority="high" alt="">
       <div class="wrap">
-        <p class="label">Open-source guitar transcription</p>
-        <h1>Your take,<br>in guitar tab.</h1>
-        <p class="lead">Record with a mic or plug into an interface. Choralim drafts the tab on your computer. Listen back, adjust the fingering and print the part.</p>
+        <p class="label"><span class="harmonic" aria-hidden="true"></span>Guitar transcription studio</p>
+        <h1 id="title">Your guitar,<br><em>in tablature<span>.</span></em></h1>
+        <p class="lead">Record a take or import a video. Choralim drafts the tab on your computer. Check it by ear, change the fingering and print the part.</p>
         <div class="actions">
-          <a class="primary" href="https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2">Download alpha
-            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none"><path d="M9 1v11M4 7l5 5 5-5M2 13v3h14v-3" stroke="currentColor" stroke-width="1.6"/></svg>
+          <a class="primary" href="#releases">Download alpha <svg class="icon" aria-hidden="true"><use href="#download"/></svg></a>
+          <a class="inline" href="#interactive-demo">
+            Try the tab
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v15m-6-6 6 6 6-6"/></svg>
           </a>
-          <a href="../prototype/index.html#record">Try the browser demo</a>
         </div>
-        <p class="mono platforms">Windows x64 · macOS on Apple silicon</p>
+        <p class="platforms mono">macOS &amp; Windows <span>/</span> Open source</p>
       </div>
     </section>
 
-    <section class="wrap demo" id="interactive-demo" aria-labelledby="take-title">
-      <div class="transport">
-        <audio id="recording" preload="metadata" src="assets/guitarset-phrase.wav"></audio>
-        <button type="button" id="playPhraseBtn" aria-label="Play recording">
-          <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" fill="currentColor">
-            <path class="play" d="M5 2.5 20 11 5 19.5Z"/><path class="pause" d="M5 4h4v14H5z M13 4h4v14h-4z"/>
-          </svg>
-        </button>
-        <div class="track">
-          <h2 id="take-title">A short line in D</h2>
-          <span class="mono">Acoustic mic · E standard</span>
-        </div>
-        <label class="wave">
-          <svg id="peaks" viewBox="0 0 560 80" preserveAspectRatio="none" aria-hidden="true"></svg>
-          <input type="range" min="0" max="3.77" step="0.01" value="0" id="seek" aria-label="Seek recording">
-        </label>
-        <span id="time" class="mono">0.00 / 3.77 s</span>
-        <select id="rate" aria-label="Playback speed">
-          <option value="1">1×</option><option value=".75">0.75×</option><option value=".5">0.5×</option>
-        </select>
+    <section class="wrap studio" id="features" aria-label="Desktop studio tour">
+      <div class="switches" role="group" aria-label="Studio views">
+        <button type="button" aria-pressed="true" aria-controls="tablature"><span class="mono">01</span>Tablature</button>
+        <button type="button" aria-pressed="false" aria-controls="split-view"><span class="mono">02</span>Split view</button>
+        <button type="button" aria-pressed="false" aria-controls="calibrate"><span class="mono">03</span>Calibration</button>
+        <button type="button" class="inline" id="expand"><svg class="icon" aria-hidden="true"><use href="#enlarge"/></svg>Enlarge</button>
       </div>
-      <div class="editor">
-        <div>
-          <div id="staff" role="img" aria-label="Guitar tab for A, D, E, A, E, D, F, F sharp, D"></div>
+      <figure id="tablature">
+        <a class="screen" href="assets/site/studio-hero.webp" aria-label="Enlarge the tablature editor">
+          <img src="assets/site/studio-hero.webp" alt="In the tab editor, the selected E4 sits at fret 5 on the B string. Rings on the fretboard mark alternative positions." width="2520" height="1575">
+        </a>
+        <figcaption>
+          <h2>Hear the notes<br><em>you move.</em></h2>
+          <div>
+            <p>Choose <strong>Original</strong> to hear the take, <strong>Synthesized</strong> to play your edited tab on a virtual guitar, or <strong>Both</strong> to catch a note that lands too early.</p>
+            <p>Loop the phrase, slow it down and adjust each level separately. In <strong>Mix &amp; VST3</strong>, choose an instrument or add an effect to the virtual guitar.</p>
+            <a class="inline" href="#interactive-demo">Try a fingering change ↓</a>
+          </div>
+        </figcaption>
+      </figure>
+      <figure id="split-view">
+        <a class="screen" href="assets/site/studio-tab.webp" aria-label="Enlarge the split view">
+          <img src="assets/site/studio-tab.webp" loading="lazy" alt="Royal Purple split view with the waveform and tab on the left and a pitch trace on the right" width="2520" height="1575">
+        </a>
+        <figcaption>
+          <h2>One note.<br><em>Three ways to see it.</em></h2>
+          <div>
+            <p>Follow the pitch trace next to the tab. The fretboard below shows how the same E can fall under your fingers on different strings.</p>
+            <p>Importing a performance video? Experimental hand tracking on Apple silicon follows your fretting hand locally to help choose the string and fret.</p>
+            <a class="inline" href="https://github.com/LongSeb/choralim/blob/main/docs/qa/HAND_TRACKING.md">Video transcription guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+          </div>
+        </figcaption>
+      </figure>
+      <figure id="calibrate">
+        <a class="screen" href="assets/site/studio-calibration.webp" aria-label="Enlarge the calibration workspace">
+          <img src="assets/site/studio-calibration.webp" loading="lazy" alt="Choralim tuner and per-string guitar calibration" width="2520" height="1575">
+        </a>
+        <figcaption>
+          <h2>Start with<br><em>your strings.</em></h2>
+          <div>
+            <p>Set a tuning for six or seven strings. Use the chromatic tuner, mute the strings for a noise check, then pluck each open string as prompted.</p>
+            <p>Save the profile for that guitar and tuning. Changing pickups or moving a microphone can change what Choralim hears.</p>
+            <a class="inline" href="#calibration">Try the reference tones ↓</a>
+          </div>
+        </figcaption>
+      </figure>
+      <dialog aria-label="Enlarged studio view">
+        <form method="dialog"><button aria-label="Close enlarged view"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3l14 14M3 17 17 3"/></svg></button></form>
+        <div tabindex="0" aria-label="Scroll to inspect the screenshot" role="region"></div>
+      </dialog>
+    </section>
+
+    <section id="interactive-demo" class="band" aria-labelledby="take-title">
+      <div class="wrap">
+        <p class="label"><span class="harmonic" aria-hidden="true"></span>Interactive transcription</p>
+        <h2 id="take-title">One pitch, <em>two positions.</em></h2>
+        <p class="intro">Listen for the highlighted F♯. The guitarist played it at fret 7 on the B string. Try the same pitch on G and save your version of the tab.</p>
+        <noscript><p>Enable JavaScript to change the fingering, or <a href="assets/guitarset-phrase.wav">listen to the original take</a>.</p></noscript>
+        <div class="console">
+          <div class="transport">
+            <audio id="recording" preload="metadata" src="assets/guitarset-phrase.wav"></audio>
+            <button type="button" id="playPhraseBtn" aria-label="Play recording">
+              <svg width="20" height="20" viewBox="0 0 22 22" aria-hidden="true" fill="currentColor">
+                <path class="play" d="M5 2.5 20 11 5 19.5Z"/><path class="pause" d="M5 4h4v14H5z M13 4h4v14h-4z"/>
+              </svg>
+            </button>
+            <div class="track">
+              <h3>A short line in D</h3>
+              <span class="mono">Acoustic mic · E standard</span>
+            </div>
+            <span id="time" class="mono">0.00 / 3.77 s</span>
+            <select id="rate" aria-label="Playback speed">
+              <option value="1">1×</option><option value=".75">0.75×</option><option value=".5">0.5×</option>
+            </select>
+          </div>
+          <div class="timeline">
+            <label class="wave">
+              <svg id="peaks" viewBox="0 0 560 80" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <input type="range" min="0" max="3.77" step="0.01" value="0" id="seek" aria-label="Seek recording">
+            </label>
+            <div id="staff" role="img" aria-label="Guitar tablature, E standard"></div>
+          </div>
           <div class="caption">
-            <span id="position" role="status">Desktop transcription · 9 notes</span>
-            <button class="link" type="button" id="saveTab">Save text tab ↓</button>
+            <div class="options" role="group" aria-label="Choose a position for F sharp 4">
+              <button type="button" data-string="2" aria-pressed="true" aria-keyshortcuts="Alt+ArrowUp">B · fret 7</button>
+              <button type="button" data-string="3" aria-pressed="false" aria-keyshortcuts="Alt+ArrowDown">G · fret 11</button>
+            </div>
+            <span id="position" role="status">Original · F♯4 on B</span>
+            <button class="inline" type="button" id="saveTab">Save text tab <svg class="icon" aria-hidden="true"><use href="#download"/></svg></button>
           </div>
         </div>
-        <div class="edit">
-          <h3>Same pitch, different string.</h3>
-          <p>The player used fret 7 on the B string for the highlighted F♯. Try it at fret 11 on the G string, then save the fingering you prefer.</p>
-          <div class="options" role="group" aria-label="Choose a position for F sharp 4">
-            <button type="button" data-string="2" aria-pressed="true">B · fret 7</button>
-            <button type="button" data-string="3" aria-pressed="false">G · fret 11</button>
-          </div>
+        <div class="attribution">
+          <span>Changing the fingering leaves this recording untouched. <a href="#credits">GuitarSet credits</a></span>
+          <a class="inline" href="../prototype/index.html#record">Open browser demo <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
       </div>
-      <noscript><p>Enable JavaScript to edit the example, or <a href="assets/guitarset-phrase.wav">listen to the recording</a>.</p></noscript>
     </section>
-    <div class="wrap attribution">
-      <span>Changing the tab leaves the recording untouched.</span>
-      <a href="#credits">GuitarSet recording credits</a>
-    </div>
 
-    <section class="wrap split" id="calibration">
+    <section class="wrap split" id="calibration" aria-labelledby="tune-title">
       <div>
-        <p class="label">Before you play</p>
-        <h2>Tune by ear.</h2>
-        <p>Pick a tuning, then tap a string to hear its pitch. In the desktop app, the chromatic tuner follows any note. Pluck each open string to teach Choralim how your guitar rings.</p>
-        <a href="../prototype/index.html#calibrate">Explore calibration in the demo →</a>
+        <p class="label"><span class="harmonic" aria-hidden="true"></span>Reference tones</p>
+        <h2 id="tune-title">Tune <em>by ear.</em></h2>
+        <p><span class="requires-js">Choose your tuning and tap a string to hear its open pitch. </span>In the desktop app, pluck each string to build a profile for your guitar.</p>
+        <a class="inline" href="../prototype/index.html#calibrate">Explore calibration <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
       <figure>
         <div class="row">
-          <label for="tuning">Reference tones</label>
+          <label for="tuning">Tuning</label>
           <select id="tuning">
             <option value="40 45 50 55 59 64">E Standard</option>
             <option value="38 45 50 55 59 64">Drop D</option>
@@ -122,63 +184,53 @@
           </select>
         </div>
         <div id="strings" role="group" aria-label="Play an open string"></div>
-        <figcaption id="pitch" class="mono" role="status">Low to high · A4 = 440 Hz</figcaption>
+        <figcaption class="mono"><span id="pitch" role="status">Low to high · A4 = 440 Hz</span></figcaption>
       </figure>
     </section>
 
-    <section id="features" class="strip">
+    <section id="releases" class="band" aria-labelledby="install-title">
       <div class="wrap split">
         <div>
-          <p class="label">Inside the desktop app</p>
-          <h2>From the first pass<br>to the printed part.</h2>
-          <p>Record at your desk. Transcription runs on your computer after you stop. The audio stays there.</p>
+          <p class="label"><span class="harmonic" aria-hidden="true"></span>Choralim v0.3.0-alpha.1</p>
+          <h2 id="install-title">Get <em>Choralim.</em></h2>
+          <p>Choose the ZIP for macOS or Windows x64 under <strong>Assets</strong> on GitHub. Read the release notes for system requirements and first-launch instructions.</p>
+          <a class="primary" href="https://github.com/LongSeb/choralim/releases/tag/v0.3.0-alpha.1">Download alpha <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
-        <dl>
-          <dt id="plugin-chain">Record</dt>
-          <dd>Use a mic for acoustic guitar. With an interface, monitor through a VST3 amp sim while Choralim records the clean signal.</dd>
-          <dt>Edit</dt>
-          <dd>Zoom in on the waveform and tab together. Trim the count-in, move a phrase or swap a fret for an open string.</dd>
-          <dt>Share</dt>
-          <dd>Print a PDF with or without standard notation. Copy plain text tab, save the audio as WAV or send MIDI to your DAW.</dd>
-        </dl>
-      </div>
-    </section>
-    <section class="wrap" id="releases">
-      <p class="label">Choralim v0.2.0-alpha.2</p>
-      <h2>Record your first take.</h2>
-      <div class="start">
-        <div>
-          <h3>Desktop alpha</h3>
-          <p>Under <strong>Assets</strong> on GitHub, choose the ZIP for <strong>Windows x64</strong> or <strong>Mac with Apple silicon</strong>. Check the release notes for system requirements, then extract the whole folder and open Choralim.</p>
-          <div class="actions">
-            <a class="primary" href="https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2">Download alpha ↗</a>
-            <a href="https://github.com/LongSeb/choralim#your-first-take">First take guide ↗</a>
-          </div>
-        </div>
-        <div>
-          <h3>Start with a short phrase.</h3>
-          <p>Choose your input in <strong>Audio I/O</strong>, then tune and calibrate each string. Record up to five minutes per take. Check the tab by ear. The alpha can miss notes or choose the wrong string, especially in dense chords.</p>
-          <div class="actions">
-            <a href="https://github.com/LongSeb/choralim/tree/main/models">Transcription tests ↗</a>
-            <a href="https://github.com/LongSeb/choralim#build-from-source">Build from source ↗</a>
-          </div>
+        <div class="questions">
+          <details open id="plugin-chain">
+            <summary>Can I use my own amp sim?</summary>
+            <p>Yes. Connect your guitar to an audio interface and add a VST3 amp sim in Signal. You hear your tone while Choralim transcribes the clean input. For acoustic guitar, use a mic and headphones.</p>
+          </details>
+          <details>
+            <summary>How much editing should I expect?</summary>
+            <p>Start with a short phrase. The alpha can miss notes or add an extra attack, especially in dense chords. Listen to the tab alongside your take and check the suggested strings against your fingering.</p>
+          </details>
+          <details>
+            <summary>Can I transcribe a video offline?</summary>
+            <p>Yes. Import a local movie in Record. Experimental hand tracking on Apple silicon can use the position of your fingers to guide the tab. Check the fretboard map before transcribing. If the neck is out of frame, use the audio alone.</p>
+          </details>
+          <details>
+            <summary>What can I save?</summary>
+            <p>A Choralim project keeps the edited dry audio, tab and guitar profile together. Save a separate copy of the video. Print a PDF with or without standard notation, export MIDI or plain text, or save the dry recording as WAV.</p>
+          </details>
+          <details>
+            <summary>Can I build it myself?</summary>
+            <p>Yes. The <a href="https://github.com/LongSeb/choralim#build-from-source">build guide</a> covers the desktop app and plug-ins. See the <a href="https://github.com/LongSeb/choralim/tree/main/models">model notes</a> for transcription tests and limitations.</p>
+          </details>
         </div>
       </div>
-      <p class="browser-note"><a href="../prototype/index.html#record">Try the browser demo →</a> Edit a sample or choose <strong>Use live input</strong> to play a melody into your mic, one note at a time.</p>
     </section>
   </main>
-  <footer class="strip">
-    <div class="wrap">
-      <div class="row">
-        <span>Choralim · <a href="https://github.com/LongSeb/choralim#contribute">Source and licenses</a></span>
-        <nav aria-label="Project">
-          <a href="https://github.com/LongSeb/choralim">GitHub</a>
-          <a href="https://github.com/LongSeb/choralim/issues">Report a problem</a>
-          <a href="#top">Back to top ↑</a>
-        </nav>
-      </div>
-      <p id="credits">Audio and reference fingering from <a href="https://zenodo.org/records/3371780">GuitarSet 1.1.0</a> by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Excerpt from 05_Jazz1-130-D_solo_mic, 0.44–4.21 s, with gain adjustment and fades. Choralim generated the starting tab.</p>
+  <footer class="wrap">
+    <div class="row">
+      <a href="#top" class="wordmark"><svg aria-hidden="true"><use href="#brand"/></svg>Choralim</a>
+      <nav aria-label="Project">
+        <a href="https://github.com/LongSeb/choralim">Source and licenses</a>
+        <a href="https://github.com/LongSeb/choralim/issues">Report a problem</a>
+        <a href="#top">Back to top ↑</a>
+      </nav>
     </div>
+    <p id="credits">Audio and reference fingering from <a href="https://zenodo.org/records/3371780">GuitarSet 1.1.0</a> by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan P. Bello under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Excerpt from 05_Jazz1-130-D_solo_mic, 0.44–4.21 s, with gain adjustment and fades. Choralim generated the starting tab.</p>
   </footer>
 </body>
 </html>

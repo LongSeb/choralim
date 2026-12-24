@@ -447,7 +447,7 @@
       const elapsed = clock ? (now - clock.at) / 1000 : 0;
       const delta = clock ? dest - clock.dest : 0;
       const cut = clock && Math.abs(delta - (position - clock.position)) > 0.08;
-      if (!clock || clock.id !== take.takeId || cut || delta < -0.03 || delta > elapsed + 0.25) {
+      if (!clock || clock.id !== take.takeId || cut || delta < -0.03 || delta > elapsed * (movie.playbackRate || 1) + 0.25) {
         clock = { id: take.takeId, dest, position, at: now, settle: now + 300 };
         jump(dest);
         return;
@@ -493,6 +493,8 @@
         return;
       }
       parked = null;
+      const speed = take.playback?.speed ?? 1;
+      if (movie.playbackRate !== speed) movie.playbackRate = speed;
       advance(dest);
       // The last video frame can precede the final audio block. Calling
       // play() on an ended element would restart it at the beginning.

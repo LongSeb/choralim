@@ -37,7 +37,7 @@ void setMacMonitorActivity(bool active);
 #if defined(CHORALIM_HOST_WITH_JUCE) && CHORALIM_HOST_WITH_JUCE
 #  include <juce_audio_processors/juce_audio_processors.h>
 #  include <juce_gui_basics/juce_gui_basics.h>
-#  include <choralim/host/MonitorSharedMemory.h>
+#  include "TabRenderIpc.h"
 #  include <algorithm>
 #  include <array>
 #  include <atomic>
@@ -75,12 +75,13 @@ constexpr int kExitUsage = 2;
 void printUsage(std::FILE* stream)
 {
     std::fprintf(stream,
-                 "Usage: %.*s [--session <id> | --version | --protocol | --help]\n"
+                 "Usage: %.*s [--session <id> | --render-tab <id> | --version | --protocol | --help]\n"
                  "\n"
-                 "Crash-isolated VST3 host for the Choralim Tap B live monitor. Choralim Studio\n"
-                 "starts it with --session; it is not meant to be run by hand.\n"
+                 "Crash-isolated VST3 host for live monitoring and tab playback. Choralim Studio\n"
+                 "starts a separate worker for each session or offline render.\n"
                  "\n"
                  "  --session <id>  Attach to the studio's shared-memory monitor session.\n"
+                 "  --render-tab <id>  Render a single offline tab playback request.\n"
                  "  --version       Print the tool and Choralim core version.\n"
                  "  --protocol      Print the IPC handshake descriptor as one line of JSON.\n"
                  "  --help          Show this message.\n",
@@ -104,7 +105,7 @@ void printProtocol()
                 kProtocolVersion,
                 static_cast<unsigned>(choralim::host::kMonitorShmVersion),
                 choralim::core::kVersionString,
-                CHORALIM_WORKER_HOSTS_PLUGINS ? "\"vst3\",\"editor\",\"shared-memory-audio\",\"serial-chain\"" : "");
+                CHORALIM_WORKER_HOSTS_PLUGINS ? "\"vst3\",\"editor\",\"shared-memory-audio\",\"serial-chain\",\"render-tab\"" : "");
 }
 
 #if CHORALIM_WORKER_HOSTS_PLUGINS
@@ -1149,6 +1150,15 @@ int runSession(std::string_view sessionId)
 
 int main(int argc, char** argv)
 {
+#if CHORALIM_WORKER_HOSTS_PLUGINS
+    if (argc == 3 && std::string_view { argv[1] } == "--render-tab") {
+#if defined(__APPLE__)
+        choralim::host::initialiseMacApplication();
+#endif
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+        return choralim::host::tab::run(argv[2]);
+    }
+#endif
     if (argc == 3 && std::string_view { argv[1] } == "--session") {
 #if CHORALIM_WORKER_HOSTS_PLUGINS
         return runSession(std::string_view { argv[2] });

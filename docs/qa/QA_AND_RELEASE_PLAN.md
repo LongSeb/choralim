@@ -226,7 +226,7 @@ The native test suite feeds a generated Drop A pluck through capture, background
 2. Stop manually, then record a separate take to the two-minute limit. Confirm that transcription completes in both cases, including with the window hidden. Check that playback starts only on request.
 3. Change the active profile. Confirm that the take keeps its original tuning. Move a note to an alternate position, type a two-digit fret and undo each change. Listen again to check that playback is unchanged.
 4. Cancel each save dialog. Then save WAV and MIDI, reopen both in a DAW and compare note timing with the waveform. Check the per-string channels and verify that a same-string re-strike ends the earlier MIDI note.
-5. Disconnect the interface during capture. Verify that captured audio can be saved, that playback rejects a changed sample rate and that reopening at the original rate permits playback. Close the app with a take present and choose **Keep working**. Check that the edits remain.
+5. Disconnect the interface during capture. Verify that captured audio can be saved, that a 44.1 kHz take plays at its original pitch and duration on a 48 kHz device, and that saving preserves the source rate and note timestamps. Close the app with a take present and choose **Keep working**. Check that the edits remain.
 
 ### Layer 3: UI & WebView Integration Tests (Playwright)
 - **Scope:** Interactive TAB notation rendering, playhead/fretboard cursor synchronization, calibration flow state machine, dark/light studio theme contrast checks (WCAG AA), keyboard-first navigation, Undo/Redo, and export integrity (validating exported `.mid`, `.musicxml`, `.gp` against schema parsers).

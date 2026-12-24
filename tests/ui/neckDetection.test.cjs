@@ -68,6 +68,71 @@ test("Blank frames, uniform slats and invalid image buffers cannot provide a nec
   assert.equal(render(0, false, false, true).neck, null);
 });
 
+// Isolate numbering from the strip locator. The visible strip can start
+// several frets after the nut, or the image itself can crop the nut away.
+function fittedBoard({ first, last, crop, reverse, hide = [], dots, dark, thin }) {
+  const width = 780,
+    height = 120,
+    gray = new Uint8Array(width * height);
+  const position = k => {
+    const t = 1 - 2 ** (-k / 12);
+    return (680 * t) / (1 + 0.16 * t);
+  };
+  const x = k => {
+    const u = position(k) + (crop ? 20 - position(first) : 100);
+    return reverse ? width - u : u;
+  };
+  const paint = (u, v, radius, halfHeight, value) => {
+    for (let y = v - halfHeight; y <= v + halfHeight; y++) {
+      for (let i = Math.round(u) - radius; i <= Math.round(u) + radius; i++)
+        if (i >= 0 && i < width) gray[y * width + i] = value;
+    }
+  };
+  gray.fill(40);
+  for (let k = crop ? first : 0; k <= last; k++) {
+    if (!hide.includes(k)) paint(x(k), 60, k || thin ? 1 : 3, 30, 210);
+    if (!dots || k <= first) continue;
+    const middle = (x(k - 1) + x(k)) / 2;
+    if (k === 12) {
+      for (const y of [45, 75]) paint(middle, y, 1, 2, 120);
+    } else if ([3, 5, 7, 9, 15, 17, 19, 21].includes(k)) paint(middle, 60, 1, 2, 120);
+    // A large, one-sided highlight must not win over a pair of small dots.
+    if (k === 10) paint(middle, 45, 2, 8, 230);
+  }
+  if (dark) for (let i = 0; i < gray.length; i++) gray[i] = 255 - gray[i];
+  const half = thin ? 21 : 30;
+  const edge = u => [{ x: u, y: 60 - half }, { x: u, y: 60 + half }];
+  const pad = reverse ? -8 : 8;
+  const points = [...edge(x(first) - pad), ...edge(x(last) + pad)];
+  const neck = fit(gray, width, height, [{ points }]);
+  assert.ok(neck);
+  const [a, , b] = neck.points;
+  neck.wires.forEach((t, i) => {
+    const actual = width * (a.x + (b.x - a.x) * t);
+    const fret = neck.firstFret + i;
+    assert.ok(Math.abs(actual - x(fret)) <= 2, `wire ${fret} at ${actual}, expected ${x(fret)}`);
+  });
+  return [neck.firstFret, neck.lastFret];
+}
+
+test("A broad nut anchors a foreshortened unmarked neck, including beyond the candidate strip", () => {
+  assert.deepEqual(fittedBoard({ first: 0, last: 18 }), [0, 18]);
+  assert.deepEqual(fittedBoard({ first: 3, last: 18, reverse: true, dark: true }), [0, 18]);
+  assert.deepEqual(fittedBoard({ first: 3, last: 18, hide: [2, 8] }), [3, 18]);
+});
+
+test("A thin terminal ridge informs numbering without extrapolating the endpoints", () => {
+  assert.deepEqual(fittedBoard({ first: 1, last: 18, thin: true }), [1, 18]);
+});
+
+test("Small double dots anchor a cropped neck despite a one-sided reflection", () => {
+  for (const reverse of [true, false])
+    assert.deepEqual(
+      fittedBoard({ first: 5, last: 18, crop: true, dots: true, reverse, dark: reverse }),
+      [5, 18]
+    );
+});
+
 // Exercise the public scan path, including seeking and cleanup, with
 // deterministic worker responses. The actual worker fit is tested above.
 function candidate(score, y = 0.6, firstFret = 4) {

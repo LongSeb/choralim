@@ -299,8 +299,9 @@
       const timeoutMs = name === "setAudioConfig" || name === "getAudioDevices" ? 7000 : 4500;
       const resultId = this.nextPromiseId++;
       return new Promise((resolve, reject) => {
-        // A native save picker may stay open until the player returns.
+        // A native file picker may stay open until the player returns.
         const picker = name === "exportTake" || name === "projectFile" ||
+          (name === "takeCommand" && params[0]?.action === "tabPlugin" && params[0].operation === "choose") ||
           (name === "mediaCommand" && ["choose", "import", "saveVideo"].includes(params[0]?.action)) ||
           (name === "monitorCommand" && params[0]?.action === "choose");
         const timer = picker ? null : setTimeout(() => {
@@ -3328,6 +3329,9 @@
     let scrubbing = false;
     let fault = "";
     const requests = [];
+    const playback = window.ChoralimPlayback?.({ command, cursor, takeTime, announce });
+    const rendering = () => take.phase === "ready" && !!take.playback?.rendering;
+    let renderPoll = 0;
     const layouts = window.ChoralimWorkspaces?.();
     const view = layouts && window.ChoralimPerformance(byId("performancePanel"), !!capabilities?.tracking);
     const invokeMedia = request => bridge.invoke("mediaCommand", request);
@@ -3364,7 +3368,7 @@
     let scoreKey = "";
     let digitTimer = 0;
     let copyTimer = 0;
-    const active = () => !!projectAction || take.phase === "recording" || take.playing;
+    const active = () => !!projectAction || take.phase === "recording" || take.playing || rendering();
     const ready = () => take.phase === "ready";
     const dead = note => note.technique === "x";
     const uncertain = note => !dead(note) && !note.edited && note.confidence < 0.85;
@@ -3620,11 +3624,12 @@
       if (requests.some(r => r.action === "selectTake")) return;
       if (Number.isInteger(take.takeId) && action !== "get") fields = { ...fields, expectedTakeId: take.takeId };
       const request = { action, fields, playAfterSeek };
-      if (action === "seek" && requests.length > 1 && requests[requests.length - 1].action === "seek") {
+      if ((action === "seek" || action === "playback") && requests.length > 1 && requests.at(-1).action === action) {
         requests[requests.length - 1] = request;
         return;
       }
       requests.push(request);
+      if (action === "tabPlugin") renderPlayback();
       if (requests.length > 1) return;
       while (requests.length) {
         try {
@@ -3642,6 +3647,7 @@
             selected = { id: result.insertedId };
             scoreKey = "";
           }
+          current.answered = true;
           update(result, true);
           if (completed === "selectTake" && !result.error && !result.takeId) setWorkspace("record");
           if (result.error && (completed === "edit" || completed === "duration")) inspectNote();
@@ -3666,6 +3672,22 @@
         }
       }
       if (projectAction) chooseProject();
+    }
+
+    function renderPlayback() {
+      const pending = requests.findLast(r => r.action === "playback" && !r.answered && r.fields.expectedTakeId === take.takeId);
+      playback?.render(take, pending?.fields, requests.some(r => r.action === "tabPlugin" && !r.answered));
+      // Some hosts only stream the playhead once audio starts. A render
+      // can finish (or fail) without an intervening transport event.
+      if (!rendering() || fault || take.error || projectAction) {
+        clearTimeout(renderPoll);
+        renderPoll = 0;
+      } else if (!renderPoll) {
+        renderPoll = setTimeout(() => {
+          renderPoll = 0;
+          if (!requests.length) command("get");
+        }, 200);
+      }
     }
 
     function update(delta, fromCommand = false) {
@@ -3711,6 +3733,7 @@
             previous.durationSec !== take.durationSec) buildScore();
       }
       if (changed || fromCommand || previous.playing !== take.playing || previous.error !== take.error ||
+          previous.playback?.rendering !== take.playback?.rendering ||
           previous.part !== take.part ||
           previous.canUndo !== take.canUndo || previous.canRedo !== take.canRedo ||
           previous.clipboardSeconds !== take.clipboardSeconds) {
@@ -3932,9 +3955,9 @@
         rangeBox.style.width = percent(bounds.endSec - bounds.startSec);
       }
       byId("clipTools").hidden = !supportsClips();
-      const locked = take.playing || !ready() || !supportsClips();
-      byId("tabUndo").disabled = !take.canUndo || (supportsClips() && take.playing);
-      byId("tabRedo").disabled = !take.canRedo || (supportsClips() && take.playing);
+      const locked = take.playing || rendering() || !ready() || !supportsClips();
+      byId("tabUndo").disabled = !take.canUndo || rendering() || (supportsClips() && take.playing);
+      byId("tabRedo").disabled = !take.canRedo || rendering() || (supportsClips() && take.playing);
       const hasRange = bounds && bounds.endSec > bounds.startSec;
       const whole = hasRange && bounds.startSec === 0 && bounds.endSec === take.durationSec;
       const inTab = state.activeWorkspace === "tablature";
@@ -4039,11 +4062,12 @@
       const failed = take.phase === "error";
       const editing = ready() && state.activeWorkspace === "tablature";
       const setup = state.calibration;
-      const busy = setup.busy || setup.isRunning || state.audioIo.applying;
+      const busy = setup.busy || setup.isRunning || state.audioIo.applying || rendering();
       const pitches = (!empty && strings.length ? strings.map(s => s.midiNote) : setup.midis).map(midiToNoteName);
       const tuning = [...pitches].reverse().join(" ");
       const parent = editing ? dom.workspaceViews.tablature : dom.workspaceViews.record;
       if (transport.parentElement !== parent) parent.insertBefore(transport, parent.querySelector(".readiness-stage"));
+      renderPlayback();
       layouts?.update(state.activeWorkspace, take);
       refreshStrings(empty, editing, pitches);
       media?.render(webCamera ? webCamera.update(take) : take,
@@ -4070,7 +4094,7 @@
       transport.dataset.phase = take.phase;
       byId("takeLive").hidden = !recording;
       const phaseLabel = empty ? "No take" : recording ? "Recording" : failed ? "Take error" :
-        !ready() ? "Transcribing" : take.playing ? "Playing" :
+        !ready() ? "Transcribing" : rendering() ? "Rendering playback" : take.playing ? "Playing" :
           notes.length + (notes.length === 1 ? " note" : " notes");
       if (byId("takePhase").textContent !== phaseLabel) byId("takePhase").textContent = phaseLabel;
       byId("takePrompt").hidden = ready();
@@ -4089,9 +4113,10 @@
       byId("takeRecordText").textContent = recording ? "Stop & transcribe" : "Record";
       byId("takeRetry").hidden = !failed || !take.durationSec;
       byId("takeStart").hidden = byId("takePlay").hidden = !ready();
-      byId("takePlay").disabled = !take.playing && (busy || !state.deviceOpen || !take.durationSec);
-      byId("takePlayText").textContent = take.playing ? "Pause" : !state.deviceOpen && ready() ? "Offline" : "Play";
-      byId("takePlay").title = state.deviceOpen ? "Play or pause (Space)" : "Open Audio I/O to enable playback.";
+      byId("takePlay").disabled = rendering() || (!take.playing && (busy || !state.deviceOpen || !take.durationSec));
+      const playLabel = rendering() ? "Rendering…" : take.playing ? "Pause" : !state.deviceOpen && ready() ? "Offline" : "Play";
+      if (byId("takePlayText").textContent !== playLabel) byId("takePlayText").textContent = playLabel;
+      byId("takePlay").title = rendering() ? "Preparing playback" : state.deviceOpen ? "Play or pause (Space)" : "Open Audio I/O to enable playback.";
       byId("takePlayIcon").setAttribute("d", take.playing ? "M2 1h3v10H2zM7 1h3v10H7z" : "M2 1v10l9-5z");
       byId("takeOpen").hidden = !ready() || editing;
       byId("takeLimit").textContent = "/ " + takeTime(empty || recording ? maxSeconds : take.durationSec);
@@ -4697,6 +4722,7 @@
       const direction = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
       const step = direction * (event.altKey ? 0.01 : 0.1);
       const letter = key.toLowerCase();
+      if (playback?.shortcut(event)) return;
       let run;
       if (plain && letter === "m") run = () => byId("takeClick").click();
       else if (plain && letter === "r" && (!tab || take.phase === "recording") && !byId("takeRecord").hidden) {

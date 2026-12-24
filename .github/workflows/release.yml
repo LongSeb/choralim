@@ -2,157 +2,116 @@ name: Choralim Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Dry-run SemVer tag"
+        description: Dry-run SemVer tag
         required: true
-        default: "v0.2.0-alpha.2"
+        default: v0.3.0-alpha.1
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+# Never let a manual rehearsal cancel or replace a publication.
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
-  # ============================================================================
-  # 1. Validate SemVer and archive the tagged source
-  # ============================================================================
   prepare-release:
     name: Validate Tag & Prepare Release Metadata
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
-      has_native_build: ${{ steps.meta.outputs.has_native_build }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Parse SemVer tag and verify CHANGELOG.md alignment
         id: meta
         env:
-          DRY_RUN_TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="$DRY_RUN_TAG"
-          fi
-
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$TAG' does not conform to SemVer (expected vMAJOR.MINOR.PATCH[-prerelease])."
+          number='(0|[1-9][0-9]*)'
+          identifier="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+          pattern="^v${number}[.]${number}[.]${number}(-$identifier([.]$identifier)*)?$"
+          if [[ ! "$TAG" =~ $pattern ]]; then
+            echo "::error::Expected vMAJOR.MINOR.PATCH[-prerelease]."
             exit 1
           fi
-
-          VERSION="${TAG#v}"
-          IS_PRERELEASE="false"
-          if [[ "$VERSION" == *-* ]]; then
-            IS_PRERELEASE="true"
+          version="${TAG#v}"
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          if ! grep -Fq "## [$version]" CHANGELOG.md; then
+            echo "::warning::CHANGELOG.md does not yet contain a '## [$version]' section."
           fi
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "is_prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
 
-          if ! grep -q "## \[${VERSION}\]" CHANGELOG.md; then
-            echo "::warning::CHANGELOG.md does not yet contain a '## [${VERSION}]' section."
-          fi
-
-          HAS_NATIVE="false"
-          if [[ -f "CMakeLists.txt" ]]; then
-            HAS_NATIVE="true"
-          fi
-
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "has_native_build=${HAS_NATIVE}" >> "$GITHUB_OUTPUT"
-          echo "Prepared release ${TAG} (prerelease=${IS_PRERELEASE}, native=${HAS_NATIVE})"
-
-      - name: Package Source & Documentation Bundle
+      - name: Package source and documentation
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          set -euo pipefail
           mkdir -p release-artifacts
-          VERSION="${{ steps.meta.outputs.version }}"
           git archive --format=tar.gz --prefix="choralim-${VERSION}/" HEAD \
             -o "release-artifacts/Choralim-${VERSION}-source.tar.gz"
 
-      - name: Upload base release bundle
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-base
           path: release-artifacts/*
-
-  # ============================================================================
-  # 2. Apple silicon CoreML and Universal DSP builds with optional DAW inserts
-  # ============================================================================
-  package-apple-silicon:
-    name: Package Apple silicon with CoreML
-    needs: prepare-release
-    if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build and test the app, AU and VST3 with the packaged model
-        run: |
-          command -v ninja >/dev/null || brew install ninja
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-            -DCHORALIM_BUILD_PLUGIN=ON -DCHORALIM_ENABLE_ONNX=ON
-          cmake --build build --parallel
-          python scripts/check_desktop.py build
-      - name: Bundle the runtime, sign locally and verify
-        run: python scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}" --apple-silicon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-apple-silicon
-          path: release-artifacts/*
           if-no-files-found: error
+          compression-level: 0
 
-  package-macos:
-    name: Package macOS Universal
+  package:
+    name: Package ${{ matrix.name }}
     needs: prepare-release
-    if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon with CoreML
+            os: macos-15
+            variant: apple-silicon
+          - name: macOS Universal
+            os: macos-15
+            variant: macos
+          - name: Windows x64 with DirectML
+            os: windows-2022
+            variant: windows
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-
-      - name: Set up Python for offline transcription tests
-        uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: ./.github/actions/desktop
         with:
-          python-version: '3.12'
+          variant: ${{ matrix.variant }}
 
-      - name: Install Ninja if needed
-        run: command -v ninja >/dev/null || brew install ninja
-
-      - name: Configure & Build Universal Binary (arm64 + x86_64)
+      - name: Bundle Apple silicon runtime and verify ad hoc signatures
+        if: matrix.variant == 'apple-silicon'
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCHORALIM_ENABLE_ONNX=OFF \
-            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-          cmake --build build --parallel
+          hands=build/app/Choralim_artefacts/Release/Choralim.app/Contents/Resources/hands
+          for asset in models/hands/*.onnx models/hands/LICENSE models/hands/README.md; do
+            cmp "$asset" "$hands/${asset##*/}"
+          done
+          python scripts/package_preview.py build release-artifacts "$VERSION" --apple-silicon
 
-      - name: Run native tests before packaging
-        run: python scripts/check_desktop.py build
-
-      - name: Save desktop test diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-tests-${{ runner.os }}
-          path: |
-            build/Testing/Temporary/*.log
-            build/Testing/desktop.xml
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Sign, Package (.dmg & .pkg) and Notarize (when Apple secrets configured)
+      - name: Package Universal build with installer when available
+        if: matrix.variant == 'macos'
         env:
           APPLE_APP_CERT_ID: ${{ secrets.APPLE_DEVELOPER_ID_APP }}
           APPLE_INSTALLER_CERT_ID: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
@@ -160,147 +119,111 @@ jobs:
           APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
           APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
         run: |
-          set -euo pipefail
           mkdir -p release-artifacts
-          if [[ -x "scripts/package_macos.sh" ]]; then
-            ./scripts/package_macos.sh "${{ needs.prepare-release.outputs.version }}" release-artifacts
+          if [[ -x scripts/package_macos.sh ]]; then
+            ./scripts/package_macos.sh "$VERSION" release-artifacts
           else
-            python3 scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}"
+            python scripts/package_preview.py build release-artifacts "$VERSION"
           fi
 
-      - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: release-artifacts/*
-          if-no-files-found: error
-
-  # ============================================================================
-  # 3. Windows x64 with DirectML
-  # ============================================================================
-  package-windows:
-    name: Package Windows x64
-    needs: prepare-release
-    if: ${{ needs.prepare-release.outputs.has_native_build == 'true' }}
-    runs-on: windows-2022
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Python for offline transcription tests
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Set up the Visual Studio x64 compiler
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Configure & Build Windows x64
-        run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHORALIM_ENABLE_ONNX=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --parallel
-
-      - name: Run native tests before packaging
-        run: python scripts/check_desktop.py build
-
-      - name: Save desktop test diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-tests-${{ runner.os }}
-          path: |
-            build/Testing/Temporary/*.log
-            build/Testing/desktop.xml
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Package Installer & Authenticode Sign (when signing secrets configured)
+      - name: Package Windows build and corresponding JUCE source
+        if: matrix.variant == 'windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           if (Test-Path "scripts/package_windows.ps1") {
-            & ./scripts/package_windows.ps1 -Version "${{ needs.prepare-release.outputs.version }}" -OutDir "release-artifacts"
+            & ./scripts/package_windows.ps1 -Version $env:VERSION -OutDir "release-artifacts"
           } else {
-            python scripts/package_preview.py build release-artifacts "${{ needs.prepare-release.outputs.version }}"
+            python scripts/package_preview.py build release-artifacts $env:VERSION
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Get-ChildItem release-artifacts -File)) { throw 'No Windows package produced' }
+          # Without a nested Git checkout, archive would silently use Choralim's HEAD.
+          if (-not (Test-Path "build/_deps/juce-src/.git/HEAD")) { throw 'JUCE source checkout missing' }
           git -C build/_deps/juce-src archive --format=tar.gz --prefix=JUCE/ HEAD -o "$PWD/release-artifacts/JUCE-source.tar.gz"
 
-      - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload native release artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: release-windows
+          name: release-${{ matrix.variant }}
           path: release-artifacts/*
           if-no-files-found: error
+          compression-level: 0
 
-  # ============================================================================
-  # 4. Generate Checksums, Attest Provenance & Publish GitHub Release
-  # ============================================================================
   publish-release:
-    name: Publish GitHub Release
-    needs: [prepare-release, package-macos, package-apple-silicon, package-windows]
-    if: >-
-      always()
-      && needs.prepare-release.result == 'success'
-      && (needs.package-macos.result == 'success' || needs.package-macos.result == 'skipped')
-      && (needs.package-apple-silicon.result == 'success' || needs.package-apple-silicon.result == 'skipped')
-      && (needs.package-windows.result == 'success' || needs.package-windows.result == 'skipped')
+    name: Verify & Publish GitHub Release
+    needs: [prepare-release, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download all staged release artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
         with:
-          path: dist
-          merge-multiple: true
+          sparse-checkout: docs/releases
+          persist-credentials: false
 
-      - name: Generate SHA256SUMS.txt
+      # Keep each platform separate until we have checked all four uploads.
+      # Also prevent diagnostics from failed attempts entering a rerun.
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: staged
+
+      - name: Verify release bundles and generate SHA256SUMS.txt
         run: |
           set -euo pipefail
+          mkdir dist
+          for bundle in base macos apple-silicon windows; do
+            for asset in "staged/release-$bundle/"*; do
+              if [[ ! -s "$asset" || ! -f "$asset" || -e "dist/${asset##*/}" ]]; then
+                echo "::error::Missing, empty or duplicate release asset $asset"
+                exit 1
+              fi
+              mv "$asset" dist/
+            done
+          done
           cd dist
-          sha256sum * > SHA256SUMS.txt
+          test -s "Choralim-${TAG#v}-source.tar.gz"
+          test -s JUCE-source.tar.gz
+          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Attest Build Provenance (SLSA)
-        if: ${{ github.event_name == 'push' }}
-        uses: actions/attest-build-provenance@v2
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "dist/*"
 
-      - name: Create or Update GitHub Release
-        if: ${{ github.event_name == 'push' }}
+      - name: Create or update GitHub Release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.prepare-release.outputs.is_prerelease }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.prepare-release.outputs.tag }}"
-          PRERELEASE_FLAG=""
-          if [[ "${{ needs.prepare-release.outputs.is_prerelease }}" == "true" ]]; then
-            PRERELEASE_FLAG="--prerelease"
-          fi
-
-          NOTES=(--generate-notes)
-          if [[ -f "docs/releases/$TAG.md" ]]; then
-            NOTES=(--notes-file "docs/releases/$TAG.md")
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The tag moved after this run started."
+            exit 1
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* \
-              --title "Choralim ${TAG}" \
-              "${NOTES[@]}" \
-              $PRERELEASE_FLAG
+            notes=(--generate-notes)
+            if [[ -f "docs/releases/$TAG.md" ]]; then
+              notes=(--notes-file "docs/releases/$TAG.md")
+            fi
+            gh release create "$TAG" dist/* --verify-tag --title "Choralim $TAG" \
+              "${notes[@]}" --prerelease="$PRERELEASE"
           fi
 
-      - name: Dry-Run Summary (workflow_dispatch)
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+      - name: Dry-run summary
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          echo "Dry-run succeeded for tag ${{ needs.prepare-release.outputs.tag }}."
+          echo "Dry-run succeeded for tag $TAG."
           ls -lh dist/

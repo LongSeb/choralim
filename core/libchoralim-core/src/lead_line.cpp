@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace choralim::core::detail {
 namespace {
@@ -275,15 +276,36 @@ std::vector<NoteObservation> detectLeadLine(std::span<const float> audio,
             if (harmonic < total * 0.65) continue;
         }
         const auto emit = [&](std::size_t from, std::size_t to) {
-            auto& note = notes.emplace_back();
+            NoteObservation note;
             note.pitchHz = hz;
+            note.velocity = std::clamp(std::pow(strength / scale, 2.0), 0.1, 1.0);
             for (auto j = from; j < to; ++j)
                 if (bendMarkers[j].steps) note.bendSemitones = bendMarkers[j].steps;
             if (note.bendSemitones > 0)
                 note.bendTrace = bends::trace(audio, originalKeys, from, to, pitch, note.bendSemitones, reference);
+            else {
+                // The lower voice may win briefly before the target takes
+                // over. Only join adjacent events if the rise spans the cut.
+                const double baseHz = reference * std::exp2((pitch - 2 - 69.) / 12);
+                auto source = from;
+                if (!notes.empty() && notes.back().pitchHz == baseHz && notes.back().bendSemitones == 0 &&
+                    notes.back().offsetSec == static_cast<double>(from) * hop &&
+                    notes.back().offsetSec - notes.back().onsetSec < .2)
+                    source = static_cast<std::size_t>(std::round(notes.back().onsetSec / hop));
+                if (auto trace = bends::unison(frames, profile, visible, pitch - 2, source, from, to)) {
+                    if (source < from) {
+                        note.velocity = notes.back().velocity;
+                        notes.pop_back();
+                        from = source;
+                    }
+                    note.pitchHz = baseHz;
+                    note.bendSemitones = 2;
+                    note.bendTrace = std::move(trace);
+                }
+            }
             note.onsetSec = static_cast<double>(from) * hop;
             note.offsetSec = static_cast<double>(to) * hop;
-            note.velocity = std::clamp(std::pow(strength / scale, 2.0), 0.1, 1.0);
+            notes.push_back(std::move(note));
         };
         auto from = start;
         constexpr std::size_t spacing = 20;

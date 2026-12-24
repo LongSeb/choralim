@@ -9,6 +9,8 @@
     const mix = (a, b, t) => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) });
     const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
     const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    const inside = p => p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
+    const bilateral = (l, r) => l * r > 0 ? Math.sign(l) * Math.min(Math.abs(l), Math.abs(r)) : 0;
     function sample({ x, y }) {
       const i = Math.round(x),
         j = Math.round(y);
@@ -154,7 +156,9 @@
       }
       if (!best) continue;
       const { start, delta, count, ratio, matches } = best;
+      if (matches < 7 || matches < (count + 1) * 0.78 || ratio > 0.98) continue;
       const cols = [],
+        observed = [],
         angles = [];
       for (let k = 0; k <= count; k++) {
         const pos = start + (delta * (1 - ratio ** k)) / (1 - ratio);
@@ -162,6 +166,7 @@
         const valid =
           sign[p] === sign[start] &&
           Math.abs(p - pos) <= Math.max(1.65, Math.abs(delta) * ratio ** k * 0.145);
+        observed.push(valid);
         cols.push(valid ? p : pos);
         if (valid) angles.push([p, tilt[p]]);
       }
@@ -177,56 +182,148 @@
       const skew = x => clamp(slope * x + intercept, -0.45 * w, 0.45 * w);
       const at = (x, t) => mix(mix(a, b, t), mix(c, d, t), (x + skew(x) * (t - 0.5)) / n);
       const high = a.y > b.y ? 0.065 : 0.935;
-      const points = [at(start, high), at(start, 1 - high), at(cols[count], high), at(cols[count], 1 - high)];
+      // A projective view of equal-tempered spacing has one free parameter
+      // once the endpoints are fixed. Estimate it from observed wires only,
+      // so a covered cell doesn't distort the extrapolation toward the nut.
+      const span = cols[count] - start;
+      const fraction = k => (1 - 2 ** (-k / 12)) / (1 - 2 ** (-count / 12));
+      const perspective = median(
+        cols.flatMap((x, k) => {
+          if (!k || k === count || !observed[k]) return [];
+          const t = fraction(k);
+          return [(span * t / (x - start) - 1) / (1 - t)];
+        })
+      );
+      const projected = k => {
+        const t = fraction(k);
+        return start + (span * t) / (1 + perspective * (1 - t));
+      };
+      for (let k = 1; k < count; k++) {
+        if (observed[k]) continue;
+        const x = projected(k);
+        if (Math.abs(x - cols[k]) < Math.abs(delta) * ratio ** k * 0.25) cols[k] = x;
+      }
+
+      // A nut can be wider than the wire filter or lie beyond the strip.
+      // Integrate a two-sided ridge across its width, clipping highlights
+      // so that a single bright, thin fret can't outweigh a broad nut.
+      const nearWidth = distance(at(start, 0), at(start, 1));
+      function ridge(x, gap) {
+        const radius = Math.ceil(gap * 0.23);
+        let peak = 0,
+          area = 0,
+          moment = 0;
+        for (let d = -radius; d <= radius; d++) {
+          const values = [];
+          for (let j = 3; j <= 17; j++) {
+            const t = j / 20;
+            const c = sample(at(x + d, t));
+            const l = c - sample(at(x + d - radius, t));
+            const r = c - sample(at(x + d + radius, t));
+            values.push(bilateral(l, r));
+          }
+          const contrast = Math.abs(median(values));
+          const weight = clamp(contrast - 10, 0, 45);
+          peak = Math.max(peak, contrast);
+          area += weight;
+          moment += d * weight;
+        }
+        return { area, peak, x: x + moment / (area || 1) };
+      }
+      // A slanted wire can round to two or three pixels. Compare against
+      // the wider observed frets before treating a line as a nut.
+      const areas = cols.slice(1, 8)
+        .flatMap((x, i) => observed[i + 1] ? [ridge(x, Math.abs(x - cols[i])).area] : [])
+        .sort((a, b) => a - b);
+      const reference = areas[Math.floor(areas.length * 0.75)];
+      const preceding = [];
+      let nut = -1;
+      for (let k = 0; k <= Math.min(6, 24 - count); k++) {
+        const x = projected(-k);
+        const gap = Math.abs(projected(1 - k) - x);
+        if (gap < 6 || gap > nearWidth * 1.5) break;
+        if (!inside(at(x, high)) || !inside(at(x, 1 - high))) break;
+        const line = ridge(x, gap);
+        if (k) preceding.push(line);
+        if (gap > nearWidth * 0.5 && line.peak >= 35 && line.area > Math.max(90, 1.4 * reference)) {
+          nut = k;
+          break;
+        }
+      }
+      // A low-contrast nut can look as narrow as an ordinary wire.
+      // A run of ridges followed by a clear gap favours that numbering,
+      // but isn't enough to extend the measured grid on its own.
+      const terminal = preceding.findIndex(line => line.peak < 20 || line.area < reference * 0.4);
+
+      // Look for compact inlays, either light or dark. A finger edge is
+      // usually a step. A double dot has matching patches on both sides
+      // of a relatively plain center, unlike a full-width shadow.
       const marks = [];
       for (let i = 1; i <= count; i++) {
-        let center = 0,
-          outer = 0;
-        for (let j = 2; j < 19; j++) {
-          const t = j / 20;
-          const pick = f => sample(at(lerp(cols[i - 1], cols[i], f), t));
-          const bg = (pick(0.2) + pick(0.8)) * 0.5;
-          const feature = Math.abs((pick(0.42) + pick(0.5) + pick(0.58)) / 3 - bg);
-          if (j >= 8 && j <= 12) center += feature / 5;
-          else outer += feature / 12;
+        const contrast = [];
+        for (let j = 2; j <= 18; j++) {
+          const pick = f => sample(at(lerp(cols[i - 1], cols[i], f), j / 20));
+          const mid = (pick(0.46) + 2 * pick(0.5) + pick(0.54)) / 4;
+          contrast[j] = bilateral(mid - pick(0.25), mid - pick(0.75));
         }
-        marks.push([Math.round(center), Math.round(outer)]);
+        const patch = (from, to) => {
+          let peak = 0;
+          for (let j = from; j <= to; j++) {
+            const value = (contrast[j - 1] + 2 * contrast[j] + contrast[j + 1]) / 4;
+            if (Math.abs(value) > Math.abs(peak)) peak = value;
+          }
+          return peak;
+        };
+        const center = Math.abs(patch(9, 11));
+        const pair = Math.abs(bilateral(patch(3, 7), patch(13, 17)));
+        marks.push([clamp((center - pair - 12) / 22, 0, 1), clamp((pair - center - 12) / 22, 0, 1)]);
       }
-      // Approximate the nut only when markers cannot disambiguate a
-      // cropped neck. The first interval is about 80% of the nut width.
-      const nearWidth = distance(at(start, 0), at(start, 1));
       const estimate = -12 * Math.log2(Math.abs(delta) / (0.8 * nearWidth));
       let firstFret = 0,
-        maxMark = -Infinity;
-      // An isolated bright cell may just be the edge of a finger.
-      // Look for a pattern, including small off-centre dot inlays.
-      const rich = marks.filter(([center, outer]) => center > 13 || outer > 10).length >= 3;
+        maxMark = -Infinity,
+        rank = -Infinity;
+      const singles = marks.filter(([center]) => center > 0.35).length;
+      const rich = singles >= 3 || (singles >= 1 && marks.some(([, pair]) => pair > 0.5));
       for (let first = 0; first <= 24 - count; first++) {
         let confidence = 0;
-        marks.forEach(([center, outer], i) => {
-          const label = (i + 1 + first) % 12;
-          const expected = [3, 5, 7, 9].includes(label);
-          const strength = clamp((center - 13) / 18, 0, 1);
-          const pair = clamp((outer - 10) / 16, 0, 1);
-          confidence += expected ? strength : label === 0 ? Math.max(pair * 1.5, strength) : -strength;
-        });
-        confidence = (rich ? confidence : 0) - Math.abs(first - estimate) * 0.1;
-        if (confidence > maxMark) {
+        if (rich) {
+          marks.forEach(([center, pair], i) => {
+            const label = (i + 1 + first) % 12;
+            const expected = [3, 5, 7, 9].includes(label);
+            confidence += label === 0 ? Math.max(pair * 2, center) : (expected ? center : -center) - pair;
+          });
+        }
+        confidence -= Math.abs(first - estimate) * 0.1;
+        if (nut < 0 && terminal > 0 && first === terminal) confidence += 0.4;
+        // A broad nut is a strong numbering clue. It cannot establish
+        // the geometry on its own, so limit its weight in the strip score.
+        const priority = confidence + (first === nut ? 5 : 0);
+        if (priority > rank) {
           firstFret = first;
-          maxMark = confidence;
+          rank = priority;
+          maxMark = confidence + (first === nut ? 2 : 0);
         }
       }
+      // Extend only along measured wires. If a hand covers the intervening
+      // frets, keep the reliable endpoints and use the nut just for numbering.
+      if (firstFret > 0 && firstFret === nut && preceding.every(line => line.peak >= 20)) {
+        cols.unshift(...preceding.reverse().map(line => line.x));
+        firstFret = 0;
+      }
+      const origin = cols[0];
+      const end = cols.at(-1);
+      const points = [at(origin, high), at(origin, 1 - high), at(end, high), at(end, 1 - high)];
       // Undo the grid renderer’s perspective scaling. The saved values
       // and all subsequent edits live in the native projector's coordinates.
-      const length = cols[count] - start;
+      const length = end - origin;
       const taper = distance(points[0], points[1]) / distance(points[2], points[3]);
       const wires = cols.map(x => {
-        if (x === start) return 0;
-        const t = (x - start) / length;
+        if (x === origin) return 0;
+        const t = (x - origin) / length;
         return t / (t + (1 - t) * taper);
       });
       if (
-        points.some(p => p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) ||
+        !points.every(inside) ||
         wires.some((t, i) => !Number.isFinite(t) || (i && t <= wires[i - 1]))
       )
         continue;
@@ -234,13 +331,13 @@
       const score =
         best.score *
         (1 + 0.04 * clamp(maxMark, 0, 6)) *
-        (0.65 + 0.35 * Math.min(1, Math.abs(cols[count] - start) / (n * 0.75))) *
+        (0.65 + 0.35 * Math.min(1, Math.abs(span) / (n * 0.75))) *
         Math.min(1, 3 / Math.max(0.1, deviation)) *
         (1 - (0.15 * index) / 23);
       // Do not silently apply a weak or nearly uniform grid. The UI
       // offers a fresh scan or manual mapping if all candidates fail.
-      if (score >= 6.1 && matches >= 7 && matches >= wires.length * 0.78 && ratio <= 0.98)
-        results.push({ score, points, firstFret, lastFret: firstFret + count, wires });
+      if (score >= 6.1)
+        results.push({ score, points, firstFret, lastFret: firstFret + wires.length - 1, wires });
     }
     results.sort((a, b) => b.score - a.score);
     const found = results[0];

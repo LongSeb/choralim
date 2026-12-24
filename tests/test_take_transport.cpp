@@ -4,7 +4,7 @@
 // Deterministic unit tests for choralim::app::TakeTransport:
 //   * bounded mono Dry DI capture (48 kHz and non-48 kHz) and exact stop handoff,
 //   * explicit-only playback, pause, seek, end-of-take stop, and additive monitor mixing,
-//   * wrong-rate playback and capture rejection (both message-thread and RT-thread guards),
+//   * device-rate playback, independent audition layers and strict capture rate guards,
 //   * bounded 300-second capture limit auto-stop exposing captured audio,
 //   * device restarts, device stops, device errors, and disconnected input handling,
 //   * zero heap allocations in RT audio callbacks under RTAllocGuard,
@@ -275,7 +275,7 @@ TEST_CASE("TakeTransport supports non-48k capture and explicit additive playback
     }
 }
 
-TEST_CASE("TakeTransport prevents wrong-rate playback and wrong-rate capture",
+TEST_CASE("TakeTransport follows the output clock while enforcing one sample rate per capture",
           "[take][transport][samplerate]")
 {
     constexpr double kCaptureRate = 44100.0;
@@ -296,37 +296,37 @@ TEST_CASE("TakeTransport prevents wrong-rate playback and wrong-rate capture",
     transport.stopRecording();
     REQUIRE(vectorsBitIdentical(transport.copySamples(), input));
 
-    // Device switches to 48 kHz -> play() must refuse wrong-rate playback.
-    transport.onDeviceAboutToStart(kWrongRate, true);
-    CHECK_FALSE(transport.play(0.0));
-    CHECK_FALSE(transport.isPlaying());
-    CHECK_FALSE(transport.error().empty());
-
-    std::vector<float> outL(256, 0.0f);
-    std::vector<float> outR(256, 0.0f);
-    transport.processPlayback(outL.data(), outR.data(), outL.size(), kWrongRate);
-    for (std::size_t i = 0; i < outL.size(); ++i) {
-        CHECK(outL[i] == 0.0f);
-        CHECK(outR[i] == 0.0f);
-    }
-
-    // Switching back to 44.1 kHz restores valid playback.
-    transport.onDeviceAboutToStart(kCaptureRate, true);
-    REQUIRE(transport.play(0.0));
-    CHECK(transport.isPlaying());
+    // A changed device clock affects playback only, including output-only devices.
+    transport.onDeviceAboutToStart(kWrongRate, false);
+    REQUIRE(transport.play());
     CHECK(transport.error().empty());
-
-    // RT guard: even if an RT playback block arrives with a mismatched sample rate,
-    // playback stops immediately without emitting pitched/corrupted samples.
-    std::fill(outL.begin(), outL.end(), 0.2f);
-    std::fill(outR.begin(), outR.end(), 0.2f);
+    std::vector<float> outL(256), outR(256);
     transport.processPlayback(outL.data(), outR.data(), outL.size(), kWrongRate);
+    CHECK(vectorsBitIdentical(outL, outR));
+    CHECK(transport.positionSeconds() == Approx(256.0 / kWrongRate));
+    for (std::size_t i = 16; i < outL.size(); ++i)
+        REQUIRE(outL[i] == Approx(synthDrySample(i, kWrongRate)).margin(2e-5f));
+
+    // Device restart pauses at a fractional source frame. Resume without snapping.
+    transport.onDeviceAboutToStart(kCaptureRate, true);
+    REQUIRE_FALSE(transport.isPlaying());
+    CHECK(transport.error().empty());
+    REQUIRE(transport.play(transport.positionSeconds()));
+    transport.processPlayback(nullptr, nullptr, 17, kCaptureRate);
+    CHECK(transport.positionSeconds() == Approx(256.0 / kWrongRate + 17.0 / kCaptureRate).margin(1e-13));
+    transport.setDeviceSampleRate(kWrongRate);
+    CHECK(transport.isPlaying());
+    transport.processPlayback(nullptr, nullptr, 13, kWrongRate);
+    CHECK(transport.positionSeconds() == Approx(269.0 / kWrongRate + 17.0 / kCaptureRate).margin(1e-13));
+    REQUIRE(vectorsBitIdentical(transport.copySamples(), input));
+    transport.setDeviceSampleRate(kCaptureRate);
+
+    // Invalid callback clocks still fail closed, leaving the live monitor alone.
+    outL.assign(256, 0.2f);
+    transport.processPlayback(outL.data(), nullptr, outL.size(), std::numeric_limits<double>::quiet_NaN());
     CHECK_FALSE(transport.isPlaying());
     CHECK_FALSE(transport.error().empty());
-    for (std::size_t i = 0; i < outL.size(); ++i) {
-        CHECK(outL[i] == 0.2f);
-        CHECK(outR[i] == 0.2f);
-    }
+    CHECK(std::all_of(outL.begin(), outL.end(), [](float s) { return s == 0.2f; }));
 
     // RT guard during recording: mismatched block rate stops recording and preserves prior samples.
     REQUIRE(transport.startRecording(kCaptureRate));
@@ -391,6 +391,15 @@ TEST_CASE("TakeTransport stops cleanly at the 300-second bounded limit and expos
     CHECK_FALSE(transport.isPlaying()); // reached 300.0 s end inside the 128-sample block
     CHECK(outL[47] == Approx(0.777f));  // 0.001 s = 48 samples -> index 47 is final sample
     CHECK(outL[48] == 0.0f);            // tail untouched
+
+    // A five-minute take must end on the final device frame, even when
+    // the ratio is fractional and the device uses small callbacks.
+    REQUIRE(transport.play());
+    constexpr std::size_t outputFrames = 300 * 44100;
+    for (std::size_t i = 0; i < outputFrames; i += 64)
+        transport.processPlayback(nullptr, nullptr, std::min<std::size_t>(64, outputFrames - i), 44100);
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(transport.positionSeconds() == 300.0);
 }
 
 TEST_CASE("TakeTransport handles device restarts, stops, errors, and disconnected input cleanly",
@@ -1236,7 +1245,7 @@ TEST_CASE("TakeTransport metronome survives seek, pause, restart, live toggle, a
     CHECK(toggledBursts[0].onset == 24000 - 256);
 }
 
-TEST_CASE("TakeTransport metronome handles mono/aliased/null outputs, all sample rates, and rate mismatch",
+TEST_CASE("TakeTransport metronome handles mono/aliased/null outputs, all sample rates, and invalid device clocks",
           "[take][transport][metronome][mono][rate]")
 {
     for (const double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 }) {
@@ -1290,12 +1299,11 @@ TEST_CASE("TakeTransport metronome handles mono/aliased/null outputs, all sample
             transport.processPlayback(nullptr, nullptr, total, rate);
             CHECK_FALSE(transport.isPlaying());
 
-            // Wrong-rate RT guard emits zero clicks.
-            const double wrongRate = (rate == 48000.0) ? 44100.0 : 48000.0;
+            // An invalid output clock never emits clicks.
             REQUIRE(transport.play(0.0));
             std::vector<float> badL(512, 0.25f);
             std::vector<float> badR(512, -0.25f);
-            transport.processPlayback(badL.data(), badR.data(), badL.size(), wrongRate);
+            transport.processPlayback(badL.data(), badR.data(), badL.size(), 0.0);
             CHECK_FALSE(transport.isPlaying());
             for (std::size_t i = 0; i < badL.size(); ++i) {
                 CHECK(badL[i] == 0.25f);
@@ -1477,11 +1485,11 @@ TEST_CASE("TakeTransport::loadTake installs exact mono audio without input or ma
         }
     }
 
-    // Playback refuses while device is closed or mismatched, preserving the loaded take rate.
+    // Opening any output clock permits playback while preserving the loaded take rate.
     CHECK_FALSE(transport.play(0.0));
     CHECK(transport.sampleRate() == Approx(kTakeRate));
     transport.onDeviceAboutToStart(kOtherRate, false);
-    CHECK_FALSE(transport.play(0.0));
+    REQUIRE(transport.play(0.0));
     CHECK(transport.sampleRate() == Approx(kTakeRate));
     REQUIRE(vectorsBitIdentical(transport.copySamples(), saved));
 
@@ -1517,7 +1525,7 @@ TEST_CASE("TakeTransport::loadTake installs exact mono audio without input or ma
     transport.onDeviceAboutToStart(kOtherRate, false);
     REQUIRE(transport.loadTake(saved, kTakeRate));
     CHECK(transport.sampleRate() == Approx(kTakeRate));
-    CHECK_FALSE(transport.play(0.0));
+    REQUIRE(transport.play(0.0));
     CHECK(transport.sampleRate() == Approx(kTakeRate));
 }
 
@@ -1617,8 +1625,13 @@ TEST_CASE("TakeTransport::loadTake and timeline swaps are race-free under a conc
 
     for (int i = 0; i < 60; ++i) {
         REQUIRE(transport.loadTake(saved, kRate));
+        REQUIRE(transport.setPlaybackLoop(0.01, 0.09));
         REQUIRE(transport.play(0.0));
+        transport.setPlaybackMix(0.5f, 0.5f, i % 2 ? 1.25 : 0.75);
+        REQUIRE(transport.setTabPlayback({saved, saved}));
+        REQUIRE(transport.setPracticePlayback({saved, saved}));
         std::this_thread::yield();
+        REQUIRE(transport.setTabPlayback({}));
         REQUIRE(transport.setTimeline(std::vector<Segment>{{0, total}, {0, 1200}}, 0));
         REQUIRE(transport.play(0.0));
         std::this_thread::yield();
@@ -1775,4 +1788,195 @@ TEST_CASE("Explicit stop collects delayed stereo without extending dry capture",
     CHECK(std::all_of(wet[0].begin(), wet[0].end(), [](float s) { return s == -.25f; }));
     CHECK(std::all_of(wet[1].begin(), wet[1].end(), [](float s) { return s == .125f; }));
     CHECK(transport.copySamples() == std::vector<float>(wet[0].size(), 0.f));
+}
+
+TEST_CASE("Playback converts sample rates across uneven blocks without drift or printing the mix",
+          "[take][transport][samplerate]")
+{
+    for (const int rate : {44100, 48000}) {
+        const int output = rate == 44100 ? 48000 : 44100;
+        CAPTURE(rate, output);
+        const auto dry = makeSignal(rate, rate);
+        ca::TakeTransport transport;
+        transport.onDeviceAboutToStart(output, false);
+        REQUIRE(transport.loadTake(dry, rate));
+        REQUIRE(transport.play());
+        std::vector<float> rendered(output + 8, 0.f);
+        std::size_t n = 0;
+        while (n < static_cast<std::size_t>(output)) {
+            const auto count = std::min<std::size_t>(137, output - n);
+            transport.processPlayback(rendered.data() + n, nullptr, count, output);
+            n += count;
+        }
+        CHECK_FALSE(transport.isPlaying());
+        CHECK(transport.positionSeconds() == 1.0);
+        CHECK(transport.sampleRate() == rate);
+        CHECK(transport.copySamples() == dry);
+        double worst = 0.0;
+        for (std::size_t i = 20; i + 20 < n; ++i)
+            worst = std::max(worst, std::abs(static_cast<double>(rendered[i]) - synthDrySample(i, output)));
+        CHECK(worst < 2e-5);
+
+        // A seek during playback replaces fractional phase and stops at the
+        // original take boundary without writing into the monitor tail.
+        REQUIRE(transport.play());
+        transport.processPlayback(nullptr, nullptr, 113, output);
+        transport.seek(0.99);
+        std::fill(rendered.begin(), rendered.end(), -0.25f);
+        transport.processPlayback(nullptr, rendered.data(), output / 100 + 8, output);
+        CHECK_FALSE(transport.isPlaying());
+        CHECK(rendered[0] == Approx(dry[rate * 99 / 100] - 0.25f).margin(2e-5f));
+        CHECK(rendered[output / 100 - 1] != -0.25f);
+        CHECK(rendered[output / 100] == -0.25f);
+    }
+}
+
+TEST_CASE("Downsampling rejects content above the output Nyquist frequency", "[take][transport][samplerate]")
+{
+    ca::TakeTransport transport;
+    std::vector<float> alternating(4800);
+    for (std::size_t i = 0; i < alternating.size(); ++i)
+        alternating[i] = (i & 1) ? -0.5f : 0.5f;
+    REQUIRE(transport.loadTake(alternating, 96000));
+    REQUIRE(transport.play());
+    std::vector<float> output(2400);
+    transport.processPlayback(output.data(), nullptr, output.size(), 48000);
+    REQUIRE_FALSE(transport.isPlaying());
+    CHECK(std::all_of(output.begin() + 20, output.end() - 20, [](float s) { return std::abs(s) < 1e-4f; }));
+}
+
+TEST_CASE("Playback mixes independent stereo layers and discards stale renders on edits and take swaps",
+          "[take][transport][playback][wet]")
+{
+    using Stereo = ca::TakeTransport::Stereo;
+    constexpr auto frames = 4410;
+    const std::vector<float> dry(frames, 0.125f);
+    const Stereo wet{std::vector<float>(frames, -0.25f), std::vector<float>(frames, 0.5f)};
+    const Stereo tab{std::vector<float>(frames, 0.75f), std::vector<float>(frames, -0.5f)};
+    ca::TakeTransport transport;
+    REQUIRE_FALSE(transport.setTabPlayback(tab));
+    REQUIRE(transport.loadTake(dry, 44100, wet));
+    REQUIRE(transport.setTabPlayback(tab));
+    REQUIRE_FALSE(transport.setTabPlayback({dry, {}}));
+    auto invalid = tab;
+    invalid[1].back() = std::numeric_limits<float>::infinity();
+    REQUIRE_FALSE(transport.setPracticePlayback(invalid));
+    REQUIRE_FALSE(transport.setTabPlayback(invalid));
+    transport.setPlaybackMix(0.5f, 0.25f, 0.75);
+    REQUIRE(transport.play());
+    std::array<float, 127> left{}, right{};
+    left.fill(0.125f);
+    {
+        const ScopedSilentViolationHandler silent;
+        const cc::RTAllocGuard guard;
+        cc::resetRealTimeAllocationCount();
+        transport.processPlayback(left.data(), right.data(), left.size(), 48000);
+    }
+    CHECK(cc::getRealTimeAllocationCount() == 0);
+    CHECK(left.back() == 0.1875f);
+    CHECK(right.back() == 0.125f);
+    CHECK(transport.positionSeconds() == Approx(127 * 0.75 / 48000));
+    REQUIRE(transport.setPracticePlayback({dry, dry}));
+    CHECK(transport.copyPlaybackStereo() == wet);
+    CHECK(transport.isPlaying());
+    transport.setPlaybackMix(1, 0, 1);
+    float mono = 0;
+    transport.processPlayback(&mono, &mono, 1, 48000);
+    CHECK(mono == 0.125f);
+    REQUIRE(transport.setPracticePlayback({}));
+    transport.setPlaybackMix(0, 1, 1);
+    mono = 0;
+    transport.processPlayback(nullptr, &mono, 1, 48000);
+    CHECK(mono == 0.125f);
+    REQUIRE(transport.setTabPlayback({}));
+    mono = 0;
+    transport.processPlayback(&mono, nullptr, 1, 48000);
+    CHECK(mono == 0.f);
+    REQUIRE(transport.setTabPlayback(tab));
+    REQUIRE(transport.setPracticePlayback({dry, dry}));
+    transport.setPlaybackMix(1, 1, 1);
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, 2205}}, 100));
+    REQUIRE(transport.play(transport.positionSeconds()));
+    left.fill(0);
+    right.fill(0);
+    transport.processPlayback(left.data(), right.data(), left.size(), 44100);
+    CHECK(left.front() == -0.25f);
+    CHECK(right.front() == 0.5f);
+    CHECK(transport.copyPlaybackStereo() == transport.copyWetSamples());
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{0, frames}}, 0));
+    REQUIRE(transport.setTabPlayback(tab));
+    REQUIRE(transport.setPracticePlayback({dry, dry}));
+    REQUIRE(transport.play());
+    transport.processPlayback(nullptr, nullptr, 113, 48000);
+    const auto seconds = transport.positionSeconds();
+    ca::TakeTransport::StoredTake parked;
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    CHECK(parked.positionSeconds() == seconds);
+    REQUIRE(transport.loadTake(dry, 44100));
+    CHECK(transport.copyPlaybackStereo() == Stereo{dry, dry});
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    CHECK(transport.positionSeconds() == seconds);
+    REQUIRE(transport.play(seconds));
+    float l = 0, r = 0;
+    transport.processPlayback(&l, &r, 1, 48000);
+    CHECK(l == -0.25f);
+    CHECK(r == 0.5f);
+    CHECK(transport.copySamples() == dry);
+    CHECK(transport.copyWetSamples() == wet);
+}
+
+TEST_CASE("Fractional loops preserve overshoot, isolate selected frames and leave no stale loop after editing",
+          "[take][transport][loop]")
+{
+    ca::TakeTransport transport;
+    std::vector<float> input(48000, 0.5f);
+    std::fill(input.begin() + 100, input.begin() + 105, -0.25f);
+    REQUIRE(transport.loadTake(input, 48000));
+    REQUIRE(transport.setPlaybackLoop(100.0 / 48000, 105.0 / 48000));
+    CHECK_FALSE(transport.setPlaybackLoop(0.4, 0.4));
+    CHECK_FALSE(transport.setPlaybackLoop(-0.5, 0.5));
+    CHECK_FALSE(transport.setPlaybackLoop(0, 2));
+    CHECK_FALSE(transport.setPlaybackLoop(0, std::numeric_limits<double>::quiet_NaN()));
+    CHECK_FALSE(transport.setPlaybackLoop(0, 0.01 / 48000));
+    transport.setPlaybackMix(2, -1, 2); // clamp to 1, 0, 1.5x
+    REQUIRE(transport.play());
+    std::array<float, 13> out{};
+    transport.processPlayback(out.data(), nullptr, out.size(), 48000);
+    CHECK(std::all_of(out.begin(), out.end(), [](float s) { return s == -0.25f; }));
+    CHECK(transport.positionSeconds() * 48000 == Approx(104.5));
+    transport.setPlaybackMix(1, 0, 0); // clamp to 0.5x
+    transport.processPlayback(nullptr, nullptr, 1, 48000);
+    CHECK(transport.positionSeconds() * 48000 == Approx(100));
+    transport.setPlaybackMix(1, 0, 1);
+    REQUIRE(transport.setPlaybackLoop(100.0 / 48000, 101.0 / 48000));
+    transport.processPlayback(nullptr, nullptr, 11, 8000);
+    CHECK(transport.positionSample() == 100);
+    REQUIRE(transport.setPlaybackLoop(0, 0));
+    transport.processPlayback(nullptr, nullptr, 11, 48000);
+    CHECK(transport.positionSample() == 111);
+    REQUIRE(transport.setPlaybackLoop(0.5, 0.75));
+    REQUIRE(transport.setTimeline(std::vector<Segment>{{100, 12}}, 0));
+    REQUIRE(transport.play());
+    transport.processPlayback(nullptr, nullptr, 20, 48000);
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(transport.positionSample() == 12);
+}
+
+TEST_CASE("Converted playback keeps the metronome on the project grid at practice speed",
+          "[take][transport][metronome][samplerate]")
+{
+    ca::TakeTransport transport;
+    transport.onDeviceAboutToStart(48000, false);
+    REQUIRE(transport.loadTake(std::vector<float>(44100), 44100));
+    transport.setMetronome(true, 120, 4);
+    transport.setPlaybackMix(0, 0, 0.75);
+    REQUIRE(transport.play());
+    std::vector<float> output(64000);
+    for (std::size_t i = 0; i < output.size(); i += 97)
+        transport.processPlayback(output.data() + i, nullptr, std::min<std::size_t>(97, output.size() - i), 48000);
+    REQUIRE_FALSE(transport.isPlaying());
+    const auto bursts = findClickBursts(output);
+    REQUIRE(bursts.size() == 2);
+    CHECK(bursts[0].onset == 0);
+    CHECK(bursts[1].onset == 32000);
 }

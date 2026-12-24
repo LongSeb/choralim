@@ -3,7 +3,9 @@
 
 #include <choralim/core/transcription.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 
 namespace choralim::core::detail::bends {
 
@@ -150,6 +152,107 @@ inline bool pushed(std::span<const FretHint* const> hints, const GuitarProfile& 
 }
 
 constexpr double hop = static_cast<double>(kAnalysisHop) / kAnalysisRate;
+
+struct PartialPitch {
+    double semitones;
+    std::size_t support;
+};
+
+// Estimate one voice in a narrow band. When two strings approach unison
+// the fundamental merges first, but their higher partials remain separate.
+// Give each partial one vote so a loud stationary string cannot pull the
+// estimate towards the destination. Require at least one upper partial.
+inline std::optional<PartialPitch> partialPitch(const FeatureFrame& frame, double baseHz,
+                                                double low, double high)
+{
+    const double lower = baseHz * std::exp2(low / 12);
+    const double upper = baseHz * std::exp2(high / 12);
+    std::array<SpectralPeak, 6> strongest{};
+    double level = 0;
+    for (const auto& p : frame.peaks) {
+        level = std::max(level, p.magnitude);
+        const auto order = static_cast<int>(std::round(p.hz / ((lower + upper) * .5)));
+        if (order < 1 || order > 6 || p.hz < order * lower || p.hz > order * upper) continue;
+        auto& best = strongest[static_cast<std::size_t>(order - 1)];
+        if (p.magnitude > best.magnitude) best = {p.hz / order, p.magnitude};
+    }
+    std::array<double, 6> pitches{};
+    std::size_t count = 0;
+    for (const auto& p : strongest)
+        if (p.magnitude > .025 * level)
+            pitches[count++] = 12 * std::log2(p.hz / baseHz);
+    if (count < 2) return {};
+    std::ranges::sort(std::span{pitches}.first(count));
+    const double centre = .5 * (pitches[(count - 1) / 2] + pitches[count / 2]);
+    std::size_t support = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (std::abs(pitches[i] - centre) < .16) ++support;
+    if (support < 2 || support * 2 <= count) return {};
+    return PartialPitch{centre, support};
+}
+
+// A louder string already at the target can hide the entire source run
+// from the single-pitch decoder. Reconsider only the attack of an existing
+// note. A whole-step rise must be audible independently of the target.
+inline std::shared_ptr<const BendTrace> unison(std::span<const FeatureFrame> frames,
+                                              const GuitarProfile& profile,
+                                              std::span<const FretHint* const> hints,
+                                              int base, std::size_t from, std::size_t target, std::size_t to)
+{
+    if (to - from < 24 || !std::ranges::any_of(profile.strings, [&](const auto& s) {
+            return base > s.midiNote && base <= s.midiNote + 24;
+        })) return {};
+    const double hz = profile.instrument.referenceA4Hz * std::exp2((base - 69) / 12.);
+    // Inspect at most 256 ms, reserving a further 53 ms for the landing.
+    std::array<std::optional<PartialPitch>, 48> rise{};
+    std::size_t anchor = 0, landing = 0;
+    int overlap = 0, moving = 0, supported = 0;
+    double previous = 0;
+    for (std::size_t i = 0; i < rise.size() && from + i + 10 < to; ++i) {
+        const auto& frame = frames[from + i];
+        rise[i] = partialPitch(frame, hz, -.3, 1.7);
+        if (!rise[i]) {
+            if (moving || i >= 10) return {};
+            overlap = 0;
+            continue;
+        }
+        const double f = rise[i]->semitones;
+        if (f < .25 && !moving) {
+            if (partialPitch(frame, hz, 1.8, 2.2)) ++overlap;
+            anchor = i;
+        } else {
+            if (overlap < 3 || f < previous - .14 || f > previous + .75)
+                return {};
+            ++moving;
+            if (f > .4 && f < 1.4 && rise[i]->support >= 3) ++supported;
+            if (f >= 1.4) {
+                landing = i;
+                break;
+            }
+        }
+        previous = f;
+    }
+    // The shortest ramps need three agreeing harmonics at every
+    // intermediate step, otherwise a jump can smear into a false rise.
+    if (!landing || moving < 4 || (moving == 4 && supported < 3) || moving > 24 ||
+        (target > from && (target + 3 < from + anchor || target > from + landing + 3)) ||
+        motion(hints, profile, base, 2, static_cast<double>(from + anchor) * hop,
+               static_cast<double>(from + landing) * hop) == Motion::slide)
+        return {};
+    // A stationary neighbour or wide vibrato separates again after the
+    // apparent landing. Check for a returning voice over the next 200 ms.
+    for (auto j = from + landing + 7; j <= from + landing + 10; ++j)
+        if (!partialPitch(frames[j], hz, 1.75, 2.25)) return {};
+    for (auto j = from + landing + 7; j < std::min(to, from + landing + 45); j += 2)
+        if (partialPitch(frames[j], hz, -.3, 1.7)) return {};
+    auto result = std::make_shared<BendTrace>();
+    for (auto i = from; i < to; i += BendTrace::stride) {
+        const auto value = i - from <= landing ? rise[i - from] : partialPitch(frames[i], hz, 1.65, 2.35);
+        auto& cents = result->cents.emplace_back();
+        if (value) cents = static_cast<int>(std::round(100 * value->semitones));
+    }
+    return result;
+}
 
 // Follow a single continuous ramp through the intervening fractional
 // pitches. Reject a dead spot, renewed attack or sudden legato jump.

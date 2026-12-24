@@ -2,7 +2,7 @@
 
 **Turn a guitar take into editable tab.** Choralim is an open-source desktop app for Windows and macOS. Record through a microphone or audio interface, listen back and change the fingering before printing a part with or without standard notation.
 
-[**Download v0.2.0-alpha.2**](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2) · [Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Roadmap](ROADMAP.md)
+[**Download v0.3.0-alpha.1**](https://github.com/LongSeb/choralim/releases/tag/v0.3.0-alpha.1) · [Play the guitar demo](https://longseb.github.io/choralim/#interactive-demo) · [Build from source](#build-from-source) · [What changed](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
 **Desktop alpha for Windows x64 and Mac with Apple silicon.** Start with a short take and check the tab by ear. Choralim can miss notes, add extra attacks or suggest the wrong string, especially in dense chords.
 
@@ -14,7 +14,7 @@ Listen for the highlighted F♯ in the [interactive example](https://longseb.git
 
 [Download the PDF](docs/interview/Choralim.pdf) · [Interactive guide and offline instructions](docs/interview/README.md) · [Pre-release checklist](docs/interview/TESTING.md)
 
-## Studio preview · unreleased
+## Studio features
 
 - In **Record**, choose **Import** to transcribe local audio or a movie. On Apple silicon, Choralim automatically looks for the fretboard to guide 21-point hand tracking. Use **Edit neck** to resize individual frets or correct the estimated numbers. Press **Z** over the grid to zoom in for fine adjustments. Hand tracking and transcription run locally without a key. On Mac, **Review…** accepts local annotations. Builds with online review enabled also offer an optional per-movie API call that can incur charges. See the [video guide and privacy details](docs/qa/HAND_TRACKING.md).
 - In builds with guitar separation, **Part → Auto** isolates a single lead for imported videos. Select **Guitar + backing** to keep chords or **Original** for an isolated instrument. Recordings and audio-only files default to the original signal. [Compare modes and retake a video](docs/qa/HAND_TRACKING.md).
@@ -27,7 +27,7 @@ Listen for the highlighted F♯ in the [interactive example](https://longseb.git
 
 ## Get the desktop alpha
 
-Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.2.0-alpha.2) and expand **Assets**. Choose the Choralim ZIP for your computer. GitHub’s **Source code** archives are for building the app yourself.
+Open [the GitHub release](https://github.com/LongSeb/choralim/releases/tag/v0.3.0-alpha.1) and expand **Assets**. Choose the Choralim ZIP for your computer. GitHub’s **Source code** archives are for building the app yourself.
 
 - **Windows x64** — Extract the entire ZIP, then open `Choralim.exe`. Keep the model, libraries and helper programs beside it.
 - **Apple silicon** — Choose the arm64 ZIP for the local model on macOS 14 or later. Unzip it and open `Choralim.app`.
@@ -37,7 +37,7 @@ These are prerelease builds. Check the release notes for signing status and any 
 
 ## Your first take in the public alpha
 
-The instructions through Editing and playback cover v0.2.0-alpha.2. For recorded effects, video and one-take DAW capture see the [studio preview](#studio-preview--unreleased).
+See [studio features](#studio-features) for recorded effects, video import and one-take DAW capture.
 
 1. **Choose an input.** For direct electric guitar, select the interface channel with the guitar connected and check its instrument setting. For acoustic guitar, use a microphone and headphones. Play a few notes and check the meter. Keep the microphone in the same place through calibration and recording.
 2. **Tune and calibrate.** In **Tuner & Calibrate**, the chromatic tuner follows any note. Set the string targets to match your guitar. Start calibration, mute the strings for the noise check, then pluck each string as prompted. If you choose the 12th-fret pass, press down at fret 12. Save the profile for this guitar and tuning.
@@ -45,9 +45,18 @@ The instructions through Editing and playback cover v0.2.0-alpha.2. For recorded
 4. **Check the fingering.** In **Tablature**, select an underlined note to review the suggested positions. Pick the position you played. Changing a fret leaves the recorded sound alone.
 5. **Keep your work.** Choose **Save project** or press **Ctrl+S** (**Cmd+S** on Mac). Open the resulting `.choralim` file on a computer with Choralim to resume editing. You can also export a PDF, MIDI file, ASCII tab or dry WAV.
 
+### Hear a fret edit
+
+**Original** plays the recording, including any captured stereo tone. **Synthesized** plays the current notes through the built-in guitar. **Both** layers them. Change a fret, then press Play again to audition the change. The first play after a change can take longer while the background renderer prepares the take.
+
+- Open **Mix & VST3** to adjust the two levels. Choose a VST3 instrument to replace the built-in guitar, or an effect to process it. **Use monitor** opens the first active monitor effect with default settings. Save your own monitor preset separately.
+- Set the speed between 0.5× and 1.5×. Choralim compensates for pitch changes. Changing speed can pause playback. Press Play to resume.
+- Set A and B at the playhead with **Shift+A** and **Shift+B**. Press **L** to toggle looping.
+- The rendered layer, loop and plug-in choices stay out of saved projects. WAV export remains the dry recording. An unpitched dead note is silent during synthesized playback. A bend marker without a measured curve uses a whole step.
+
 ### What travels with a project
 
-The file contains the edited dry recording, the tab with your corrections and techniques, the guitar profile used for the take, tempo, meter and named song sections. Your recording stays on your computer. If you share the file, the recipient also gets that audio and profile.
+The file contains the edited dry recording, any captured stereo tone, the tab with your corrections and techniques, the guitar profile used for the take, tempo, meter and named song sections. Your recording stays on your computer. If you share the file, the recipient also gets that audio and profile.
 
 A saved project opens paused with the click off and the edited audio as one new clip. The undo history, clipboard, removed audio and monitor effects stay out of the file. Save a separate original before making cuts if you might need the whole recording later.
 
@@ -57,7 +66,7 @@ Switch between up to six takes in memory. Each keeps its own tuning, edits, undo
 
 **Save all takes** (**Ctrl+Shift+S**, **Cmd+Shift+S** on Mac) bundles two or more open takes in one `.choralimset` file. **Open project** restores them in order, including the active take and each playhead. Existing takes stay open. The six-take limit and a 512 MiB audio budget apply when opening a set. For large high-rate recordings, save individual projects instead.
 
-An asterisk marks unsaved changes. **Save project** saves just the active take. You can edit without an audio device. For playback, set the device to the take's sample rate.
+An asterisk marks unsaved changes. **Save project** saves just the active take. You can edit without an audio device. Playback automatically adapts the take to the output device. Opening a 44.1 kHz take on a 48 kHz device preserves the stored audio and note times.
 
 ### Navigating a song
 
@@ -69,7 +78,7 @@ At the start of a verse or chorus, choose **+ Section** and name it. The section
 
 | To do this | In the standalone app |
 | --- | --- |
-| Hear an amp while recording | In **Signal**, use **Add VST3** to chain up to six effects and enable monitoring. The recording and transcription stay dry. |
+| Hear an amp while recording | In **Signal**, use **Add VST3** to chain up to six effects and enable monitoring. Playback includes the monitored tone. Transcription and WAV export use dry DI. |
 | Compare tones | Use the arrows to reorder effects. Toggle each effect, or choose **Bypass all** to hear the dry input. The round-trip estimate includes the FX delay shown alongside it. |
 | Recover from crackling | If bypass sounds clean, use **Signal → Reset FX** between phrases. This briefly stops processing and clears effect tails while keeping the chain and take open. After three separate missed deadlines in one second, Choralim adds one buffer to the effects path. Reset FX retries the original latency. If the late FX count keeps rising, raise the buffer one step in **Audio I/O**. |
 | Inspect a fast run | Roll the wheel over the waveform or tab to zoom. Shift + wheel pans. Press **F** to fit the take. |
@@ -84,7 +93,7 @@ At the start of a verse or chorus, choose **+ Section** and name it. The section
 | Rearrange a phrase | Pause and drag over the waveform to select a range. Cut, move or paste it with its notes. Press **S** to split at the playhead. |
 | Print a part | In **Save PDF**, enter the tempo and meter. Choose tab alone or add a staff. PDF rhythm rounds to sixteenths in 3/4 or 4/4. MIDI preserves the take's timing. |
 
-The **DAW insert** provides calibration and dry passthrough. Place it before an amp simulator. Recording and tab editing live in the standalone app.
+The optional **DAW insert** passes audio through and supports one-take transcription. Review the [host setup and track-arm requirements](docs/qa/DAW_INSERT.md) before enabling capture.
 
 ## How transcription works
 

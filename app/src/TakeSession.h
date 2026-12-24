@@ -2,6 +2,7 @@
 #pragma once
 
 #include "TakeExport.h"
+#include "PracticePlayback.h"
 #include "TakeProject.h"
 #include "TakeTransport.h"
 #include <map>
@@ -49,6 +50,9 @@ public:
     bool recording() const noexcept { return phase_ == Phase::recording; }
     bool hasTake() const noexcept { return phase_ != Phase::empty; }
     bool playing() const;
+    void selectTabPlugin(bool instrument, const juce::File& file);
+    bool rendering() const noexcept { return practice_.rendering(); }
+    void pausePractice() { practice_.pause(); }
     bool projectDirty() const noexcept { return projectDirty_; }
     bool hasUnsavedTakes() const noexcept;
     bool canOpenProject() const noexcept;
@@ -104,6 +108,7 @@ private:
     juce::var notePayload(const core::TabNote& note, unsigned occupied) const;
 
     TakeTransport& transport_;
+    PracticePlayback practice_{transport_};
     mutable std::vector<float> livePeaks_;
     Phase phase_ = Phase::empty;
     core::GuitarProfile profile_;

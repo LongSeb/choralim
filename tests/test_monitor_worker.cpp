@@ -6,6 +6,7 @@
 #include "MonitorHostClient.h"
 #include "TakeTransport.h"
 #include <choralim/core/rt_safety.hpp>
+#include <choralim/core/version.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -52,6 +53,66 @@ struct MonitorClientTest {
 namespace {
 namespace host = choralim::host;
 using namespace std::chrono_literals;
+using choralim::app::MonitorHostClient;
+using choralim::app::MonitorClientTest;
+
+#ifdef CHORALIM_BUILTIN_GAIN_VST3
+constexpr auto builtInGain = CHORALIM_BUILTIN_GAIN_VST3;
+#else
+constexpr auto builtInGain = "";
+#endif
+
+juce::String gainFixture()
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", builtInGain);
+    if (path.isEmpty())
+        SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
+    return path;
+}
+
+juce::String runHelper(const juce::StringArray& args, juce::uint32 expectedExit,
+                       int streams = juce::ChildProcess::wantStdOut)
+{
+    INFO(args.joinIntoString(" ").toStdString());
+    juce::ChildProcess process;
+    REQUIRE(process.start(args, streams));
+    if (!process.waitForProcessToFinish(15000)) {
+        process.kill();
+        FAIL("Host helper timed out");
+    }
+    const auto output = process.readAllProcessOutput().trim();
+    INFO(output.toStdString());
+    REQUIRE(process.getExitCode() == expectedExit);
+    return output;
+}
+
+juce::var helperJson(const juce::StringArray& args, juce::uint32 expectedExit)
+{
+    // Stdout is the protocol. JUCE and macOS diagnostics may appear on stderr.
+    const auto output = runHelper(args, expectedExit);
+    INFO(output.toStdString());
+    REQUIRE_FALSE(output.containsChar('\n'));
+    auto json = juce::JSON::parse(output);
+    REQUIRE(json.isObject());
+    return json;
+}
+
+juce::var settledState(MonitorHostClient& client)
+{
+    const auto until = std::chrono::steady_clock::now() + 15s;
+    while (std::chrono::steady_clock::now() < until) {
+        MonitorClientTest::tick(client);
+        if (MonitorClientTest::caughtUp(client)) {
+            // An acknowledgement can land between the timer's snapshot and caughtUp().
+            MonitorClientTest::tick(client);
+            auto state = client.state();
+            if (state["status"].toString() != "loading" && !static_cast<bool>(state["resetting"]))
+                return state;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    FAIL("Monitor host did not settle: " << juce::JSON::toString(client.state()).toStdString());
+}
 
 struct Session {
     host::MonitorSharedChannel channel;
@@ -96,10 +157,12 @@ struct Session {
         const auto seq = shm.commandSeq.fetch_add(1) + 1;
         const auto until = std::chrono::steady_clock::now() + 15s;
         host::MonitorStatusSnapshot status;
-        while (worker.isRunning() && std::chrono::steady_clock::now() < until) {
+        while (std::chrono::steady_clock::now() < until) {
             if (host::readWorkerStatus(shm, status) && status.ackCommandSeq == seq &&
                 status.status != host::MonitorStatusCode::Loading)
                 return status;
+            if (!worker.isRunning())
+                break;
             std::this_thread::sleep_for(5ms);
         }
         if (!worker.isRunning()) {
@@ -114,7 +177,115 @@ struct Session {
     {
         return sendCommand(host::MonitorCommandType::LoadPlugin, path);
     }
+
+    float* nextInput()
+    {
+        auto& shm = *channel.block();
+        return shm.audio(shm.requestSeq.load() + 1).inputMono;
+    }
+
+    const host::MonitorAudioBlock& process(std::uint32_t count, std::uint32_t generation)
+    {
+        auto& shm = *channel.block();
+        const auto seq = shm.requestSeq.load() + 1;
+        auto& block = shm.audio(seq);
+        block.requestNumSamples = count;
+        block.requestGeneration = generation;
+        shm.requestSeq.store(seq, std::memory_order_release);
+        const auto until = std::chrono::steady_clock::now() + 2s;
+        while (shm.responseSeq.load() != seq && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(1ms);
+        REQUIRE(shm.responseSeq.load() == seq);
+        REQUIRE(block.responseGeneration == generation);
+        return block;
+    }
+
+    void verifyGain(float gain, std::uint32_t count = 128, std::uint32_t generation = 1)
+    {
+        REQUIRE(count <= host::kMonitorMaxBlockSamples);
+        const auto signal = [](std::uint32_t i) { return (static_cast<float>(i) - 64.0f) / 256.0f; };
+        auto* input = nextInput();
+        for (std::uint32_t i = 0; i < count; ++i)
+            input[i] = signal(i);
+        const auto& block = process(count, generation);
+        REQUIRE(block.responseNumSamples == count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            REQUIRE(block.inputMono[i] == signal(i));
+            REQUIRE(block.outputLeft[i] == gain * signal(i));
+            REQUIRE(block.outputRight[i] == gain * signal(i));
+        }
+    }
 };
+
+TEST_CASE("Monitor helpers advertise compatible IPC and reject malformed commands", "[monitor]")
+{
+    for (const auto* tool : {scannerPath, workerPath}) {
+        const bool scanner = juce::String(tool) == scannerPath;
+        const auto info = helperJson({tool, "--protocol"}, 0);
+        const auto name = info["tool"].toString();
+        CHECK(name == (scanner ? "choralim-scanner" : "choralim-plugin-host"));
+        CHECK(info["protocol"].toString() == (scanner ? "choralim.scanner" : "choralim.plugin-host"));
+        CHECK(static_cast<int>(info["protocolVersion"]) == (scanner ? 1 : 3));
+        CHECK(info["coreVersion"].toString() == choralim::core::kVersionString);
+        const auto* capabilities = info["capabilities"].getArray();
+        REQUIRE(capabilities != nullptr);
+        if (scanner) {
+            CHECK(capabilities->contains("vst3-scan"));
+        } else {
+            CHECK(static_cast<int>(info["shmVersion"]) == static_cast<int>(host::kMonitorShmVersion));
+            CHECK(capabilities->contains("shared-memory-audio"));
+            CHECK(capabilities->contains("serial-chain"));
+        }
+        CHECK(runHelper({tool, "--version"}, 0) == name + " " + choralim::core::kVersionString);
+        CHECK(runHelper({tool, "--help"}, 0).contains(scanner ? "--scan" : "--session"));
+        CHECK(runHelper({tool}, 2, juce::ChildProcess::wantStdErr).contains("Usage:"));
+        CHECK(runHelper({tool, "--unsupported"}, 2, juce::ChildProcess::wantStdErr).contains("--unsupported"));
+    }
+}
+
+TEST_CASE("Scanner distinguishes invalid arguments from an effect it cannot load", "[monitor]")
+{
+    const auto usage = helperJson({scannerPath, "--scan"}, 2);
+    CHECK_FALSE(static_cast<bool>(usage["ok"]));
+    CHECK(usage["error"].toString().contains("--scan"));
+    const auto blank = helperJson({scannerPath, "--scan", "  "}, 1);
+    CHECK_FALSE(static_cast<bool>(blank["ok"]));
+    CHECK(blank["error"].toString().contains("empty"));
+    const juce::TemporaryFile missing(".vst3"), malformed(".vst3"), unsupported(".txt");
+    REQUIRE(unsupported.getFile().create().wasOk());
+    REQUIRE(malformed.getFile().create().wasOk());
+    for (const auto* candidate : {&missing, &unsupported, &malformed}) {
+        const auto path = candidate->getFile().getFullPathName();
+        CAPTURE(path.toStdString());
+        const auto result = helperJson({scannerPath, "--scan", path}, 1);
+        REQUIRE(result["ok"].isBool());
+        CHECK_FALSE(static_cast<bool>(result["ok"]));
+        CHECK(result["error"].toString().isNotEmpty());
+        CHECK(result["name"].toString().isEmpty());
+        CHECK(result["manufacturer"].toString().isEmpty());
+    }
+}
+
+TEST_CASE("Monitor sessions reject collisions and incompatible or expired mappings", "[monitor]")
+{
+    host::MonitorSharedChannel owner, peer;
+    const auto id = host::makeMonitorSessionId();
+    std::string error;
+    REQUIRE(owner.create(id));
+    REQUIRE_FALSE(peer.create(id, &error));
+    CHECK_FALSE(error.empty());
+    REQUIRE(peer.open(id));
+    CHECK(peer.block()->hostPid == host::currentProcessId());
+    CHECK(owner.block()->workerPid.load() == host::currentProcessId());
+    peer.close();
+    owner.block()->version = host::kMonitorShmVersion + 1;
+    CHECK(runHelper({workerPath, "--session", juce::String(id)}, 1, juce::ChildProcess::wantStdErr)
+              .contains("Incompatible"));
+    owner.close();
+    CHECK_FALSE(peer.open(id));
+    CHECK_FALSE(peer.open("invalid/name"));
+    CHECK(peer.block() == nullptr);
+}
 
 TEST_CASE("An invalid effect does not terminate the monitor worker", "[monitor]")
 {
@@ -128,46 +299,74 @@ TEST_CASE("An invalid effect does not terminate the monitor worker", "[monitor]"
     CHECK(session.worker.isRunning());
 }
 
+TEST_CASE("An empty monitor session handles stale slot commands and shuts down cleanly", "[monitor]")
+{
+    using Command = host::MonitorCommandType;
+    Session session;
+    session.start();
+    for (auto command : {Command::ConfigureStream, Command::ShowEditor, Command::HideEditor,
+                         Command::SetSlotBypass, Command::MoveSlot, Command::UnloadPlugin, Command::None}) {
+        const auto state = session.sendCommand(command, {}, 2);
+        CHECK(state.status == host::MonitorStatusCode::Empty);
+        CHECK(state.slots.empty());
+        CHECK_FALSE(state.editorVisible);
+    }
+    CHECK(session.process(64, 1).responseNumSamples == 0);
+    session.sendCommand(Command::Shutdown);
+    REQUIRE(session.worker.waitForProcessToFinish(5000));
+    CHECK(session.worker.getExitCode() == 0);
+}
+
 TEST_CASE("The isolated VST3 gain fixture processes a dry mono block in stereo", "[monitor][fixture]")
 {
-    const auto file = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
-    if (file.isEmpty())
-        SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
-    juce::ChildProcess scanner;
-    const juce::StringArray args{scannerPath, "--scan", file};
-    REQUIRE(scanner.start(args));
-    REQUIRE(scanner.waitForProcessToFinish(15000));
-    REQUIRE(scanner.getExitCode() == 0);
-    CHECK(static_cast<bool>(juce::JSON::parse(scanner.readAllProcessOutput())["ok"]));
+    const auto file = gainFixture();
+    const auto scan = helperJson({scannerPath, "--scan", file}, 0);
+    REQUIRE(static_cast<bool>(scan["ok"]));
+    CHECK(scan["error"].toString().isEmpty());
+    CHECK(scan["name"].toString().isNotEmpty());
+    if (file == builtInGain) {
+        CHECK(scan["name"].toString() == "Half Gain");
+        CHECK(scan["manufacturer"].toString() == "Choralim Tests");
+    }
     Session session;
     session.start();
     const auto loaded = session.load(file);
     INFO(loaded.errorMessage);
     REQUIRE(loaded.status == host::MonitorStatusCode::Active);
-    auto& shm = *session.channel.block();
-    for (std::uint64_t seq = 1; seq <= 8; ++seq) {
-        const std::uint32_t count = seq % 2 ? 128 : 61;
-        shm.audio(seq).requestNumSamples = count;
-        shm.audio(seq).requestGeneration = 1;
-        for (std::uint32_t i = 0; i < count; ++i)
-            shm.audio(seq).inputMono[i] = (static_cast<float>(i) - 64.0f) / 256.0f;
-        shm.requestSeq.store(seq);
-        const auto until = std::chrono::steady_clock::now() + 1s;
-        while (shm.responseSeq.load() != seq && std::chrono::steady_clock::now() < until)
-            std::this_thread::sleep_for(1ms);
-        REQUIRE(shm.responseSeq.load() == seq);
-        REQUIRE(shm.audio(seq).responseNumSamples == count);
-        REQUIRE(shm.audio(seq).responseGeneration == 1);
-        for (std::uint32_t i = 0; i < count; ++i) {
-            const float dry = (static_cast<float>(i) - 64.0f) / 256.0f;
-            REQUIRE(shm.audio(seq).inputMono[i] == dry);
-            REQUIRE(shm.audio(seq).outputLeft[i] == 0.5f * dry);
-            REQUIRE(shm.audio(seq).outputRight[i] == 0.5f * dry);
-        }
-    }
+    REQUIRE(loaded.slots.size() == 1);
+    CHECK(loaded.slots.front().name == scan["name"].toString().toStdString());
+    CHECK(loaded.slots.front().path == file.toStdString());
+    for (int i = 0; i < 8; ++i)
+        session.verifyGain(0.5f, i % 2 == 0 ? 128 : 61);
 }
-using choralim::app::MonitorHostClient;
-using choralim::app::MonitorClientTest;
+
+TEST_CASE("Stream changes discard stale monitor audio and split valid blocks at the prepared size", "[monitor][fixture]")
+{
+    const auto file = gainFixture();
+    Session session;
+    session.start();
+    REQUIRE(session.load(file).status == host::MonitorStatusCode::Active);
+    // Appending with a new stream format must also re-prepare the first effect.
+    const auto changed = session.sendCommand(host::MonitorCommandType::LoadPlugin, file, 0, 0, 0, 2, 96000, 32);
+    REQUIRE(changed.status == host::MonitorStatusCode::Active);
+    REQUIRE(changed.activeStreamGeneration == 2);
+    REQUIRE(changed.slots.size() == 2);
+    CHECK(session.process(32, 1).responseNumSamples == 0);
+    CHECK(session.process(0, 2).responseNumSamples == 0);
+    CHECK(session.process(host::kMonitorMaxBlockSamples + 1, 2).responseNumSamples == 0);
+    session.verifyGain(0.25f, 97, 2);
+
+    // Preserve internal headroom across both effects, then limit only the final stereo output.
+    constexpr std::array<float, 5> input{3.0f, -8.0f, 10.0f, std::numeric_limits<float>::infinity(),
+                                          std::numeric_limits<float>::quiet_NaN()};
+    constexpr std::array<float, 5> expected{0.75f, -1.0f, 1.0f, 0.0f, 0.0f};
+    std::copy(input.begin(), input.end(), session.nextInput());
+    const auto& reply = session.process(input.size(), 2);
+    REQUIRE(reply.responseNumSamples == input.size());
+    CHECK(std::equal(expected.begin(), expected.end(), reply.outputLeft));
+    CHECK(std::equal(expected.begin(), expected.end(), reply.outputRight));
+    CHECK(std::isnan(reply.inputMono[4]));
+}
 
 TEST_CASE("A stalled insert cannot block the device or replay a late block", "[monitor]")
 {
@@ -195,6 +394,116 @@ TEST_CASE("A stalled insert cannot block the device or replay a late block", "[m
     REQUIRE(client.processRt(mono.data(), output.data(), nullptr, 128));
     CHECK(output.front() == 0.0f);
     CHECK(shm->requestSeq.load() == 2);
+}
+
+TEST_CASE("The monitor client recovers from rejected inserts and cancels queued loads", "[monitor][fixture]")
+{
+    const juce::File gain(gainFixture());
+    const juce::TemporaryFile missing(".vst3"), invalid(".vst3");
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    MonitorHostClient client;
+    client.load(missing.getFile());
+    REQUIRE(client.state()["status"].toString() == "error");
+    CHECK(MonitorClientTest::workerPid(client) == 0);
+    client.clearError();
+    CHECK(client.state()["status"].toString() == "empty");
+    CHECK(client.state()["path"].toString().isEmpty());
+
+    // An existing but malformed bundle reaches the worker, unlike a missing path.
+    REQUIRE(invalid.getFile().create().wasOk());
+    client.load(invalid.getFile());
+    auto state = settledState(client);
+    REQUIRE(state["status"].toString() == "error");
+    CHECK(state["path"].toString() == invalid.getFile().getFullPathName());
+    CHECK(state["error"].toString().isNotEmpty());
+    const auto pid = MonitorClientTest::workerPid(client);
+    REQUIRE(pid != 0);
+    client.clearError();
+    client.load(gain);
+    state = settledState(client);
+    REQUIRE(state["status"].toString() == "active");
+    REQUIRE(client.slotCount() == 1);
+
+    client.load(invalid.getFile());
+    state = settledState(client);
+    CHECK(state["status"].toString() == "active");
+    CHECK(state["error"].toString().isNotEmpty());
+    CHECK(client.slotCount() == 1);
+    CHECK(MonitorClientTest::workerPid(client) == pid);
+
+    // A stream change and a burst of inserts share the one-command mailbox.
+    client.setStreamFormat(96000, 64);
+    for (int i = 1; i < MonitorHostClient::kMaxSlots; ++i)
+        client.load(gain);
+    client.load(gain);
+    CHECK(client.state()["error"].toString().contains("full"));
+    state = settledState(client);
+    REQUIRE(client.slotCount() == MonitorHostClient::kMaxSlots);
+    CHECK(static_cast<int>(state["pipelineSamples"]) == 64);
+    CHECK(std::abs(client.insertDelayMs() - 64.0 / 96.0) < 0.001);
+    client.clearError();
+    CHECK(client.state()["error"].toString().isEmpty());
+    client.setSlotBypassed(0, true);
+    client.moveSlot(0, MonitorHostClient::kMaxSlots - 1);
+    client.hideEditor();
+    state = settledState(client);
+    REQUIRE(state["slots"].size() == MonitorHostClient::kMaxSlots);
+    CHECK(static_cast<bool>(state["slots"][MonitorHostClient::kMaxSlots - 1]["bypassed"]));
+    CHECK_FALSE(static_cast<bool>(state["editorVisible"]));
+    client.unload();
+    REQUIRE(settledState(client)["status"].toString() == "empty");
+
+    client.load(gain);
+    client.load(gain);
+    client.unload();
+    CHECK(client.insertDelayMs() == 0.0);
+    state = settledState(client);
+    CHECK(state["status"].toString() == "empty");
+    CHECK(client.slotCount() == 0);
+    CHECK(MonitorClientTest::workerPid(client) == pid);
+    client.load(gain);
+    REQUIRE(settledState(client)["status"].toString() == "active");
+    CHECK(client.slotCount() == 1);
+}
+
+TEST_CASE("Malformed and parked monitor blocks never enter wet capture", "[monitor][wet]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto shm = std::make_unique<host::MonitorShmBlock>();
+    MonitorHostClient client;
+    MonitorClientTest::connect(client, *shm, 32);
+    choralim::app::MonitorCapture capture;
+    std::array<float, 64> dry{}, out{};
+    dry.fill(0.25f);
+    out = dry;
+    capture.delay = 32;
+    CHECK_FALSE(client.processRt(nullptr, out.data(), nullptr, 32, &capture));
+    CHECK_FALSE(client.processRt(dry.data(), nullptr, nullptr, 32, &capture));
+    CHECK_FALSE(client.processRt(dry.data(), out.data(), nullptr, 0, &capture));
+    CHECK(out == dry);
+    CHECK(capture.delay == 0);
+
+    // Neither a callback larger than the configured delay nor a parked worker
+    // may submit audio. Only the currently requested channel may be touched.
+    REQUIRE(client.processRt(dry.data(), nullptr, out.data(), 64, &capture));
+    CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+    shm->workerReadyForAudio.store(0);
+    REQUIRE(client.processRt(dry.data(), out.data(), nullptr, 32, &capture));
+    CHECK(shm->requestSeq.load() == 0);
+    CHECK(capture.delay == 0);
+    shm->workerReadyForAudio.store(1);
+    REQUIRE(client.processRt(dry.data(), out.data(), nullptr, 32, &capture));
+    REQUIRE(shm->requestSeq.load() == 1);
+    shm->audio(1).requestNumSamples = 33; // More frames than were submitted.
+    shm->responseSeq.store(1);
+    REQUIRE(client.processRt(dry.data(), out.data(), nullptr, 32, &capture));
+    CHECK(capture.delay == 0);
+    CHECK(shm->requestSeq.load() == 1);
+    shm->responseSeq.store(2); // Response for a sequence the client never issued.
+    REQUIRE(client.processRt(dry.data(), out.data(), nullptr, 32, &capture));
+    CHECK(capture.delay == 0);
+    CHECK(shm->requestSeq.load() == 1);
+    CHECK(static_cast<juce::int64>(client.state()["processedBlocks"]) == 0);
 }
 
 TEST_CASE("Only real worker returns are eligible for recording, including plugin latency", "[monitor][wet]")
@@ -236,29 +545,17 @@ TEST_CASE("Only real worker returns are eligible for recording, including plugin
 
 TEST_CASE("The device client delays wet audio one buffer across short blocks and survives a worker exit", "[monitor][fixture][wet]")
 {
-    auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
-    const bool halfGain = path.isNotEmpty();
-    if (!halfGain)
-        path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_WET_VST3", {});
-    if (path.isEmpty()) SKIP("Set CHORALIM_TEST_GAIN_VST3 or CHORALIM_TEST_WET_VST3.");
+    const auto wet = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_WET_VST3", {});
+    const bool halfGain = wet.isEmpty()
+        || juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {}).isNotEmpty();
+    const auto path = halfGain ? gainFixture() : wet;
     juce::ScopedJuceInitialiser_GUI juceInit;
     MonitorHostClient client;
     client.setStreamFormat(48000, 128);
     client.load(juce::File(path));
-    auto waitForState = [&](const char* status) {
-        const auto until = std::chrono::steady_clock::now() + 8s;
-        while (std::chrono::steady_clock::now() < until) {
-            MonitorClientTest::tick(client);
-            const auto state = client.state()["status"].toString();
-            if (state == status) return true;
-            if (state == "error") break;
-            std::this_thread::sleep_for(5ms);
-        }
-        return false;
-    };
-    const bool active = waitForState("active");
-    INFO(client.state()["error"].toString().toStdString());
-    REQUIRE(active);
+    const auto initial = settledState(client);
+    INFO(initial["error"].toString().toStdString());
+    REQUIRE(initial["status"].toString() == "active");
     CHECK(static_cast<int>(client.state()["pipelineSamples"]) == 128);
     const int delay = 128 + static_cast<int>(client.state()["latencySamples"]);
     CHECK(std::abs(client.insertDelayMs() - delay / 48.0) < 0.001);
@@ -305,7 +602,13 @@ TEST_CASE("The device client delays wet audio one buffer across short blocks and
     REQUIRE(client.processRt(dry.data(), left.data(), nullptr, 128));
     CHECK(std::all_of(left.begin(), left.end(), [](float v) { return v == 0.0f; }));
     MonitorClientTest::stopWorker(client);
-    REQUIRE(waitForState("error"));
+    const auto untilExit = std::chrono::steady_clock::now() + 8s;
+    do {
+        MonitorClientTest::tick(client);
+        if (client.state()["status"].toString() == "error") break;
+        std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < untilExit);
+    REQUIRE(client.state()["status"].toString() == "error");
     CHECK(client.insertDelayMs() == 0.0);
     left = dry;
     CHECK_FALSE(client.processRt(dry.data(), left.data(), nullptr, 128));
@@ -387,36 +690,12 @@ TEST_CASE("Multi-slot IPC snapshot preserves 6 slots, headroom sanitization, and
 TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot bypass, move, removal, and failure isolation",
           "[monitor][fixture]")
 {
-    const auto file = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
-    if (file.isEmpty())
-        SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
+    const auto file = gainFixture();
 
     Session session;
     session.start();
 
     auto& shm = *session.channel.block();
-    std::uint64_t audioSeq = 0;
-    auto processAndVerifyGain = [&](float expectedGain, std::uint32_t count = 128) {
-        ++audioSeq;
-        shm.audio(audioSeq).requestNumSamples = count;
-        shm.audio(audioSeq).requestGeneration = 1;
-        for (std::uint32_t i = 0; i < count; ++i)
-            shm.audio(audioSeq).inputMono[i] = (static_cast<float>(i) - 64.0f) / 256.0f;
-        shm.requestSeq.store(audioSeq, std::memory_order_release);
-        const auto until = std::chrono::steady_clock::now() + 1s;
-        while (shm.responseSeq.load(std::memory_order_acquire) != audioSeq && std::chrono::steady_clock::now() < until)
-            std::this_thread::sleep_for(1ms);
-        REQUIRE(shm.responseSeq.load(std::memory_order_acquire) == audioSeq);
-        REQUIRE(shm.audio(audioSeq).responseNumSamples == count);
-        REQUIRE(shm.audio(audioSeq).responseGeneration == 1);
-        for (std::uint32_t i = 0; i < count; ++i) {
-            const float dry = (static_cast<float>(i) - 64.0f) / 256.0f;
-            REQUIRE(shm.audio(audioSeq).inputMono[i] == dry);
-            REQUIRE(std::abs(shm.audio(audioSeq).outputLeft[i] - expectedGain * dry) < 1e-6f);
-            REQUIRE(std::abs(shm.audio(audioSeq).outputRight[i] - expectedGain * dry) < 1e-6f);
-        }
-    };
-
     // Append 3 serial instances into the same single worker.
     auto st = session.load(file);
     INFO(st.errorMessage);
@@ -424,19 +703,19 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
     REQUIRE(st.slots.size() == 1);
     const std::uint32_t workerPid = shm.workerPid.load();
     REQUIRE(workerPid != 0);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     st = session.load(file);
     REQUIRE(st.status == host::MonitorStatusCode::Active);
     REQUIRE(st.slots.size() == 2);
     CHECK(shm.workerPid.load() == workerPid);
-    processAndVerifyGain(0.25f);
+    session.verifyGain(0.25f);
 
     st = session.load(file);
     REQUIRE(st.status == host::MonitorStatusCode::Active);
     REQUIRE(st.slots.size() == 3);
     CHECK(shm.workerPid.load() == workerPid);
-    processAndVerifyGain(0.125f, 61);
+    session.verifyGain(0.125f, 61);
 
     // Per-slot bypass and all-bypassed dry.
     st = session.sendCommand(host::MonitorCommandType::SetSlotBypass, {}, 1, 0, 1);
@@ -445,35 +724,35 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
     CHECK_FALSE(st.slots[0].bypassed);
     CHECK(st.slots[1].bypassed);
     CHECK_FALSE(st.slots[2].bypassed);
-    processAndVerifyGain(0.25f);
+    session.verifyGain(0.25f);
 
     st = session.sendCommand(host::MonitorCommandType::SetSlotBypass, {}, 0, 0, 1);
     REQUIRE(st.slots[0].bypassed);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     st = session.sendCommand(host::MonitorCommandType::SetSlotBypass, {}, 2, 0, 1);
     REQUIRE(st.slots[2].bypassed);
     CHECK(st.latencySamples == 0);
-    processAndVerifyGain(1.0f); // all slots bypassed -> dry output
+    session.verifyGain(1.0f); // all slots bypassed -> dry output
 
     // Un-bypass slot 1 only, then move it across the chain and verify bypass state follows the slot.
     st = session.sendCommand(host::MonitorCommandType::SetSlotBypass, {}, 1, 0, 0);
     REQUIRE_FALSE(st.slots[1].bypassed);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     st = session.sendCommand(host::MonitorCommandType::MoveSlot, {}, 1, 0);
     REQUIRE(st.slots.size() == 3);
     CHECK_FALSE(st.slots[0].bypassed);
     CHECK(st.slots[1].bypassed);
     CHECK(st.slots[2].bypassed);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     st = session.sendCommand(host::MonitorCommandType::MoveSlot, {}, 0, 2);
     REQUIRE(st.slots.size() == 3);
     CHECK(st.slots[0].bypassed);
     CHECK(st.slots[1].bypassed);
     CHECK_FALSE(st.slots[2].bypassed);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     // Failed append must preserve existing slots, their bypass flags, and live audio.
     const juce::TemporaryFile missing(".vst3");
@@ -484,7 +763,7 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
     CHECK(st.slots[0].bypassed);
     CHECK(st.slots[1].bypassed);
     CHECK_FALSE(st.slots[2].bypassed);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     // Per-slot removal preserves remaining slots and their bypass states.
     st = session.sendCommand(host::MonitorCommandType::UnloadPlugin, {}, 0);
@@ -492,10 +771,10 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
     REQUIRE(st.slots.size() == 2);
     CHECK(st.slots[0].bypassed);
     CHECK_FALSE(st.slots[1].bypassed);
-    processAndVerifyGain(0.5f);
+    session.verifyGain(0.5f);
 
     st = session.sendCommand(host::MonitorCommandType::SetSlotBypass, {}, 0, 0, 0);
-    processAndVerifyGain(0.25f);
+    session.verifyGain(0.25f);
 
     // Fill to the 6-slot maximum and verify serial compounding (0.5^6 = 1/64) and 7th-slot rejection.
     for (int extra = 0; extra < 4; ++extra) {
@@ -503,13 +782,13 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
         REQUIRE(st.status == host::MonitorStatusCode::Active);
     }
     REQUIRE(st.slots.size() == host::kMonitorMaxSlots);
-    processAndVerifyGain(1.0f / 64.0f);
+    session.verifyGain(1.0f / 64.0f);
 
     st = session.load(file);
     REQUIRE(st.status == host::MonitorStatusCode::Active);
     CHECK_FALSE(st.errorMessage.empty());
     REQUIRE(st.slots.size() == host::kMonitorMaxSlots);
-    processAndVerifyGain(1.0f / 64.0f);
+    session.verifyGain(1.0f / 64.0f);
 
     // Unload all slots cleanly.
     st = session.sendCommand(host::MonitorCommandType::UnloadPlugin, {}, host::kMonitorAllSlots);
@@ -522,26 +801,11 @@ TEST_CASE("A single isolated worker chains up to 6 VST3 instances with per-slot 
 TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline with RT safety, bypass, move, and dry fallback",
           "[monitor][fixture]")
 {
-    const auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
-    if (path.isEmpty())
-        SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
+    const auto path = gainFixture();
 
     juce::ScopedJuceInitialiser_GUI juceInit;
     MonitorHostClient client;
     client.setStreamFormat(48000, 128);
-
-    auto waitUntilSettled = [&]() {
-        const auto until = std::chrono::steady_clock::now() + 8s;
-        while (std::chrono::steady_clock::now() < until) {
-            MonitorClientTest::tick(client);
-            const auto st = client.state();
-            const auto status = st["status"].toString();
-            if (MonitorClientTest::caughtUp(client) && status != "loading")
-                return st;
-            std::this_thread::sleep_for(5ms);
-        }
-        return client.state();
-    };
 
     auto waitWorkerAudioReady = [&]() {
         const auto until = std::chrono::steady_clock::now() + 1s;
@@ -583,7 +847,7 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
 
     // Load 3 instances sequentially into ONE worker and verify one-block pipeline throughout.
     client.load(juce::File(path));
-    auto st = waitUntilSettled();
+    auto st = settledState(client);
     INFO(st["error"].toString().toStdString());
     REQUIRE(st["status"].toString() == "active");
     REQUIRE(static_cast<int>(st["maxSlots"]) == 6);
@@ -595,7 +859,7 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     verifyChainGain(0.5f);
 
     client.load(juce::File(path));
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["status"].toString() == "active");
     REQUIRE(st["slots"].getArray()->size() == 2);
     CHECK(MonitorClientTest::workerPid(client) == pid);
@@ -604,7 +868,7 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     verifyChainGain(0.25f);
 
     client.load(juce::File(path));
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["status"].toString() == "active");
     REQUIRE(st["slots"].getArray()->size() == 3);
     CHECK(MonitorClientTest::workerPid(client) == pid);
@@ -620,18 +884,20 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     REQUIRE(st["slots"].getArray()->size() == 3);
     verifyChainGain(0.125f);
 
-    // Per-slot editor visibility tracks its slot across moves and unrelated removals.
+    // The built-in effect deliberately has no editor, so CI runs without a window.
+    // An external editor-equipped fixture additionally verifies ownership across moves.
+    const bool hasEditor = path != builtInGain;
     client.showEditor(1);
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["slots"].getArray()->size() == 3);
-    CHECK(static_cast<bool>(st["editorVisible"]));
+    CHECK(static_cast<bool>(st["editorVisible"]) == hasEditor);
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[0]["editorVisible"]));
-    CHECK(static_cast<bool>((*st["slots"].getArray())[1]["editorVisible"]));
+    CHECK(static_cast<bool>((*st["slots"].getArray())[1]["editorVisible"]) == hasEditor);
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[2]["editorVisible"]));
 
     // Per-slot bypass and move keep slot metadata, editor ownership, and audio in sync.
     client.setSlotBypassed(1, true);
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["slots"].getArray()->size() == 3);
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[0]["bypassed"]));
     CHECK(static_cast<bool>((*st["slots"].getArray())[1]["bypassed"]));
@@ -639,32 +905,32 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     verifyChainGain(0.25f);
 
     client.resetEffects();
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["slots"].getArray()->size() == 3);
     CHECK_FALSE(static_cast<bool>(st["resetting"]));
     CHECK(static_cast<bool>((*st["slots"].getArray())[1]["bypassed"]));
-    CHECK(static_cast<bool>((*st["slots"].getArray())[1]["editorVisible"]));
+    CHECK(static_cast<bool>((*st["slots"].getArray())[1]["editorVisible"]) == hasEditor);
     CHECK(MonitorClientTest::workerPid(client) == pid);
     verifyChainGain(0.25f);
 
     client.moveSlot(1, 0);
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["slots"].getArray()->size() == 3);
     CHECK(static_cast<bool>((*st["slots"].getArray())[0]["bypassed"]));
-    CHECK(static_cast<bool>((*st["slots"].getArray())[0]["editorVisible"]));
+    CHECK(static_cast<bool>((*st["slots"].getArray())[0]["editorVisible"]) == hasEditor);
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[1]["bypassed"]));
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[1]["editorVisible"]));
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[2]["bypassed"]));
     verifyChainGain(0.25f);
 
     client.hideEditor(0);
-    st = waitUntilSettled();
+    st = settledState(client);
     CHECK_FALSE(static_cast<bool>(st["editorVisible"]));
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[0]["editorVisible"]));
 
     // Stream format change re-prepares all slots while preserving order and bypass flags.
     client.setStreamFormat(48000, 64);
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["status"].toString() == "active");
     REQUIRE(st["slots"].getArray()->size() == 3);
     CHECK(static_cast<int>(st["pipelineSamples"]) == 64);
@@ -672,7 +938,7 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[1]["bypassed"]));
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[2]["bypassed"]));
     client.setStreamFormat(48000, 128);
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["status"].toString() == "active");
     CHECK(static_cast<int>(st["pipelineSamples"]) == 128);
     verifyChainGain(0.25f);
@@ -696,7 +962,7 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
     // Bypassing every remaining active slot yields zero-delay dry passthrough.
     client.setSlotBypassed(1, true);
     client.setSlotBypassed(2, true);
-    st = waitUntilSettled();
+    st = settledState(client);
     CHECK_FALSE(static_cast<bool>(st["bypassed"])); // global bypass still off
     CHECK(static_cast<int>(st["pipelineSamples"]) == 0);
     CHECK(static_cast<int>(st["latencySamples"]) == 0);
@@ -707,13 +973,13 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
 
     // Re-enable slot 2, remove the two bypassed slots, and verify the surviving slot still processes.
     client.setSlotBypassed(2, false);
-    st = waitUntilSettled();
+    st = settledState(client);
     CHECK(static_cast<int>(st["pipelineSamples"]) == 128);
     verifyChainGain(0.5f);
 
     client.unloadSlot(0);
     client.unloadSlot(0);
-    st = waitUntilSettled();
+    st = settledState(client);
     REQUIRE(st["status"].toString() == "active");
     REQUIRE(st["slots"].getArray()->size() == 1);
     CHECK_FALSE(static_cast<bool>((*st["slots"].getArray())[0]["bypassed"]));
@@ -721,7 +987,7 @@ TEST_CASE("MonitorHostClient drives a multi-slot chain over one block pipeline w
 
     // Removing the last slot returns to empty dry state cleanly.
     client.unloadSlot(0);
-    st = waitUntilSettled();
+    st = settledState(client);
     CHECK(st["status"].toString() == "empty");
     CHECK(st["slots"].getArray()->isEmpty());
     CHECK(client.insertDelayMs() == 0.0);
@@ -968,23 +1234,10 @@ TEST_CASE("Repeated FX stalls enable bounded jitter protection without replaying
 TEST_CASE("Low-latency 32 and 64 frame monitor buffers stay accurate across active streaming and idle resume",
           "[monitor][fixture]")
 {
-    const auto path = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_GAIN_VST3", {});
-    if (path.isEmpty())
-        SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 test fixture.");
+    const auto path = gainFixture();
 
     juce::ScopedJuceInitialiser_GUI juceInit;
     MonitorHostClient client;
-    auto waitUntilSettled = [&]() {
-        const auto until = std::chrono::steady_clock::now() + 8s;
-        while (std::chrono::steady_clock::now() < until) {
-            MonitorClientTest::tick(client);
-            const auto st = client.state();
-            if (MonitorClientTest::caughtUp(client) && st["status"].toString() != "loading")
-                return st;
-            std::this_thread::sleep_for(5ms);
-        }
-        return client.state();
-    };
     auto waitWorkerReady = [&]() {
         const auto until = std::chrono::steady_clock::now() + 1s;
         while (!MonitorClientTest::ready(client) && std::chrono::steady_clock::now() < until)
@@ -994,13 +1247,13 @@ TEST_CASE("Low-latency 32 and 64 frame monitor buffers stay accurate across acti
 
     client.setStreamFormat(48000.0, 32);
     client.load(juce::File(path));
-    auto st = waitUntilSettled();
+    auto st = settledState(client);
     INFO(st["error"].toString().toStdString());
     REQUIRE(st["status"].toString() == "active");
 
     for (const int blockSize : { 32, 64 }) {
         client.setStreamFormat(48000.0, blockSize);
-        st = waitUntilSettled();
+        st = settledState(client);
         REQUIRE(st["status"].toString() == "active");
         CHECK(static_cast<int>(st["pipelineSamples"]) == blockSize);
         CHECK(std::abs(client.insertDelayMs() - static_cast<double>(blockSize) / 48.0) < 0.001);

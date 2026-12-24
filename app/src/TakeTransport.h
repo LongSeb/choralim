@@ -9,11 +9,12 @@
 //      onDeviceError(), isRecording(), isPlaying(), sampleRate(), durationSeconds(),
 //      positionSeconds(), sampleCount(), reachedLimit(),
 //      setMetronome(), metronomeEnabled(), bpm(), beatsPerBar(),
-//      setMetronomeOffsetSeconds(), metronomeOffsetSeconds()
+//      setMetronomeOffsetSeconds(), metronomeOffsetSeconds(), setPlaybackMix()
 //  * Message thread (serialized caller):
 //      startRecording(), stopRecording(), loadTake(), play(), pause(), seek(), clear(),
 //      copySamples(), error(), onDeviceAboutToStart(), onDeviceStopped(),
-//      setDeviceSampleRate(), setInputConnected(), setTimeline(), peakEnvelope()
+//      setDeviceSampleRate(), setInputConnected(), setTimeline(), peakEnvelope(),
+//      setTabPlayback(), setPracticePlayback(), copyPlaybackStereo(), setPlaybackLoop()
 //
 // Synchronization design
 //  * Sample storage is allocated once on the message thread in startRecording() for up to
@@ -46,6 +47,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <thread>
 #include <vector>
@@ -75,6 +77,15 @@ public:
     explicit TakeTransport(double maxDurationSeconds = kDefaultMaxDurationSeconds) noexcept
         : maxDurationSeconds_(sanitizeMaxDuration(maxDurationSeconds))
     {
+        // Blackman-windowed sinc. Only one half is needed by the symmetric
+        // interpolator. Compute the table here, never on first use in RT.
+        sinc_[0] = 1.0f;
+        for (std::size_t i = 1; i < sinc_.size(); ++i) {
+            const double x = std::numbers::pi * static_cast<double>(i) / kSincResolution;
+            const double angle = x / kSincRadius;
+            const double window = 0.42 + 0.5 * std::cos(angle) + 0.08 * std::cos(2.0 * angle);
+            sinc_[i] = static_cast<float>(window * std::sin(x) / x);
+        }
     }
 
     ~TakeTransport()
@@ -92,6 +103,51 @@ public:
     // ---- Message-thread transport control ---------------------------------------------------
 
     using Stereo = std::array<std::vector<float>, 2>;
+
+    /// Install an audition-only layer at the source sample rate. Neither this
+    /// layer nor the mix is ever printed into a take, a project or a WAV.
+    bool setTabPlayback(Stereo audio) { return setPlaybackLayer(tab_, audio); }
+
+    /// Optional speed-compensated original, aligned to the same project clock.
+    bool setPracticePlayback(Stereo audio) { return setPlaybackLayer(practice_, audio); }
+
+    /// The audible original without any practice processing, tab or gain.
+    [[nodiscard]] Stereo copyPlaybackStereo() const
+    {
+        if (hasWetPlayback())
+            return copyWetSamples();
+        Stereo result;
+        result[0] = copySamples();
+        result[1] = result[0];
+        return result;
+    }
+
+    /// Gains are published together, so switching between solos is atomic.
+    /// Speed is varispeed for both layers, in units of project seconds per second.
+    void setPlaybackMix(float original, float synth, double speed) noexcept
+    {
+        gains_.store({std::isfinite(original) ? std::clamp(original, 0.0f, 1.0f) : 1.0f,
+                      std::isfinite(synth) ? std::clamp(synth, 0.0f, 1.0f) : 0.0f},
+                     std::memory_order_release);
+        speed_.store(std::isfinite(speed) ? std::clamp(speed, 0.5, 1.5) : 1.0, std::memory_order_release);
+    }
+
+    /// Repeat [start, end) in project seconds. Pass (0, 0) to disable.
+    bool setPlaybackLoop(double startSeconds, double endSeconds) noexcept
+    {
+        if (startSeconds == 0.0 && endSeconds == 0.0) {
+            loop_.store({}, std::memory_order_release);
+            return true;
+        }
+        if (isRecording() || !(startSeconds >= 0 && startSeconds < endSeconds && endSeconds <= durationSeconds()))
+            return false;
+        const auto first = secondsToSampleClamped(startSeconds, sampleRate(), sampleCount());
+        const auto end = secondsToSampleClamped(endSeconds, sampleRate(), sampleCount());
+        if (first >= end || end > std::numeric_limits<std::uint32_t>::max())
+            return false;
+        loop_.store({static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(end)}, std::memory_order_release);
+        return true;
+    }
 
     struct WetInput {
         const float* left;
@@ -302,8 +358,7 @@ public:
     /// Starts playback of the stopped take from `fromSeconds` (clamped to [0, duration]).
     /// Never called automatically; playback starts only on explicit request.
     /// Rejects playback when recording, when no audio is captured, when the device is closed,
-    /// when `fromSeconds` is non-finite, when the take rate mismatches the active device rate,
-    /// or when starting at/past the end of the take.
+    /// when `fromSeconds` is non-finite, or when starting at/past the end of the take.
     bool play(double fromSeconds = 0.0)
     {
         if (state_.load(std::memory_order_acquire) == State::Recording) {
@@ -328,25 +383,24 @@ public:
             return false;
         }
 
-        const double deviceRate = configuredDeviceSampleRate_.load(std::memory_order_acquire);
-        if (deviceRate > 0.0 && !sampleRatesMatch(deviceRate, sr)) {
-            setMessageError("Cannot play take: recorded sample rate does not match active audio device.");
-            return false;
-        }
-
-        // Quiesce any currently running playback before repositioning.
-        if (state_.load(std::memory_order_acquire) == State::Playing) {
-            state_.store(State::Stopped, std::memory_order_seq_cst);
-            waitForRtQuiesce();
-        }
+        // A restart may have changed the output clock since the last play.
         recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
-        metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
+        pauseAndQuiesce();
+        cursorError_ = 0;
+        const double deviceRate = configuredDeviceSampleRate_.load(std::memory_order_acquire);
+        metronomeParams_ = computeMetronomeParams(deviceRate > 0 ? deviceRate : sr);
 
-        const std::size_t targetSample = secondsToSampleClamped(fromSeconds, sr, written);
+        // Resuming the published position must not round away sub-frame phase.
+        const double cursor = playheadSamples_.load(std::memory_order_acquire);
+        double targetSample = fromSeconds == cursor / sr ? cursor
+            : static_cast<double>(secondsToSampleClamped(fromSeconds, sr, written));
+        const auto loop = loop_.load(std::memory_order_acquire);
+        if (loop.end && (targetSample < loop.first || targetSample >= loop.end))
+            targetSample = loop.first;
         pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
         playheadSamples_.store(targetSample, std::memory_order_release);
 
-        if (targetSample >= written) {
+        if (targetSample >= static_cast<double>(written)) {
             state_.store(State::Stopped, std::memory_order_seq_cst);
             setMessageError("Playback start position is at or past the end of the take.");
             return false;
@@ -368,7 +422,7 @@ public:
         metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
         const std::size_t pending = pendingSeekSample_.exchange(kNoPendingSeek, std::memory_order_acq_rel);
         if (pending != kNoPendingSeek)
-            playheadSamples_.store(pending, std::memory_order_release);
+            playheadSamples_.store(static_cast<double>(pending), std::memory_order_release);
     }
 
     /// Moves the playback position (clamped to [0, duration]). No-op while recording, when
@@ -395,13 +449,13 @@ public:
                 waitForRtQuiesce();
                 metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
                 pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
-                playheadSamples_.store(written, std::memory_order_release);
+                playheadSamples_.store(static_cast<double>(written), std::memory_order_release);
             } else {
                 pendingSeekSample_.store(targetSample, std::memory_order_release);
             }
         } else {
             pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
-            playheadSamples_.store(targetSample, std::memory_order_release);
+            playheadSamples_.store(static_cast<double>(targetSample), std::memory_order_release);
         }
     }
 
@@ -451,8 +505,8 @@ public:
         if (currentState == State::Idle || currentState == State::Recording)
             return 0;
         const std::size_t pending = pendingSeekSample_.load(std::memory_order_acquire);
-        const std::size_t pos =
-            (pending != kNoPendingSeek) ? pending : playheadSamples_.load(std::memory_order_acquire);
+        const std::size_t pos = (pending != kNoPendingSeek) ? pending
+            : static_cast<std::size_t>(std::round(playheadSamples_.load(std::memory_order_acquire)));
         return std::min(pos, writtenSamples_.load(std::memory_order_acquire));
     }
 
@@ -516,6 +570,7 @@ public:
         }
 
         pauseAndQuiesce();
+        clearPlaybackLayers();
         const std::size_t sourceCount = source;
         if (identity) {
             activeData_.store(samples_.data(), std::memory_order_release);
@@ -533,9 +588,7 @@ public:
             activeData_.store(edited_.data(), std::memory_order_release);
             writtenSamples_.store(total, std::memory_order_release);
         }
-        pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
-        playheadSamples_.store(std::min(playheadSample, writtenSamples_.load(std::memory_order_acquire)),
-                               std::memory_order_release);
+        seekSample(playheadSample);
         return true;
     }
 
@@ -600,9 +653,9 @@ public:
         }
 
         const std::size_t pending = pendingSeekSample_.load(std::memory_order_acquire);
-        const std::size_t pos =
-            (pending != kNoPendingSeek) ? pending : playheadSamples_.load(std::memory_order_acquire);
-        return static_cast<double>(pos) / sr;
+        const double pos = (pending != kNoPendingSeek) ? static_cast<double>(pending)
+                                                      : playheadSamples_.load(std::memory_order_acquire);
+        return pos / sr;
     }
 
     /// Message thread only. Clear the destination when starting a new take.
@@ -755,9 +808,6 @@ public:
             }
         } else if (prevState == State::Playing) {
             pause();
-            const double takeRate = takeSampleRate_.load(std::memory_order_acquire);
-            if (sanitizedRate > 0.0 && takeRate > 0.0 && !sampleRatesMatch(sanitizedRate, takeRate))
-                rtError_.store(ErrorCode::SampleRateMismatch, std::memory_order_release);
         }
 
         recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
@@ -776,19 +826,15 @@ public:
 
         const State currentState = state_.load(std::memory_order_acquire);
         const double takeRate = takeSampleRate_.load(std::memory_order_acquire);
-        if (sanitizedRate > 0.0 && takeRate > 0.0 && !sampleRatesMatch(sanitizedRate, takeRate)) {
-            if (currentState == State::Recording) {
-                State expected = State::Recording;
-                if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst)) {
-                    waitForRtQuiesce();
-                    recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
-                    metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
-                    pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
-                    playheadSamples_.store(0, std::memory_order_release);
-                    rtError_.store(ErrorCode::SampleRateMismatch, std::memory_order_release);
-                }
-            } else if (currentState == State::Playing) {
-                pause();
+        if (currentState == State::Recording && sanitizedRate > 0.0 && takeRate > 0.0
+            && !sampleRatesMatch(sanitizedRate, takeRate)) {
+            State expected = State::Recording;
+            if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst)) {
+                waitForRtQuiesce();
+                recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
+                metronomeResetEpoch_.fetch_add(1, std::memory_order_release);
+                pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
+                playheadSamples_.store(0, std::memory_order_release);
                 rtError_.store(ErrorCode::SampleRateMismatch, std::memory_order_release);
             }
         }
@@ -929,7 +975,7 @@ public:
     /// Mixes stereo or dry mono playback and the optional metronome click additively
     /// into `outLeft` and `outRight`, preserving any live monitor signal
     /// already in those buffers and staying completely independent of monitor mute or Dry DI
-    /// capture. Stops cleanly at the end of the take, at the capture limit, or on rate mismatch.
+    /// capture. The take stays at its source rate even across device changes.
     void processPlayback(float* outLeft,
                          float* outRight,
                          std::size_t numSamples,
@@ -956,8 +1002,7 @@ public:
             return;
 
         const double takeRate = takeSampleRate_.load(std::memory_order_acquire);
-        if (!isValidSampleRate(deviceSampleRate) || !(takeRate > 0.0)
-            || !sampleRatesMatch(deviceSampleRate, takeRate)) {
+        if (!isValidSampleRate(deviceSampleRate) || deviceSampleRate < 1.0 || !(takeRate > 0.0)) {
             metronomeVoice_.reset();
             State expected = State::Playing;
             if (state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel))
@@ -974,54 +1019,76 @@ public:
             return;
         }
 
-        std::size_t pos = playheadSamples_.load(std::memory_order_relaxed);
-        const std::size_t pending = pendingSeekSample_.exchange(kNoPendingSeek, std::memory_order_acq_rel);
-        if (pending != kNoPendingSeek)
-            pos = std::min(pending, written);
-
-        if (pos >= written) {
-            metronomeVoice_.reset();
-            playheadSamples_.store(written, std::memory_order_release);
-            State expected = State::Playing;
-            (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel);
-            return;
+        const auto loop = loop_.load(std::memory_order_acquire);
+        const std::size_t first = loop.first;
+        const std::size_t end = loop.end ? loop.end : written;
+        double pos = playheadSamples_.load(std::memory_order_relaxed);
+        const auto pending = pendingSeekSample_.exchange(kNoPendingSeek, std::memory_order_acq_rel);
+        if (pending != kNoPendingSeek) {
+            pos = static_cast<double>(pending);
+            cursorError_ = 0;
+        }
+        if (loop.end && (pos < loop.first || pos >= loop.end)) {
+            pos = static_cast<double>(first);
+            cursorError_ = 0;
         }
 
-        const std::size_t toRead = std::min(numSamples, written - pos);
-        const bool writeLeft = (outLeft != nullptr);
-        const bool writeRight = (outRight != nullptr && outRight != outLeft);
+        const auto gains = gains_.load(std::memory_order_acquire);
+        const auto& original = !practice_[0].empty() ? practice_ : (timelineEdited_ ? editedWet_ : wet_);
+        const bool stereo = !practice_[0].empty() || hasWetPlayback();
+        const PlaybackSources sources {stereo ? original[0].data() : src, stereo ? original[1].data() : src,
+                                       tab_[0].data(), tab_[1].data(), gains.original,
+                                       tab_[0].empty() ? 0.0f : gains.synth};
 
-        if (hasWetPlayback()) {
-            const auto& stereo = timelineEdited_ ? editedWet_ : wet_;
-            for (std::size_t i = 0; i < toRead; ++i) {
-                const float l = stereo[0][pos + i], r = stereo[1][pos + i];
-                if (writeLeft && writeRight) {
-                    outLeft[i] += l;
-                    outRight[i] += r;
-                } else if (writeLeft || writeRight) {
-                    (writeLeft ? outLeft : outRight)[i] += 0.5f * l + 0.5f * r;
+        // A single fractional source cursor drives every layer. Derive each
+        // frame from its segment origin to avoid accumulating per-sample drift.
+        const double speed = speed_.load(std::memory_order_acquire);
+        const double step = takeRate * speed / deviceSampleRate;
+        const double clockRate = deviceSampleRate / speed;
+        constexpr double boundaryTolerance = 1e-7; // source frames
+        const double boundary = static_cast<double>(end) - boundaryTolerance;
+        std::size_t rendered = 0;
+        while (rendered < numSamples && pos < static_cast<double>(end)) {
+            const auto start = rendered;
+            const double origin = pos;
+            double advance;
+            do {
+                if ((outLeft || outRight) && (sources.original != 0 || sources.synth != 0)) {
+                    const auto [l, r] = playbackFrame(sources, pos, step, first, end);
+                    if (outLeft && outRight && outLeft != outRight) {
+                        outLeft[rendered] += l;
+                        outRight[rendered] += r;
+                    } else {
+                        (outLeft ? outLeft : outRight)[rendered] += 0.5f * l + 0.5f * r;
+                    }
+                }
+                ++rendered;
+                advance = static_cast<double>(rendered - start) * step - cursorError_;
+                pos = origin + advance;
+            } while (rendered < numSamples && pos < boundary);
+            // Compensated summation across callbacks keeps a long take from
+            // gaining an extra output frame at its end after many tiny blocks.
+            cursorError_ = (pos - origin) - advance;
+
+            // Schedule clicks in device frames, preserving project tempo and
+            // offsets. A loop can cross several beat grids in one callback.
+            renderMetronome(outLeft ? outLeft + start : nullptr, outRight ? outRight + start : nullptr,
+                            static_cast<std::size_t>(std::round(origin / step)), rendered - start, clockRate);
+
+            if (pos >= boundary) {
+                cursorError_ = 0;
+                if (loop.end) {
+                    // Keep fractional overshoot, even for a loop shorter than one device frame.
+                    const double excess = pos - static_cast<double>(end);
+                    pos = static_cast<double>(first) + std::fmod(std::max(0.0, excess), static_cast<double>(end - first));
+                    metronomeVoice_.reset();
+                } else {
+                    pos = static_cast<double>(end);
                 }
             }
-        } else if (writeLeft && writeRight) {
-            for (std::size_t i = 0; i < toRead; ++i) {
-                const float s = src[pos + i];
-                outLeft[i] += s;
-                outRight[i] += s;
-            }
-        } else if (writeLeft) {
-            for (std::size_t i = 0; i < toRead; ++i)
-                outLeft[i] += src[pos + i];
-        } else if (writeRight) {
-            for (std::size_t i = 0; i < toRead; ++i)
-                outRight[i] += src[pos + i];
         }
-
-        renderMetronome(outLeft, outRight, pos, toRead, takeRate);
-
-        const std::size_t newPos = pos + toRead;
-        playheadSamples_.store(newPos, std::memory_order_release);
-
-        if (newPos >= written) {
+        playheadSamples_.store(pos, std::memory_order_release);
+        if (pos >= static_cast<double>(written)) {
             metronomeVoice_.reset();
             State expected = State::Playing;
             (void) state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_acq_rel);
@@ -1082,8 +1149,8 @@ public:
         std::vector<float> samples, edited;
         Stereo wet, editedWet;
         std::vector<Span> spans;
-        std::size_t source = 0, length = 0, capacity = 0, cursor = 0;
-        double rate = 0;
+        std::size_t source = 0, length = 0, capacity = 0;
+        double rate = 0, cursor = 0;
         bool modified = false, atLimit = false;
 
     public:
@@ -1110,6 +1177,7 @@ public:
         state_.store(State::Idle, std::memory_order_seq_cst);
         recordMetronomeTailPending_.store(false, std::memory_order_seq_cst);
         waitForRtQuiesce();
+        clearPlaybackLayers();
         activeData_.store(nullptr, std::memory_order_release);
 
         if (!hasWetPlayback())
@@ -1155,6 +1223,52 @@ public:
     }
 
 private:
+    struct PlaybackSources {
+        const float *left, *right, *tabLeft, *tabRight;
+        float original, synth;
+
+        std::array<float, 2> frame(std::size_t index) const noexcept CHORALIM_NONBLOCKING
+        {
+            float l = left[index] * original, r = right[index] * original;
+            if (synth != 0.0f) {
+                l += tabLeft[index] * synth;
+                r += tabRight[index] * synth;
+            }
+            return {l, r};
+        }
+    };
+
+    // Expand the low-pass kernel when decimating, limiting its width to
+    // the supported 384 kHz -> 8 kHz range at 1.5x speed. Reads are confined
+    // to the selected region, with constant extension at either boundary.
+    std::array<float, 2> playbackFrame(const PlaybackSources& sources, double pos, double step,
+                                       std::size_t first, std::size_t end) const noexcept CHORALIM_NONBLOCKING
+    {
+        const auto index = static_cast<std::size_t>(pos);
+        if (step <= 1.0 && pos == static_cast<double>(index))
+            return sources.frame(index);
+
+        const double width = step > 1.0 ? std::min(step, 72.0) / 0.92 : 1.0;
+        const double scale = kSincResolution / width;
+        const int radius = static_cast<int>(std::ceil(kSincRadius * width));
+        const double fraction = pos - static_cast<double>(index);
+        double left = 0, right = 0, sum = 0;
+        for (int tap = 1 - radius; tap <= radius; ++tap) {
+            const double x = std::abs(static_cast<double>(tap) - fraction) * scale;
+            const auto bin = static_cast<std::size_t>(x);
+            if (bin >= sinc_.size() - 1)
+                continue;
+            const double weight = sinc_[bin] + (sinc_[bin + 1] - sinc_[bin]) * (x - static_cast<double>(bin));
+            const auto frame = std::clamp(static_cast<std::int64_t>(index) + tap,
+                                          static_cast<std::int64_t>(first), static_cast<std::int64_t>(end - 1));
+            const auto [l, r] = sources.frame(static_cast<std::size_t>(frame));
+            left += l * weight;
+            right += r * weight;
+            sum += weight;
+        }
+        return {static_cast<float>(left / sum), static_cast<float>(right / sum)};
+    }
+
     void captureWet(WetInput wet, std::size_t blockStart, std::size_t frames,
                     std::size_t end) noexcept CHORALIM_NONBLOCKING
     {
@@ -1189,12 +1303,40 @@ private:
     void seekSample(std::size_t sample) noexcept
     {
         pendingSeekSample_.store(kNoPendingSeek, std::memory_order_release);
-        playheadSamples_.store(std::min(sample, writtenSamples_.load(std::memory_order_acquire)),
-                               std::memory_order_release);
+        playheadSamples_.store(static_cast<double>(std::min(sample, sampleCount())), std::memory_order_release);
+    }
+
+    bool setPlaybackLayer(Stereo& layer, Stereo& audio)
+    {
+        if (isRecording())
+            return false;
+        if (!audio[0].empty() || !audio[1].empty()) {
+            const auto frames = sampleCount();
+            for (const auto& channel : audio)
+                if (channel.size() != frames ||
+                    !std::all_of(channel.begin(), channel.end(), [](float s) { return std::isfinite(s); }))
+                    return false;
+        }
+
+        State expected = State::Playing;
+        const bool resume = state_.compare_exchange_strong(expected, State::Stopped, std::memory_order_seq_cst);
+        waitForRtQuiesce();
+        layer.swap(audio);
+        if (resume && positionSeconds() < durationSeconds())
+            state_.store(State::Playing, std::memory_order_seq_cst);
+        return true;
+    }
+
+    void clearPlaybackLayers() noexcept
+    {
+        tab_ = {};
+        practice_ = {};
+        loop_.store({}, std::memory_order_release);
     }
 
     void resetTimelineStorage() noexcept
     {
+        clearPlaybackLayers();
         timelineEdited_ = false;
         wet_ = {};
         editedWet_ = {};
@@ -1717,6 +1859,15 @@ private:
     std::vector<float> samples_;   // immutable original capture once recording stops
     std::vector<float> edited_;    // rendered non-destructive timeline
     Stereo wet_, editedWet_;       // same source and rendered lengths as dry
+    Stereo tab_, practice_;        // optional, valid only for this rendered timeline
+    struct Gains { float original, synth; };
+    struct Loop { std::uint32_t first, end; };
+    static_assert(std::atomic<Gains>::is_always_lock_free && std::atomic<Loop>::is_always_lock_free);
+    std::atomic<Gains> gains_ { Gains{1.0f, 0.0f} };
+    std::atomic<Loop> loop_ { Loop{} };
+    std::atomic<double> speed_ { 1.0 };
+    static constexpr int kSincRadius = 12, kSincResolution = 256;
+    std::array<float, kSincRadius * kSincResolution + 1> sinc_ {};
     std::atomic<std::size_t> wetLimit_ { 0 };
     std::atomic<bool> hasWet_ { false }, pendingWet_ { false }, drainWet_ { false };
     std::size_t drainedFrames_ = 0; // RT only while recording
@@ -1724,7 +1875,7 @@ private:
     std::size_t sourceSamples_ = 0;
     bool timelineEdited_ = false;
     std::string messageError_;
-    MetronomeParams metronomeParams_ {}; // prepared in startRecording()/loadTake() while RT is quiesced
+    MetronomeParams metronomeParams_ {}; // prepared on the message thread while RT is quiesced
 
     // Shared control / RT state on its own cache line.
     alignas(core::kCacheLineSize) std::atomic<State> state_ { State::Idle };
@@ -1750,7 +1901,8 @@ private:
 
     // RT-updated cursors on a separate cache line to avoid false sharing with control flags.
     alignas(core::kCacheLineSize) std::atomic<std::size_t> writtenSamples_ { 0 };
-    std::atomic<std::size_t> playheadSamples_ { 0 };
+    std::atomic<double> playheadSamples_ { 0 }; // fractional source frames, including across pause and parking
+    double cursorError_ = 0; // RT only, reset when starting playback while quiesced
     std::atomic<std::size_t> pendingSeekSample_ { kNoPendingSeek };
     std::atomic<std::size_t> recordMetronomeSample_ { 0 };
     MetronomeVoice metronomeVoice_ {}; // RT-thread exclusive

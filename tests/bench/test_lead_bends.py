@@ -21,20 +21,24 @@ class LeadBends(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.wav = Path(folder.name) / "test.wav"
 
-    def play(self, curve, contacts=None, pick=None):
-        # An E-string G4 with six harmonics. Modulate frequency continuously
+    def play(self, curve, contacts=None, pick=None, mask=0., frequency=391.9954):
+        # One test oscillator with six harmonics. Modulate frequency continuously
         # to model tension changes without resetting the phase at each step.
         rate = 48000
         pcm = array.array("h")
         phase = 0.0
         for i in range(rate):
             t = i / rate
-            phase += math.tau * 391.9954 * 2 ** (curve(t) / 12) / rate
+            phase += math.tau * frequency * 2 ** (curve(t) / 12) / rate
             age = t - pick if pick and t >= pick else t
             if pick and i == round(rate * pick):
                 phase = 2.5
             signal = sum(math.sin(h * phase) / h for h in range(1, 7))
-            pcm.append(round(11000 * signal * math.exp(-1.5 * age)))
+            if mask:
+                # A stationary harmonic series at the destination frequency.
+                target = .7 + math.tau * frequency * 2 ** (2 / 12) * t
+                signal += mask * sum(math.sin(h * target) / h for h in range(1, 7))
+            pcm.append(round(11000 / (1 + mask) * signal * math.exp(-1.5 * age)))
         if sys.byteorder != "little":
             pcm.byteswap()
         with wave.open(str(self.wav), "wb") as f:
@@ -74,6 +78,47 @@ class LeadBends(unittest.TestCase):
     def test_continuous_rise_without_video(self):
         notes = self.play(lambda t: 2 * min(1, max(0, (t - .2) / .16)))
         self.assertEqual([n.get("bendSemitones") for n in notes], [2])
+
+    def test_quick_rise_into_stationary_target(self):
+        # The target can win outright or take over partway through the rise.
+        for frequency, duration, mask in ((391.9954, .07, 1.6), (440., .045, 1.6),
+                                          (440., .055, 1.6), (440., .055, .65)):
+            with self.subTest(frequency=frequency, duration=duration, mask=mask):
+                notes = self.play(lambda t: 2 * min(1, max(0, (t - .12) / duration)),
+                                  mask=mask, frequency=frequency)
+                self.assertEqual([n.get("bendSemitones") for n in notes], [2])
+                note = notes[0]
+                self.assertAlmostEqual(note["pitchHz"], frequency, delta=.1)
+                self.assertLess(note["onsetSec"], .01)
+                self.assertGreater(note["offsetSec"], .9)
+                trace = note["bendCents"]
+                self.assertAlmostEqual(trace[3], 0, delta=15)
+                self.assertTrue(any(c is not None and 40 < c < 160 for c in trace))
+                self.assertAlmostEqual(trace[15], 200, delta=10)
+
+    def test_stationary_target_does_not_turn_a_second_tone_or_jump_into_a_bend(self):
+        for pick in (None, .12):
+            with self.subTest(pick=pick):
+                notes = self.play(lambda t: 2 if pick and t >= pick else 0,
+                                  self.contacts(), pick=pick, mask=1.6)
+                self.assertTrue(notes)
+                self.assertFalse(any(n.get("bendSemitones") for n in notes))
+
+    def test_masked_oscillation_and_incomplete_rise_are_not_unisons(self):
+        for curve in (lambda t: 1 - math.cos(math.tau * 5 * t),
+                      lambda t: 1.5 * min(1, max(0, (t - .12) / .07))):
+            notes = self.play(curve, mask=1.6)
+            self.assertTrue(notes)
+            self.assertFalse(any(n.get("bendSemitones") for n in notes))
+
+    def test_visible_slide_vetoes_masked_rise(self):
+        tips = self.contacts()
+        for frame in tips:
+            if frame["timeSec"] >= .14:
+                frame["contacts"][1]["fret"] += 2
+        notes = self.play(lambda t: 2 * min(1, max(0, (t - .12) / .07)), tips, mask=1.6)
+        self.assertTrue(notes)
+        self.assertFalse(any(n.get("bendSemitones") for n in notes))
 
     def test_quick_half_step_returns_to_same_fret(self):
         notes = self.play(lambda t: min(1, max(0, (t - .25) / .06), max(0, (.44 - t) / .06)),

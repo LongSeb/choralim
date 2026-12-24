@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.22)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(choralim-core
-        VERSION 0.2.0
+        VERSION 0.3.0
         DESCRIPTION "Choralim pure C++20 DSP and real-time core"
         LANGUAGES CXX)
 endif()

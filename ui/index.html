@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="styles/neck.css">
   <link rel="stylesheet" href="styles/hand.css">
   <link rel="stylesheet" href="styles/media.css">
+  <link rel="stylesheet" href="styles/playback.css">
 </head>
 <body>
   <div class="studio-shell">
@@ -908,7 +909,7 @@
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="currentColor">
                 <path id="takePlayIcon" d="M2 1v10l9-5z"/>
               </svg>
-              <span id="takePlayText">Play</span>
+              <span id="takePlayText" aria-live="polite">Play</span>
             </button>
             <button class="btn-hairline is-muted" id="takeReplay" type="button" hidden
                     aria-keyshortcuts="Shift+Space" title="Play from the selection (Shift + Space)">
@@ -927,7 +928,7 @@
                   <path d="M4 17 8 3h4l4 14ZM5 14h10m-5 0 7-11m-4 3 3 2"/>
                 </svg><span>Click</span>
               </button>
-              <label title="Tempo for bars, click and export. Recorded audio stays at its original speed.">
+              <label title="Tempo for bars, click and export. Use Speed to adjust playback.">
                 <input type="number" class="mono" required id="takeBpm" min="30" max="300" value="120" aria-label="Tempo in beats per minute"> BPM
               </label>
               <button type="button" id="takeTap" aria-label="Tap tempo" title="Tap a steady beat to set the tempo">Tap</button>
@@ -943,6 +944,69 @@
             <span class="take-phase mono" id="takePhase" role="status"></span>
             <button class="btn-hairline" id="takeWav" type="button" hidden>Save WAV</button>
           </div>
+          <section id="playbackControls" aria-label="Take playback" hidden>
+            <div id="playbackMode" role="radiogroup" aria-label="Playback source"
+                 title="Changing source may pause playback. Press Play to resume.">
+              <button type="button" role="radio" data-mode="original" aria-checked="true">Original</button>
+              <button type="button" role="radio" data-mode="synthesized" aria-checked="false" tabindex="-1">Synthesized</button>
+              <button type="button" role="radio" data-mode="both" aria-checked="false" tabindex="-1">Both</button>
+            </div>
+            <div class="playback-mixer">
+              <button type="button" id="playbackMix" aria-expanded="false" aria-controls="playbackPanel">
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M3 1v3m0 3v8M8 1v8m0 3v3m5-14v4m0 3v7M1 5.5h4m1 5h4m1-4h4"/>
+                </svg>Mix &amp; VST3
+                <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="m1 1 4 4 4-4"/></svg>
+              </button>
+              <section id="playbackPanel" aria-label="Playback mix and plug-ins" hidden>
+                <h3>Playback levels</h3>
+                <label>Original
+                  <input type="range" id="originalGain" min="0" max="1" step="0.01" value="1" aria-label="Original level">
+                  <span class="mono" id="originalGainValue" aria-hidden="true"></span>
+                </label>
+                <label>Synthesized
+                  <input type="range" id="synthGain" min="0" max="1" step="0.01" value="0.7" aria-label="Synthesized level">
+                  <span class="mono" id="synthGainValue" aria-hidden="true"></span>
+                </label>
+                <h3>Synthesized sound <span class="mono">VST3</span></h3>
+                <div class="playback-slot" data-slot="instrument" role="group" aria-label="Instrument">
+                  <span>Instrument</span>
+                  <button type="button" data-operation="choose" aria-label="Choose VST3 instrument" aria-describedby="playbackInstrument">
+                    <span id="playbackInstrument" dir="auto">Built-in</span>
+                  </button>
+                  <button type="button" data-operation="clear" aria-label="Clear instrument" disabled>Clear</button>
+                </div>
+                <div class="playback-slot" data-slot="effect" role="group" aria-label="Effect">
+                  <span>Effect</span>
+                  <button type="button" data-operation="choose" aria-label="Choose VST3 effect" aria-describedby="playbackEffect">
+                    <span id="playbackEffect" dir="auto">None</span>
+                  </button>
+                  <button type="button" data-operation="clear" aria-label="Clear effect" disabled>Clear</button>
+                  <button type="button" data-operation="monitor" title="Use the first active monitor effect with its default settings">Use monitor effect</button>
+                </div>
+                <p>Plug-ins use their default settings. The monitor option loads the first active VST3 from Signal.</p>
+              </section>
+            </div>
+            <label class="playback-speed" title="Changing speed may pause playback. Press Play to resume.">
+              Speed
+              <input type="range" id="playbackSpeed" min="0.5" max="1.5" step="0.01" value="1" aria-label="Playback speed">
+              <span class="mono" id="playbackSpeedValue" aria-hidden="true"></span>
+            </label>
+            <div class="playback-loop" role="group" aria-label="Loop range">
+              <button type="button" id="playbackLoop" aria-pressed="false" aria-keyshortcuts="L" title="Toggle loop (L)">
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M2 8V6a2 2 0 0 1 2-2h9m-3-3 3 3-3 3m4 1v2a2 2 0 0 1-2 2H3m3-3-3 3 3 3"/>
+                </svg>Loop
+              </button>
+              <button type="button" id="loopStart" aria-keyshortcuts="Shift+A" title="Set loop start at playhead (Shift + A)">
+                A <span class="mono"></span>
+              </button>
+              <button type="button" id="loopEnd" aria-keyshortcuts="Shift+B" title="Set loop end at playhead (Shift + B)">
+                B <span class="mono"></span>
+              </button>
+            </div>
+            <button type="button" id="playbackReset" aria-label="Reset playback" title="Restore Original, default levels and normal speed. Clear the loop and keep plug-ins.">Reset</button>
+          </section>
           <div id="tabMap" hidden></div>
           <div class="timeline-tools" id="timelineTools" hidden>
             <div class="tool-group" role="group" aria-label="History">
@@ -1007,6 +1071,7 @@
                   <div id="scoreHead" class="take-playhead" aria-hidden="true"></div>
                 </div>
                 <div id="clipMarkers" aria-hidden="true"></div>
+                <div id="playbackRegion" aria-hidden="true" hidden></div>
                 <div id="clipRange" aria-hidden="true" hidden><i data-edge="start"></i><i data-edge="end"></i></div>
                 <div id="moveTarget" aria-hidden="true" hidden></div>
               </div>
@@ -1171,6 +1236,8 @@
         <dl>
           <dt>Play or pause</dt><dd>Space</dd>
           <dt>Play from selected note or range</dt><dd>Shift + Space</dd>
+          <dt class="playback-key" hidden>Toggle loop</dt><dd class="playback-key" hidden>L</dd>
+          <dt class="playback-key" hidden>Set loop start / end</dt><dd class="playback-key" hidden>Shift + A / B</dd>
           <dt>Return to start</dt><dd>Home</dd>
           <dt>Seek by 10 ms</dt><dd>Alt + ← →</dd>
           <dt>Zoom in or out</dt><dd>+ / −</dd>
@@ -1259,6 +1326,7 @@
   <script src="src/performance.js"></script>
   <script src="src/webcamera.js"></script>
   <script src="src/media.js"></script>
+  <script src="src/playback.js"></script>
   <script src="src/bridge.js"></script>
   <script src="src/monitor.js"></script>
 </body>

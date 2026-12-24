@@ -64,6 +64,8 @@ target_sources(Choralim
         src/TakeProject.h
         src/TakeSession.h
         src/TakeSession.cpp
+        src/PracticePlayback.cpp
+        src/TabPluginRender.cpp
         src/AudioImport.h
         src/StudioMedia.h
         src/StudioMedia.cpp
