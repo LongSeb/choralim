@@ -14,6 +14,11 @@
 using namespace choralim::app;
 using namespace std::chrono_literals;
 
+namespace choralim::tests {
+void checkReviewPrompt();
+void endReviewSession();
+}
+
 static std::atomic<int> calls{}, stopped{};
 static std::atomic<bool> cancel{};
 static NSString* mode;
@@ -179,6 +184,7 @@ static auto run(NSString* scenario, NSUInteger n = 1, NSInteger code = 200)
         frames.push_back({i + 0.25,"/9j/2Q=="}); // only SOI and EOI needed by the transport
     if ([scenario isEqual:@"time"]) frames.back().timeSec = NAN;
     if ([scenario isEqual:@"invalid"]) frames.back().jpegBase64 = "***";
+    if ([scenario isEqual:@"invalidUtf8"]) frames.back().jpegBase64 = "\xff";
     if ([scenario isEqual:@"png"]) frames.back().jpegBase64 = "YWJjZA==";
     if ([scenario isEqual:@"big"]) frames.back().jpegBase64.resize(4*1024*1024+1);
     return reviewHands(frames,"nut → 12",cancel);
@@ -207,15 +213,20 @@ int main()
         assert(openAIModel()=="gpt-6.3-astra");
         fails(@"noKey");
         assert(calls == 0);
+        choralim::tests::checkReviewPrompt();
+        assert(calls == 0); // Adding a key alone never authorizes a review.
+        expectedModel = @"gpt-6.3-astra";
+        assert(run(@"ok").size() == 1 && calls == 1); // MockTransport verifies the trimmed key.
+        choralim::tests::endReviewSession();
+        assert(!openAIAvailable());
         setenv("OPENAI_API_KEY","bad\r\nkey",1);
         assert(!openAIAvailable());
         setenv("OPENAI_API_KEY","mock-test-only",1);
         initializeOpenAIReview();
         assert(std::getenv("OPENAI_API_KEY") == nullptr);
         assert(openAIAvailable());
-        expectedModel = @"gpt-6.3-astra";
         assert(run(@"empty",0).empty() && calls == 0);
-        for (NSString* name in @[@"time",@"invalid",@"png",@"big"]) {
+        for (NSString* name in @[@"time",@"invalid",@"invalidUtf8",@"png",@"big"]) {
             fails(name,9);
             assert(calls == 0);
         }
@@ -268,6 +279,6 @@ int main()
         trigger.join();
         for (int i=0; i<100 && stopped==before; ++i) std::this_thread::sleep_for(5ms);
         assert(stopped > before && calls==2 && std::chrono::steady_clock::now()-start < 1s);
-        puts("PASS: mocked Responses requests, validation, privacy, redirects, cancellation and timeout");
+        puts("PASS: simulated session prompt, mocked Responses requests, validation, privacy, redirects, cancellation and timeout");
     }
 }

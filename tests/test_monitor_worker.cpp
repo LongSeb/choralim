@@ -13,17 +13,50 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace choralim::app {
 struct MonitorClientTest {
+    // Use a private mailbox so tests can suspend publication without a live
+    // worker racing the test thread or a real device callback.
+    static host::MonitorShmBlock& beginLoad(MonitorHostClient& client)
+    {
+        client.channel_ = std::make_unique<host::MonitorSharedChannel>();
+        REQUIRE(client.channel_->create(host::makeMonitorSessionId()));
+        client.status_ = MonitorHostClient::Status::Loading;
+        client.pendingLoads_ = 1;
+        client.formatDirty_.store(false); // Initial load already carries the stream format.
+        client.enqueue(MonitorHostClient::Command::Load);
+        client.pumpCommands();
+        return *client.channel_->block();
+    }
+
+    static void refresh(MonitorHostClient& client) { client.refreshFromWorker(); }
+    static std::size_t queued(const MonitorHostClient& client) { return client.queue_.size(); }
+    static void expireLoad(MonitorHostClient& client) { client.loadStartedMs_ = host::steadyClockMillis() - 61000; }
     static void tick(MonitorHostClient& client) { client.timerCallback(); }
     static bool ready(const MonitorHostClient& client)
     {
         const auto& shm = *client.rtShm_;
         return shm.responseSeq.load() == client.rtLastSeq_;
     }
+   #if JUCE_MAC
+    static void stallWorker(MonitorHostClient& client, bool attached)
+    {
+        client.process_ = std::make_unique<juce::ChildProcess>();
+        REQUIRE(client.process_->start(juce::StringArray{"/bin/sleep", "10"}, 0));
+        const auto now = host::steadyClockMillis();
+        client.spawnedMs_ = now - 11000;
+        if (attached) {
+            auto* shm = client.channel_->block();
+            shm->workerPid.store(host::currentProcessId());
+            shm->workerHeartbeatMs.store(now - 3000);
+        }
+    }
+   #endif
     static void stopWorker(MonitorHostClient& client) { client.process_->kill(); }
     static std::uint32_t workerPid(const MonitorHostClient& client)
     {
@@ -245,6 +278,7 @@ TEST_CASE("Monitor helpers advertise compatible IPC and reject malformed command
 
 TEST_CASE("Scanner distinguishes invalid arguments from an effect it cannot load", "[monitor]")
 {
+    CHECK(runHelper({scannerPath, "--help", "extra"}, 2, juce::ChildProcess::wantStdErr).contains("Usage:"));
     const auto usage = helperJson({scannerPath, "--scan"}, 2);
     CHECK_FALSE(static_cast<bool>(usage["ok"]));
     CHECK(usage["error"].toString().contains("--scan"));
@@ -266,6 +300,185 @@ TEST_CASE("Scanner distinguishes invalid arguments from an effect it cannot load
     }
 }
 
+#ifdef CHORALIM_SELF_VST3
+TEST_CASE("The scanner identifies Choralim and rejects a recursive monitor insert", "[monitor][host-edge]")
+{
+    const juce::File ownPlugin(CHORALIM_SELF_VST3);
+    REQUIRE(ownPlugin.exists());
+    const auto result = helperJson({scannerPath, "--scan", ownPlugin.getFullPathName()}, 1);
+    CHECK_FALSE(static_cast<bool>(result["ok"]));
+    CHECK(result["name"].toString().containsIgnoreCase("Choralim"));
+    CHECK(result["error"].toString().contains("self-load"));
+}
+#endif
+
+TEST_CASE("Interrupted monitor status writes leave the last complete snapshot intact", "[monitor][host-edge]")
+{
+    using Code = host::MonitorStatusCode;
+    CHECK(std::string_view(host::monitorStatusToString(Code::Empty)) == "empty");
+    CHECK(std::string_view(host::monitorStatusToString(Code::Loading)) == "loading");
+    CHECK(std::string_view(host::monitorStatusToString(Code::Active)) == "active");
+    CHECK(std::string_view(host::monitorStatusToString(Code::Error)) == "error");
+    CHECK(std::string_view(host::monitorStatusToString(static_cast<Code>(999u))) == "error");
+    CHECK_FALSE(host::isProcessAlive(0));
+    CHECK(host::isProcessAlive(host::currentProcessId()));
+    CHECK(host::sanitizeMonitorSample(std::numeric_limits<float>::quiet_NaN()) == 0.f);
+
+    auto shm = std::make_unique<host::MonitorShmBlock>();
+    host::MonitorStatusSnapshot last;
+    last.ackCommandSeq = 4;
+    last.pluginName = "Last complete";
+    shm->statusVersion.store(1);
+    shm->statusAckCommandSeq = 5;
+    REQUIRE_FALSE(host::readWorkerStatus(*shm, last));
+    CHECK(last.ackCommandSeq == 4);
+    CHECK(last.pluginName == "Last complete");
+
+    shm->statusCode = 999u;
+    shm->slotCount = static_cast<std::uint32_t>(host::kMonitorMaxSlots) + 1;
+    shm->latencySamples = -5;
+    shm->slots[0].latencySamples = -10;
+    std::fill_n(shm->slots[0].name, sizeof(shm->slots[0].name), 'x');
+    host::copyCString(shm->slots[0].name, 0, "ignored");
+    CHECK(host::readCString(nullptr, 42).empty());
+    shm->statusVersion.store(2);
+    REQUIRE(host::readWorkerStatus(*shm, last));
+    CHECK(last.ackCommandSeq == 5);
+    CHECK(last.status == Code::Error);
+    CHECK(last.latencySamples == 0);
+    REQUIRE(last.slots.size() == host::kMonitorMaxSlots);
+    CHECK(last.slots[0].latencySamples == 0);
+    CHECK(last.slots[0].name == std::string(sizeof(shm->slots[0].name), 'x'));
+}
+
+TEST_CASE("The monitor client waits for a coherent generation before enabling wet audio", "[monitor][host-edge]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    MonitorHostClient client;
+    client.unloadSlot(-1);
+    client.setSlotBypassed(0, true);
+    client.moveSlot(0, 1);
+    client.showEditor();
+    client.hideEditor();
+    client.resetEffects();
+    MonitorClientTest::tick(client);
+    CHECK(client.state()["status"].toString() == "empty");
+
+    auto& shm = MonitorClientTest::beginLoad(client);
+    shm.statusVersion.store(1);
+    MonitorClientTest::refresh(client);
+    CHECK(client.state()["status"].toString() == "loading");
+    shm.statusVersion.store(2);
+    host::MonitorStatusSnapshot snap;
+    snap.status = host::MonitorStatusCode::Active;
+    snap.slots.resize(1);
+    snap.slots.front().name = "First";
+    snap.activeStreamGeneration = shm.streamGeneration + 1;
+    auto deliver = [&] {
+        host::publishWorkerStatus(shm, snap);
+        MonitorClientTest::refresh(client);
+    };
+    deliver();
+    CHECK(client.slotCount() == 0); // Previous acknowledgement.
+    snap.ackCommandSeq = shm.commandSeq.load();
+    deliver();
+    REQUIRE(client.slotCount() == 1);
+    CHECK(static_cast<bool>(client.state()["resetting"]));
+    CHECK(client.insertDelayMs() == 0.);
+    snap.activeStreamGeneration = shm.streamGeneration;
+    deliver();
+    CHECK_FALSE(static_cast<bool>(client.state()["resetting"]));
+    CHECK(client.insertDelayMs() > 0.);
+
+    SECTION("Unexpected removal reports the reason and falls back to dry")
+    {
+        snap.slots.clear();
+        snap.status = host::MonitorStatusCode::Empty;
+        deliver();
+        CHECK(client.state()["status"].toString() == "error");
+        CHECK(client.state()["error"].toString().contains("unloaded"));
+    }
+    SECTION("An active response with no slots cannot leave a phantom effect")
+    {
+        snap.slots.clear();
+        deliver();
+        CHECK(client.state()["status"].toString() == "empty");
+        CHECK(client.state()["name"].toString().isEmpty());
+    }
+    SECTION("The last slot's unload acknowledgement clears the client")
+    {
+        client.unloadSlot(0);
+        CHECK(shm.commandType == static_cast<std::uint32_t>(host::MonitorCommandType::UnloadPlugin));
+        snap.ackCommandSeq = shm.commandSeq.load();
+        snap.slots.clear();
+        snap.status = host::MonitorStatusCode::Empty;
+        deliver();
+        CHECK(client.state()["status"].toString() == "empty");
+        CHECK(client.state()["error"].toString().isEmpty());
+    }
+    CHECK(client.slotCount() == 0);
+    CHECK(client.insertDelayMs() == 0.);
+}
+
+#if JUCE_MAC
+TEST_CASE("Missing attach and expired worker heartbeat both disarm monitoring", "[monitor][host-edge]")
+{
+    // A sleeping child has no access to the private mailbox. Timeout checks
+    // exercise real process teardown without a timing race or a hung plug-in.
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    for (bool attached : {false, true}) {
+        MonitorHostClient client;
+        MonitorClientTest::beginLoad(client);
+        MonitorClientTest::stallWorker(client, attached);
+        MonitorClientTest::tick(client);
+        CHECK(client.state()["status"].toString() == "error");
+        CHECK(client.state()["error"].toString().contains(attached ? "stopped responding" : "did not start"));
+        CHECK(client.slotCount() == 0);
+        CHECK(MonitorClientTest::workerPid(client) == 0);
+        CHECK(client.insertDelayMs() == 0.);
+    }
+}
+#endif
+
+TEST_CASE("Duplicate pending editor requests collapse and unload cancels them", "[monitor][host-edge]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    MonitorHostClient client;
+    auto& shm = MonitorClientTest::beginLoad(client);
+    client.showEditor(-1);
+    client.showEditor(1);
+    CHECK(MonitorClientTest::queued(client) == 0);
+    client.showEditor(0);
+    client.showEditor(0);
+    CHECK(MonitorClientTest::queued(client) == 1);
+    CHECK(shm.commandType == static_cast<std::uint32_t>(host::MonitorCommandType::LoadPlugin));
+    client.unload();
+    CHECK(MonitorClientTest::queued(client) == 1);
+    CHECK(client.state()["status"].toString() == "empty");
+}
+
+TEST_CASE("A timed out monitor load discards queued effects and allows a fresh insert", "[monitor][host-edge]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const juce::File file(gainFixture());
+    MonitorHostClient client;
+    client.load(file);
+    REQUIRE(settledState(client)["status"].toString() == "active");
+    client.load(file);
+    client.load(file);
+    MonitorClientTest::expireLoad(client);
+    MonitorClientTest::tick(client);
+    CHECK(client.state()["status"].toString() == "error");
+    CHECK(client.state()["error"].toString().contains("too long"));
+    CHECK(client.insertDelayMs() == 0.);
+    CHECK(client.slotCount() == 0);
+    CHECK(MonitorClientTest::workerPid(client) == 0);
+    CHECK(MonitorClientTest::queued(client) == 0);
+    client.load(file);
+    CHECK(settledState(client)["status"].toString() == "active");
+    CHECK(client.slotCount() == 1);
+}
+
 TEST_CASE("Monitor sessions reject collisions and incompatible or expired mappings", "[monitor]")
 {
     host::MonitorSharedChannel owner, peer;
@@ -275,7 +488,7 @@ TEST_CASE("Monitor sessions reject collisions and incompatible or expired mappin
     REQUIRE_FALSE(peer.create(id, &error));
     CHECK_FALSE(error.empty());
     REQUIRE(peer.open(id));
-    CHECK(peer.block()->hostPid == host::currentProcessId());
+    CHECK(std::as_const(peer).block()->hostPid == host::currentProcessId());
     CHECK(owner.block()->workerPid.load() == host::currentProcessId());
     peer.close();
     owner.block()->version = host::kMonitorShmVersion + 1;

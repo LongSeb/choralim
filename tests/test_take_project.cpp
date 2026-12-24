@@ -1410,3 +1410,98 @@ TEST_CASE("Session switching, editing, saving and reopening retain the recorded 
     CHECK(l == .25f);
     CHECK(r == -.125f);
 }
+
+TEST_CASE("Project validation rejects unsupported flags and malformed section tables with valid checksums",
+          "[take-edge]")
+{
+    TempDirGuard tmp;
+    const auto file = tmp.child("sections.choralim");
+    ca::TakeProject project;
+    project.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    project.sampleRate = 8000;
+    project.samples.resize(800);
+    project.sections = {{1, "A"}, {2, "B"}};
+    REQUIRE(project.write(file).wasOk());
+    const auto valid = loadBytes(file);
+    // A v1 project with no notes stores its section count immediately after
+    // the 24-byte metadata prefix. Each of these one-byte names uses five bytes.
+    constexpr std::size_t sections = kHeaderSize + 24;
+    REQUIRE(readU32LE(valid.data() + 16) == 24 + 2 + 5 + 5);
+    const auto reject = [&](auto change) {
+        auto bytes = valid;
+        change(bytes);
+        fixHeaderAndPayloadCrcs(bytes);
+        saveBytes(file, bytes);
+        CHECK_THROWS_AS(ca::TakeProject::read(file), std::runtime_error);
+        CHECK_THROWS_AS(ca::TakeSet::read(file), std::runtime_error);
+    };
+    reject([](auto& b) { writeU32LE(b.data() + 12, 4); });
+    reject([](auto& b) { writeU32LE(b.data() + kHeaderSize + 20, 131073); });
+    reject([](auto& b) {
+        writeU32LE(b.data() + 12, 3); // stereo plus sections
+        writeU64LE(b.data() + 24, 48000000); // over the combined limit before any allocation
+    });
+    reject([](auto& b) { writeU16LE(b.data() + sections, 0); });
+    reject([](auto& b) { writeU16LE(b.data() + sections, 65); });
+    reject([](auto& b) { writeU16LE(b.data() + sections + 4, 161); });
+    reject([](auto& b) { b[sections + 6] = 0; });
+    reject([](auto& b) { b[sections + 6] = 0xff; });
+    reject([](auto& b) { writeU16LE(b.data() + sections + 7, 1); });
+}
+
+TEST_CASE("Project voicing and technique length limits are enforced during both save and load", "[take-edge]")
+{
+    TempDirGuard tmp;
+    const auto file = tmp.child("limits.choralim");
+    ca::TakeProject project;
+    project.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    project.sampleRate = 8000;
+    project.samples.resize(800);
+    auto& note = project.notes.emplace_back();
+    note.id = 1;
+    note.offsetSec = .08;
+    note.position = cc::TabPosition{1, 0};
+    note.original = {1, 0, 1.};
+    note.alternatives.assign(64, cc::Fingering{2, 5, .25});
+    REQUIRE(project.write(file).wasOk());
+    const auto valid = loadBytes(file);
+    note.alternatives.push_back({3, 9, .1});
+    CHECK(project.write(file).failed());
+    CHECK(loadBytes(file) == valid);
+    CHECK(ca::TakeProject::read(file).notes.at(0).alternatives.size() == 64);
+
+    // The inserted flag precedes the technique length, then the alternative
+    // count. This note has an empty technique, so the two fields are adjacent.
+    const std::size_t length = kHeaderSize + 24 + 57;
+    REQUIRE(valid.at(length) == 0);
+    REQUIRE(valid.at(length + 1) == 64);
+    for (const auto pos : {length, length + 1}) {
+        auto bytes = valid;
+        bytes[pos] = pos == length ? 17 : 65;
+        fixHeaderAndPayloadCrcs(bytes);
+        saveBytes(file, bytes);
+        CHECK_THROWS_AS(ca::TakeProject::read(file), std::runtime_error);
+    }
+}
+
+TEST_CASE("Take set validation rejects a plausible manifest larger than the available payload", "[take-edge]")
+{
+    TempDirGuard tmp;
+    const auto file = tmp.child("truncated.choralimset");
+    ca::TakeSet set;
+    ca::TakeProject project;
+    project.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    project.sampleRate = 8000;
+    project.samples.resize(800);
+    set.takes.push_back({std::move(project), "One", 0.});
+    REQUIRE(set.write(file).wasOk());
+    auto bytes = loadBytes(file);
+    bytes.resize(128);
+    writeU32LE(bytes.data() + 24, 512);
+    fixSetHeaderAndPayloadCrcs(bytes);
+    saveBytes(file, bytes);
+    CHECK_THROWS_AS(ca::TakeSet::read(file), std::runtime_error);
+    bytes.resize(39);
+    saveBytes(file, bytes);
+    CHECK_THROWS_AS(ca::TakeSet::read(file), std::runtime_error);
+}

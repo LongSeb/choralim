@@ -1128,3 +1128,36 @@ TEST_CASE("SplitAudioIODevice routes both direct monitor and wet stereo insert t
     split.close();
 }
 #endif
+
+TEST_CASE("Odd-sized bridge blocks wrap without copying a missing input into spare outputs", "[routing][drift]")
+{
+    choralim::app::AsyncAudioBridge bridge;
+    constexpr int frames = 127;
+    std::array<float, frames> input{}, left{}, right{}, spare{};
+    input.fill(.25f);
+    spare.fill(.8f);
+    const float* source[] = {input.data(), nullptr};
+    float* destination[] = {left.data(), right.data(), spare.data()};
+    bridge.pushInputBlock(source, 2, frames, 0);
+    bridge.pullOutputBlock(nullptr, 0, frames, 0);
+    bridge.pullOutputBlock(destination, 3, frames, 0);
+    CHECK(spare.back() == 0.f);
+    bridge.prepare(48000, 48000, frames, frames, 2);
+    CHECK(bridge.getNumChannels() == 2);
+    CHECK(bridge.getTargetContinuousFillFrames() > 0);
+    for (std::size_t i = 0; i < 3 * bridge.getCapacityFrames(); i += frames) {
+        right.fill(.9f);
+        spare.fill(.9f);
+        bridge.pushInputBlock(source, 2, frames, 0);
+        bridge.pullOutputBlock(destination, 3, frames, 0);
+        CHECK(std::all_of(right.begin(), right.end(), [](float v) { return v == 0.f; }));
+        CHECK(std::all_of(spare.begin(), spare.end(), [](float v) { return v == 0.f; }));
+    }
+    REQUIRE(bridge.getStats().running);
+    CHECK(std::abs(left.back() - .25f) < 1e-4f);
+    destination[1] = nullptr;
+    for (int i = 0; i < 12; ++i)
+        bridge.pullOutputBlock(destination, 3, frames, 0);
+    CHECK(bridge.getStats().underruns > 0);
+    CHECK(left.back() == 0.f);
+}

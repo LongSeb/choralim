@@ -802,3 +802,45 @@ TEST_CASE("Companion mode requires fresh per-track pulses during the same DAW pu
     CHECK(p.getTake().samples == stopped);
     CHECK(p.getTake().phase != PluginTake::Phase::recording);
 }
+
+TEST_CASE("An insert rejects mismatched buses and never substitutes a missing input", "[plugin][routing]")
+{
+    InsertPlayHead host;
+    ProcessorFixture fx;
+    auto& p = *fx.processor;
+    using Set = juce::AudioChannelSet;
+    CHECK(p.getName() == "Choralim");
+    CHECK(p.hasEditor());
+    CHECK_FALSE(p.acceptsMidi());
+    CHECK_FALSE(p.producesMidi());
+    CHECK_FALSE(p.isMidiEffect());
+    CHECK(p.getTailLengthSeconds() == 0.);
+    CHECK(p.getNumPrograms() == 1);
+    CHECK(p.getCurrentProgram() == 0);
+    CHECK_FALSE(p.isBusesLayoutSupported({{Set::mono()}, {Set::stereo()}}));
+    CHECK_FALSE(p.isBusesLayoutSupported({{Set::stereo()}, {Set::create5point1()}}));
+    CHECK(p.isBusesLayoutSupported({{Set::mono()}, {Set::mono()}}));
+    REQUIRE(p.setBusesLayout({{Set::stereo()}, {Set::stereo()}}));
+    p.prepareToPlay(48000, 64);
+    host.current.setBpm(105.);
+    host.current.setPpqPosition(15.);
+    host.current.setTimeSignature(juce::AudioPlayHead::TimeSignature{3, 4});
+    host.transport(true, true);
+    p.setPlayHead(&host);
+    p.setTapAInputChannel(1);
+    REQUIRE(p.armTake(false));
+    juce::AudioBuffer<float> mono(1, 64);
+    mono.clear();
+    juce::MidiBuffer midi;
+    p.processBlock(mono, midi);
+    CHECK(p.getTake().phase != PluginTake::Phase::recording);
+    CHECK(p.getLastHostTransport().bpm == 105.);
+    p.setPlayHead(nullptr);
+    p.releaseResources();
+    REQUIRE(p.setBusesLayout({{Set::mono()}, {Set::mono()}}));
+    p.prepareToPlay(44100, 64);
+    CHECK(p.getTapAInputChannel() == 0);
+    p.getCalibrationSession().startSession();
+    p.prepareToPlay(48000, 64);
+    CHECK_FALSE(p.getCalibrationSession().getSnapshot().active);
+}

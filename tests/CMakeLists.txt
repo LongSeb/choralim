@@ -29,7 +29,7 @@ include(Catch)
 find_package(Threads REQUIRED)
 
 if(APPLE AND CHORALIM_BUILD_APP)
-    add_executable(choralim-review-tests test_openai_review.mm ../app/src/OpenAIHandReview.mm)
+    add_executable(choralim-review-tests test_openai_review.mm ReviewAdapter.mm)
     target_include_directories(choralim-review-tests PRIVATE ../app/src ../core/libchoralim-core/include)
     target_link_libraries(choralim-review-tests PRIVATE "-framework Foundation" "-framework AppKit")
     target_compile_options(choralim-review-tests PRIVATE -fobjc-arc -std=c++20 -UNDEBUG)
@@ -69,10 +69,13 @@ add_executable(choralim-core-tests
     test_fretboard_solver.cpp
     test_tab_document.cpp
     test_core_edges.cpp
+    test_technique_edges.cpp
+    test_calibration_limits.cpp
     test_profile_coverage.cpp
     test_fret_reliability.cpp
     test_masked_bend.cpp
     test_score_pdf.cpp
+    test_score_limits.cpp
 )
 
 target_link_libraries(choralim-core-tests
@@ -107,6 +110,9 @@ catch_discover_tests(choralim-core-tests
 # =============================================================================
 if(CHORALIM_HAS_JUCE)
     juce_add_console_app(choralim-routing-tests PRODUCT_NAME "choralim-routing-tests")
+    if(APPLE)
+        target_sources(choralim-routing-tests PRIVATE test_coreaudio_routing.cpp)
+    endif()
     target_sources(choralim-routing-tests
         PRIVATE
             rt_alloc_hook.cpp
@@ -209,14 +215,16 @@ if(CHORALIM_BUILD_PLUGIN)
     )
 
     if(APPLE AND CHORALIM_BUILD_APP)
-        # Link the same media implementation, with online review disabled. The
-        # command-line test process has no camera permission description.
+        # Exercise the desktop and insert against deterministic device, file,
+        # camera and WebView adapters. The test executable never links the
+        # online review client. Camera and media sources are included by their
+        # corresponding tests so that only OS boundaries need to be replaced.
         target_sources(choralim-plugin-tests PRIVATE
-            test_studio_media.cpp test_audio_engine.cpp test_shell_edges.cpp test_video_analysis.mm
+            test_studio_bridges.cpp test_studio_media.cpp test_audio_engine.cpp test_shell_edges.cpp test_video_analysis.mm
             ../app/src/AudioEngine.cpp
-            ../app/src/StudioMedia.cpp ../app/src/StudioCamera.mm
+            test_camera_session.mm
             ../app/src/VideoAnalysis.mm ../app/src/LocalReview.cpp)
-        set_source_files_properties(test_video_analysis.mm ../app/src/StudioCamera.mm ../app/src/VideoAnalysis.mm
+        set_source_files_properties(test_video_analysis.mm test_camera_session.mm ../app/src/VideoAnalysis.mm
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
         target_link_libraries(choralim-plugin-tests PRIVATE
             "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
@@ -239,6 +247,9 @@ if(CHORALIM_BUILD_PLUGIN)
         add_dependencies(choralim-plugin-tests choralim-scanner choralim-plugin-host)
         target_include_directories(choralim-plugin-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
         include(HostFixture.cmake)
+        if(APPLE)
+            target_sources(choralim-plugin-tests PRIVATE test_scanner_edges.cpp test_worker_edges.cpp)
+        endif()
         target_sources(choralim-plugin-tests PRIVATE test_monitor_worker.cpp test_tab_plugins.cpp ../app/src/MonitorHostClient.cpp)
         target_compile_definitions(choralim-plugin-tests PRIVATE CHORALIM_WITH_MONITOR=1)
         # MonitorHostClient finds the helper beside the test binary. Refresh it even when
@@ -247,7 +258,9 @@ if(CHORALIM_BUILD_PLUGIN)
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:choralim-plugin-tests>"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:choralim-plugin-host>"
                 "$<TARGET_FILE_DIR:choralim-plugin-tests>"
-            DEPENDS choralim-plugin-host
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:choralim-scanner>"
+                "$<TARGET_FILE_DIR:choralim-plugin-tests>"
+            DEPENDS choralim-plugin-host choralim-scanner
             VERBATIM)
         add_dependencies(choralim-plugin-tests choralim-stage-test-host)
         target_link_libraries(choralim-plugin-tests PRIVATE choralim::host_ipc)

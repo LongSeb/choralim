@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <type_traits>
@@ -21,7 +22,8 @@ namespace fs = std::filesystem;
 namespace {
 // A short, silent, portrait-oriented movie with a separate frame at 30 Hz
 // between each pair of frames the hand tracker should sample at 15 Hz.
-void writeBlankMovie(const juce::File& file, int lastFrame = 5)
+void writeBlankMovie(const juce::File& file, int lastFrame = 5,
+                     CGAffineTransform transform = CGAffineTransformMake(0, 1, -1, 0, 120, 0))
 {
     auto* path = [NSString stringWithUTF8String:file.getFullPathName().toRawUTF8()];
     NSError* error = nil;
@@ -30,7 +32,7 @@ void writeBlankMovie(const juce::File& file, int lastFrame = 5)
     REQUIRE(writer != nil);
     auto* input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
         outputSettings:@{AVVideoCodecKey:AVVideoCodecTypeJPEG, AVVideoWidthKey:@160, AVVideoHeightKey:@120}];
-    input.transform = CGAffineTransformMake(0, 1, -1, 0, 120, 0);
+    input.transform = transform;
     auto* adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input
         sourcePixelBufferAttributes:@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA),
                                       (__bridge NSString*)kCVPixelBufferWidthKey:@160,
@@ -393,3 +395,39 @@ TEST_CASE("Hand review overrides nearby contacts without moving frame timestamps
     }
 }
 #endif
+
+// Share a real silent MOV and, on ONNX builds, deterministic landmark weights
+// with the C++ media bridge tests. Neither file outlives the supplied callback.
+namespace choralim::tests {
+void withSilentMovie(const std::function<void(const juce::File&)>& inspect)
+{
+    @autoreleasepool {
+        juce::TemporaryFile movie(".mov");
+        writeBlankMovie(movie.getFile());
+#ifdef CHORALIM_ENABLE_ONNX
+        juce::TemporaryFile temp;
+        const fs::path root(temp.getFile().getFullPathName().toStdString());
+        writePoseModels(root / "models/hands");
+        ProbeRoot scope(root);
+#endif
+        inspect(movie.getFile());
+    }
+}
+} // namespace choralim::tests
+
+TEST_CASE("Rotated and mirrored camera tracks keep the local review clock", "[video][media-edge]")
+{
+    const std::atomic<bool> cancel{false};
+    for (const auto transform : {CGAffineTransformIdentity,
+                                 CGAffineTransformMake(-1, 0, 0, 1, 160, 0),
+                                 CGAffineTransformMake(0, -1, 1, 0, 0, 160)}) {
+        @autoreleasepool {
+            juce::TemporaryFile movie(".mov");
+            writeBlankMovie(movie.getFile(), 5, transform);
+            const auto result = ca::analyzeHands(movie.getFile(), {}, cancel, 6, true, {{.05, 5, .92}}, {0.});
+            CHECK(result.review == "Online review is disabled in this build.");
+            REQUIRE(result.hints.size() == 1);
+            CHECK(result.hints.front().timeSec == .05);
+        }
+    }
+}

@@ -29,6 +29,7 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -1979,4 +1980,191 @@ TEST_CASE("Converted playback keeps the metronome on the project grid at practic
     REQUIRE(bursts.size() == 2);
     CHECK(bursts[0].onset == 0);
     CHECK(bursts[1].onset == 32000);
+}
+
+TEST_CASE("An interrupted recording preserves its dry prefix across a change of device clock",
+          "[take][transport][device]")
+{
+    constexpr double rate = 44100;
+    ca::TakeTransport transport(1);
+    transport.onDeviceAboutToStart(rate);
+    REQUIRE(transport.startRecording(rate));
+    const std::vector<float> prefix{0.25f, -0.125f, 0.f, 0.5f};
+    transport.processCapture(prefix.data(), prefix.size(), rate);
+    transport.setDeviceSampleRate(rate);
+    CHECK(transport.isRecording());
+
+    SECTION("The device updates its stream rate without a restart")
+    {
+        transport.setDeviceSampleRate(48000);
+        CHECK(transport.error().find("sample rate") != std::string::npos);
+    }
+    SECTION("The new device has no input and a different clock")
+    {
+        transport.onDeviceAboutToStart(48000, false);
+        CHECK(transport.error().find("sample rate") != std::string::npos);
+    }
+    SECTION("The device disappears until another output is selected")
+    {
+        transport.onDeviceStopped();
+        CHECK(transport.error().find("device stopped") != std::string::npos);
+        CHECK_FALSE(transport.play());
+        transport.onDeviceAboutToStart(48000, false);
+    }
+    REQUIRE_FALSE(transport.isRecording());
+    transport.processCapture(prefix.data(), prefix.size(), 48000);
+    CHECK(transport.copySamples() == prefix);
+    CHECK(transport.sampleRate() == rate);
+    CHECK(transport.positionSample() == 0);
+    REQUIRE(transport.play());
+    CHECK(transport.error().empty());
+    transport.processPlayback(nullptr, nullptr, 2, 48000);
+    const auto interrupted = transport.positionSeconds();
+    CHECK(interrupted == Approx(2. / 48000));
+    transport.onDeviceError();
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(transport.error().find("device error") != std::string::npos);
+    transport.processPlayback(nullptr, nullptr, 8, 48000);
+    CHECK(transport.positionSeconds() == interrupted);
+    transport.onDeviceAboutToStart(rate);
+    REQUIRE(transport.play(interrupted));
+    CHECK(transport.positionSeconds() == interrupted);
+    CHECK(transport.copySamples() == prefix);
+}
+
+TEST_CASE("An empty recording cannot be edited, auditioned or exchanged mid-capture",
+          "[take][transport][capture]")
+{
+    ca::TakeTransport transport(1);
+    ca::TakeTransport::StoredTake parked;
+    const std::vector<float> saved{.125f, .25f};
+    REQUIRE(transport.loadTake(saved, 48000));
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    CHECK(transport.positionSample() == 0);
+    REQUIRE(transport.startRecording(48000));
+    transport.processCapture(nullptr, 0, 0, false);
+    transport.processPlayback(nullptr, nullptr, 0, 0);
+    CHECK_FALSE(transport.exchangeStoppedTake(parked));
+    CHECK_FALSE(transport.setTabPlayback({}));
+    CHECK_FALSE(transport.setPracticePlayback({}));
+    CHECK(transport.isRecording());
+    CHECK(transport.error().empty());
+    transport.stopRecording();
+    transport.seek(1);
+    CHECK(transport.positionSample() == 0);
+    CHECK(transport.copySamples().empty());
+    CHECK_FALSE(transport.setTimeline(std::vector<Segment>{{0, 1}}, 0));
+    CHECK_FALSE(transport.play());
+    std::vector<float> peaks{.75f};
+    transport.appendRecordingPeaks(peaks);
+    CHECK(peaks == std::vector<float>{.75f});
+    REQUIRE(transport.exchangeStoppedTake(parked));
+    CHECK(transport.copySamples() == saved);
+}
+
+TEST_CASE("An unrepresentable capture length fails before replacing or allocating audio",
+          "[take][transport][validation]")
+{
+    CHECK(ca::TakeTransport(-1).maxDurationSeconds() == ca::TakeTransport::kDefaultMaxDurationSeconds);
+    CHECK(ca::TakeTransport(std::numeric_limits<double>::quiet_NaN()).maxDurationSeconds()
+          == ca::TakeTransport::kDefaultMaxDurationSeconds);
+    // Less than one frame, a finite byte count beyond size_t, and overflow
+    // in the duration to frame conversion all fail before any allocation.
+    for (double duration : {0.25 / 48000, 1.e20, std::numeric_limits<double>::max()}) {
+        CAPTURE(duration);
+        ca::TakeTransport transport(duration);
+        transport.onDeviceAboutToStart(48000);
+        CHECK_FALSE(transport.startRecording(48000));
+        CHECK(transport.error().find("buffer duration") != std::string::npos);
+        CHECK_FALSE(transport.loadTake({.25f}, 48000));
+        CHECK(transport.error().find("buffer duration") != std::string::npos);
+        CHECK_FALSE(transport.isRecording());
+        CHECK(transport.sampleCount() == 0);
+        CHECK(transport.capacitySamples() == 0);
+    }
+}
+
+TEST_CASE("Loop edits and end seeks resolve pending playback positions in the source clock",
+          "[take][transport][loop]")
+{
+    ca::TakeTransport transport;
+    constexpr double rate = 48000;
+    const std::vector<float> samples{.5f, .125f, .25f, -.25f, -.5f, 0.f};
+    REQUIRE(transport.loadTake(samples, rate));
+    REQUIRE(transport.play());
+    transport.seek(4 / rate);
+    transport.seek(std::numeric_limits<double>::infinity());
+    CHECK(transport.positionSample() == 4);
+    REQUIRE(transport.setPlaybackLoop(1 / rate, 3 / rate));
+    std::array<float, 3> left{};
+    transport.processPlayback(left.data(), nullptr, left.size(), rate);
+    CHECK(left[0] == samples[1]);
+    CHECK(left[1] == samples[2]);
+    CHECK(left[2] == samples[1]);
+    CHECK(transport.positionSample() == 2);
+    REQUIRE(transport.setPlaybackLoop(0, 0));
+    transport.seek(1 / rate);
+    transport.seek(transport.durationSeconds());
+    CHECK_FALSE(transport.isPlaying());
+    CHECK(transport.positionSample() == samples.size());
+    CHECK_FALSE(transport.play(transport.durationSeconds()));
+    CHECK(transport.error().find("end of the take") != std::string::npos);
+    CHECK_FALSE(transport.play(std::numeric_limits<double>::quiet_NaN()));
+    CHECK(transport.error().find("start position") != std::string::npos);
+    REQUIRE(transport.play(0));
+    CHECK(transport.error().empty());
+    CHECK(transport.positionSample() == 0);
+}
+
+TEST_CASE("Unpaired recording callbacks do not replay old metronome beats at the capture limit",
+          "[take][transport][metronome]")
+{
+    constexpr double rate = 48000;
+    ca::TakeTransport transport(512 / rate);
+    transport.setMetronome(true, 120, 4);
+    const std::array<float, 256> dry{};
+    std::array<float, 64> out{};
+    REQUIRE(transport.startRecording(rate));
+    transport.processCapture(dry.data(), dry.size(), rate);
+    // The wrong output clock cannot advance the recording beat cursor.
+    transport.processPlayback(out.data(), nullptr, out.size(), 44100);
+    CHECK(transport.isRecording());
+    CHECK(out == std::array<float, 64>{});
+    // The original beat is now stale. Only the newest 64 frames are due.
+    transport.processPlayback(out.data(), nullptr, out.size(), rate);
+    CHECK(out == std::array<float, 64>{});
+    transport.setMetronomeOffsetSeconds(256 / rate);
+    transport.processCapture(dry.data(), dry.size(), rate);
+    REQUIRE(transport.reachedLimit());
+    // A short output callback arriving after auto-stop discards the tail.
+    transport.processPlayback(out.data(), nullptr, out.size(), rate);
+    CHECK(out == std::array<float, 64>{});
+    CHECK(transport.copySamples() == std::vector<float>(512));
+}
+
+TEST_CASE("Recording peaks round fractional bin boundaries without clipping the dry take",
+          "[take][transport][peaks]")
+{
+    // At 22.05 kHz the live display alternates 1103- and 1102-frame bins.
+    // A transient on each side of the boundary must stay in the right bin.
+    constexpr double rate = 22050;
+    ca::TakeTransport transport(1);
+    transport.onDeviceAboutToStart(rate);
+    REQUIRE(transport.startRecording(rate));
+    std::vector<float> input(2205);
+    input[1102] = -.375f;
+    input[1103] = 1.25f;
+    std::vector<float> peaks;
+    transport.processCapture(input.data(), 1102, rate);
+    transport.appendRecordingPeaks(peaks);
+    CHECK(peaks.empty());
+    transport.processCapture(input.data() + 1102, 2, rate);
+    transport.appendRecordingPeaks(peaks);
+    CHECK(peaks == std::vector<float>{.375f});
+    transport.processCapture(input.data() + 1104, input.size() - 1104, rate);
+    transport.appendRecordingPeaks(peaks);
+    transport.appendRecordingPeaks(peaks);
+    CHECK(peaks == std::vector<float>{.375f, 1.f});
+    transport.stopRecording();
+    CHECK(transport.copySamples() == input);
 }

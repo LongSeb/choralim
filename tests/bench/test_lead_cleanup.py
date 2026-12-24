@@ -46,6 +46,65 @@ class LeadCleanup(unittest.TestCase):
     def pitches(self, samples):
         return [round(n["pitchHz"]) for n in self.transcribe(samples)]
 
+    def test_low_register_dip_requires_independent_upper_partial_support(self):
+        # 212.5 Hz lies just below the decision boundary for 220 Hz. Keep
+        # the fundamental identical in both trials and move only its overtones.
+        carrier = tone(212.5, .31, (1.,))
+        for upper, expected in ((220., 220), (212.5, 208)):
+            with self.subTest(upper=upper):
+                probe = mix(carrier, tone(upper, .31, (0., .3, .25)))
+                notes = self.transcribe(tone(220, .2) + probe)
+                self.assertEqual([round(n["pitchHz"]) for n in notes], [220, expected])
+                self.assertFalse(any(n.get("bendSemitones") for n in notes))
+
+    def test_weak_isolated_fragment_requires_harmonic_energy(self):
+        # Match the level of the weak probe across trials. Only the second
+        # has most of its energy outside the candidate's harmonic series.
+        reference = tone(440, .27) + [0.] * 8000
+        weak = tone(440, .22, (.32, .16, .1))
+        masked = mix(weak, tone(311, .22, (.3,)), tone(710, .22, (.3,)))
+        self.assertEqual(self.pitches(reference + weak), [440, 440])
+        notes = self.transcribe(reference + masked)
+        self.assertEqual([round(n["pitchHz"]) for n in notes], [440])
+        self.assertLess(notes[0]["offsetSec"], len(reference) / rate)
+
+    def test_phase_break_places_repick_near_end_of_short_dropout(self):
+        burst = tone(220, .25)
+        gap = [0.] * 1000
+        notes = self.transcribe(burst + gap + burst)
+        self.assertEqual([round(n["pitchHz"]) for n in notes], [220, 220])
+        self.assertAlmostEqual(notes[0]["offsetSec"], notes[1]["onsetSec"])
+        self.assertAlmostEqual(notes[1]["onsetSec"], (len(burst) + len(gap)) / rate,
+                               delta=256 / rate)
+
+    def test_late_masked_rise_trims_previous_bend_trace(self):
+        # Two identical frequency sweeps under a stationary mask. Only the
+        # third and fourth partials of the moving source are present. The
+        # dropout marks a late cut, after the second sweep already landed.
+        def sweep(t):
+            start = .04 if t < .36 else .46
+            progress = min(1., max(0., (t - start) / .11))
+            return 440 * 2 ** (progress / 6)
+
+        samples = mix(tone(sweep, 1., (0., 0., .8, .3)),
+                      tone(440 * 2 ** (1 / 6), 1., (1., .8, .25, .2)))
+        cut = round(.57 * rate)
+        samples[cut:cut + 780] = [0.] * 780
+        notes = self.transcribe(samples)
+        self.assertEqual([n.get("bendSemitones") for n in notes], [2, 2])
+        self.assertAlmostEqual(notes[0]["offsetSec"], notes[1]["onsetSec"])
+        self.assertAlmostEqual(notes[1]["onsetSec"], .46, delta=.04)
+        for note in notes:
+            curve = note["bendCents"]
+            step = note["bendStepSec"]
+            duration = note["offsetSec"] - note["onsetSec"]
+            self.assertAlmostEqual(note["pitchHz"], 440., delta=.1)
+            self.assertLess((len(curve) - 1) * step, duration)
+            self.assertGreaterEqual(len(curve) * step, duration - 1e-8)
+            self.assertAlmostEqual(curve[0], 0, delta=15)
+            self.assertTrue(any(c is not None and 40 < c < 160 for c in curve))
+            self.assertAlmostEqual(curve[-1], 200, delta=10)
+
     def test_backing_keeps_ringing_under_returning_lead(self):
         lead = tone(880, .25) + [0.] * 9600 + tone(698, .24)
         backing = mix(tone(220, .69, (.58,)), tone(164.81, .69, (.47,)), tone(277, .69, (.34,)))

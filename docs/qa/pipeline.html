@@ -125,7 +125,7 @@
 <main>
   <header>
     <h1>Choralim · GitHub Actions</h1>
-    <span>Published workflow snapshot <a href="https://github.com/LongSeb/choralim/tree/64cc9816484664bf4f4faf8ccb2c5b38d743e071/.github/workflows"><code>64cc981</code></a></span>
+    <span>Published workflow snapshot <a href="https://github.com/LongSeb/choralim/tree/v0.3.0-alpha.2/.github/workflows"><code>v0.3.0-alpha.2</code></a></span>
   </header>
   <section class="map" aria-label="Three independent workflows, each read from event to output">
     <div class="labels caption" aria-hidden="true"><span>GitHub event</span><span>Workflow jobs</span><span>Result</span></div>
@@ -139,12 +139,14 @@
         <p>Repository rules &amp; docs</p>
         <p>Website &amp; studio controls</p>
         <p>Linux C++ core</p>
+        <p>RealtimeSanitizer</p>
+        <p>Apple silicon coverage</p>
         <p>Universal Mac build</p>
         <p>Windows x64 build</p>
       </div>
       <i class="arrow" aria-hidden="true"></i>
       <div class="step">
-        <strong>5 CI checks</strong>
+        <strong>Up to 7 CI checks</strong>
         <p>Each reports its own result on GitHub.</p>
       </div>
     </article>
@@ -155,7 +157,7 @@
       </div>
       <i class="arrow" aria-hidden="true"></i>
       <div class="branches">
-        <p>Apple silicon · CoreML</p>
+        <p>Apple silicon · CoreML + AU + VST3</p>
         <p>Universal Mac · AU + VST3</p>
         <p>Windows · DirectML + VST3</p>
       </div>
@@ -182,7 +184,7 @@
       </div>
     </article>
   </section>
-  <p class="note">The five CI checks run in parallel. A site change on <code>main</code> can also trigger Pages. Tagged releases run their own native tests without waiting for CI.</p>
+  <p class="note">Repository validation and web checks start together. Native checks follow repository validation. A docs-only pull request can skip native jobs. Tag pushes run a separate build and test matrix before publication.</p>
 
   <section aria-labelledby="details">
     <div class="section-head">
@@ -195,30 +197,34 @@
         <dt>Repository</dt>
         <dd>Ubuntu checks 11 required files, parses GitHub YAML, resolves relative Markdown links and rejects common audio files above 10 MiB.</dd>
         <dt>Web code</dt>
-        <dd>Node 20 checks JavaScript syntax, inline scripts, closing HTML tags and local asset references. A missing doctype produces a warning.</dd>
+        <dd>Node 22 checks JavaScript syntax, inline scripts, closing HTML tags and local asset references. A missing doctype produces a warning.</dd>
         <dt>Interactions</dt>
-        <dd>After <code>npm ci --ignore-scripts</code>, Node runs <a href="https://github.com/LongSeb/choralim/tree/64cc9816484664bf4f4faf8ccb2c5b38d743e071/tests/ui">87 tests in four jsdom suites</a>. They simulate host messages (62), monitor rack edits (14), fretboard gestures (4) and score navigation (7). Native WebView rendering still needs device testing.</dd>
+        <dd>Node runs the <a href="https://github.com/LongSeb/choralim/tree/v0.3.0-alpha.2/tests/ui">studio interaction tests</a> with Istanbul instrumentation. CI requires more than 95% UI line coverage and tests the Ableton Live companion separately. Native WebView rendering still needs device testing.</dd>
         <dt>Run policy</dt>
-        <dd><a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/.github/workflows/ci.yml">CI</a> has read-only repository access. A newer run for the same Git ref cancels the older one. Branch protection settings determine which results block a merge.</dd>
+        <dd><a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/.github/workflows/ci.yml">CI</a> has read-only repository access. A newer run for the same Git ref cancels the older one. Branch protection settings determine which results block a merge.</dd>
       </dl>
     </details>
     <details>
-      <summary>Audio engine, recording &amp; plug-ins <span class="count">3 jobs</span></summary>
+      <summary>Audio engine, recording &amp; plug-ins <span class="count">5 jobs</span></summary>
       <dl>
         <dt>Linux isolation</dt>
         <dd>Ubuntu compiles the C++20 core with warnings treated as errors. Disabling the app and plug-in removes JUCE dependencies. CTest exercises the core and portable routing code. The host tools build as stubs.</dd>
         <dt>Desktop matrix</dt>
         <dd>CMake and Ninja build Release binaries on macOS 15 (arm64 and Intel, ONNX off) and Windows Server 2022 (MSVC x64, ONNX on). Each job runs to completion even if its counterpart fails. Building two Mac architectures does not exercise both CPUs.</dd>
         <dt>Core tests</dt>
-        <dd>The snapshot has 218 <a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/tests/CMakeLists.txt">Catch2 test declarations</a> across 19 files. Build flags and available fixtures determine which run. Core cases cover tuning, calibration, pitch and onset detection, playing techniques, fret selection, model contracts, score edits, exports and PDF engraving.</dd>
+        <dd><a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/tests/CMakeLists.txt">CTest discovers Catch2 cases</a> in the built targets. Build flags and available fixtures determine which run. Core cases cover tuning, calibration, pitch and onset detection, playing techniques, fret selection, model contracts, score edits, exports and PDF engraving.</dd>
         <dt>Real-time audio</dt>
-        <dd>Tests cover single-producer queues, clock drift, dry signal isolation, bit-exact plug-in passthrough and missed effect deadlines. A C++ allocation hook counts calls to <code>new</code> inside guarded callbacks. Clang RealtimeSanitizer is optional and off here.</dd>
+        <dd>Tests cover single-producer queues, clock drift, dry signal isolation, bit-exact plug-in passthrough and missed effect deadlines. A C++ allocation hook counts calls to <code>new</code> inside guarded callbacks. A separate Linux job checks that Clang 21 RealtimeSanitizer is active, then runs the core and routing suites.</dd>
         <dt>Session tests</dt>
         <dd>Tests exercise recording, transport, multi-take project recall, plug-in state and worker failures. A metronome test checks that the click stays out of the recorded guitar.</dd>
         <dt>Python tests</dt>
-        <dd>CTest registers four desktop suites containing 40 test methods. They cover command-line WAV decoding and transcription (11), scoring math (19), microphone stress fixtures (4) and synthetic latency measurements (6). The model contract test requires ONNX.</dd>
+        <dd>Python exercises the command-line transcriber, bend recovery, extra-note suppression, scoring, microphone stress, latency measurements, packaging and the FL Studio companion.</dd>
         <dt>Missing tests</dt>
-        <dd><a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/scripts/check_desktop.py"><code>check_desktop.py</code></a> rejects test failures, empty runs and any missing or skipped required case. It reads JUnit XML to confirm three Python suites and five desktop cases ran. This catches a build that silently omitted the plug-in target.</dd>
+        <dd><a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/scripts/check_desktop.py"><code>check_desktop.py</code></a> rejects test failures, empty runs and any missing or skipped required case. It reads JUnit XML and checks named cases in the actual results. This catches a build that silently omitted the plug-in target.</dd>
+        <dt>Coverage</dt>
+        <dd>An Apple silicon job builds with LLVM instrumentation. It merges hits across the desktop app, DSP core, host and insert. On main, CI requires at least 95% native line coverage across the raw LLVM mappings, including unexecuted components. A separate count excludes blanks and full-line <code>//</code> comments for comparison. The release tag predates the native threshold.</dd>
+        <dt>Build time</dt>
+        <dd>CI reuses dependency sources and compiled desktop objects. Release builds reuse sources, compile binaries afresh and run the same desktop checks.</dd>
         <dt>Diagnostics</dt>
         <dd>On failure before packaging, the matrix saves available CTest logs and <code>desktop.xml</code> for seven days. A successful run also assembles and checks a preview ZIP on each platform.</dd>
       </dl>
@@ -227,30 +233,30 @@
       <summary>Transcription accuracy &amp; hardware <span class="count">Conditional</span></summary>
       <dl>
         <dt>Golden recordings</dt>
-        <dd>CI runs the <a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/tests/bench/eval_golden_wav.py">accuracy evaluator</a> only when it finds a suite manifest or WAV under <code>tests/fixtures/golden/</code>. This snapshot contains neither. Synthetic command-line tests still exercise the evaluator.</dd>
+        <dd>CI runs the <a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/tests/bench/eval_golden_wav.py">accuracy evaluator</a> only when it finds a suite manifest or WAV under <code>tests/fixtures/golden/</code>. This snapshot contains neither. Synthetic command-line tests still exercise the evaluator.</dd>
         <dt>Thresholds</dt>
         <dd>To pass, the engine needs 95% onset F1 within 50 ms, 96% pitch F1 within 50 ms and 50 cents, and 92% correct string and fret among pitch matches. F1 balances missed notes against extra detections. The workflow snapshot contains no result for that corpus.</dd>
         <dt>Regressions</dt>
-        <dd>With a matching baseline report, allowable drops are 0.3 percentage points for onset and pitch F1, and 0.5 for position. The <a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/tests/bench/README.md">GuitarSet benchmarks</a> use external recordings and run separately.</dd>
+        <dd>With a matching baseline report, allowable drops are 0.3 percentage points for onset and pitch F1, and 0.5 for position. The <a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/tests/bench/README.md">GuitarSet benchmarks</a> use external recordings and run separately.</dd>
         <dt>Physical evidence</dt>
-        <dd>Real direct-input recordings and a VST3 gain fixture are opt-in. Hardware loopback, long dropout tests and DAW compatibility checks require separate runs. A passing synthetic delay test validates the measuring tool.</dd>
+        <dd>A built-in half-gain VST3 tests isolated processing. The <a href="https://github.com/LongSeb/choralim/blob/main/tests/fixtures/host/EventProbe.cpp">instrument fixture on main</a> returns impulses with a known delay so we can check that slow playback, effects and latency correction preserve the original event positions. External DI recordings and third-party plug-ins remain optional. Hardware loopback, long dropout tests and DAW compatibility checks require separate runs. A passing synthetic delay test validates the measuring tool.</dd>
       </dl>
     </details>
     <details>
       <summary>Release builds &amp; distribution <span class="count">3 ZIPs</span></summary>
       <dl>
         <dt>Prepare</dt>
-        <dd>The <a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/.github/workflows/release.yml">release workflow</a> validates the version format, detects prereleases such as <code>v0.2.0-alpha.2</code> and archives the source. A missing changelog section triggers a warning. Three packaging jobs then start independently.</dd>
+        <dd>The <a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/.github/workflows/release.yml">release workflow</a> validates the version format, detects prereleases such as <code>v0.3.0-alpha.2</code> and archives the source. A missing changelog section triggers a warning. Three packaging jobs then start independently.</dd>
         <dt>Apple silicon</dt>
-        <dd>The standalone arm64 build uses ONNX Runtime with CoreML and runs CTest directly. Plug-ins are disabled. Packaging checks the model bytes, dynamic library name and executable links.</dd>
+        <dd>The arm64 build uses ONNX Runtime with CoreML. It includes optional AU and VST3 inserts. CI compares the bundled hand models byte for byte and verifies the signed package.</dd>
         <dt>Universal Mac</dt>
         <dd>The app, Audio Unit and VST3 include arm64 and Intel code. This build uses the signal-processing engine without ONNX. Both Mac packages verify the app icon, architecture, ad hoc signatures and helper protocols.</dd>
         <dt>Windows x64</dt>
         <dd>The ZIP includes the app, VST3, scanner, monitor worker, model and DirectML runtime. This job also archives the JUCE source. Windows and Universal Mac rerun the same desktop test guard used in CI.</dd>
         <dt>Trust</dt>
-        <dd><a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/scripts/package_preview.py">Preview packaging</a> validates ZIP integrity. The Mac archives use ad hoc signing without notarization. The Windows archive is unsigned.</dd>
+        <dd><a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/scripts/package_preview.py">Preview packaging</a> validates ZIP integrity. The Mac archives use ad hoc signing without notarization. The Windows archive is unsigned.</dd>
         <dt>Publish</dt>
-        <dd>After preparation succeeds and each packaging job succeeds or is skipped, GitHub combines the artifacts and generates SHA-256 checksums. A tag push also attests build provenance and creates or updates the release. Checksums verify file contents. Attestations identify the build workflow.</dd>
+        <dd>All three packages and both source archives must be present. The publisher rejects empty or duplicate files and generates SHA-256 checksums. A tag push also attests build provenance and creates or updates the release. Checksums verify file contents. Attestations identify the build workflow.</dd>
         <dt>Manual run</dt>
         <dd>All three workflows support manual starts. A manual release builds and lists artifacts as a dry run, skipping attestation and publication.</dd>
       </dl>
@@ -259,7 +265,7 @@
       <summary>Website deployment <span class="count">2 stages</span></summary>
       <dl>
         <dt>Build</dt>
-        <dd>Changes to <code>docs/**</code>, <code>prototype/**</code> or the <a href="https://github.com/LongSeb/choralim/blob/64cc9816484664bf4f4faf8ccb2c5b38d743e071/.github/workflows/pages.yml">Pages workflow</a> on <code>main</code> trigger assembly. Ubuntu copies the product page, selected assets and browser prototype into <code>_site</code>. It rewrites paths for the root while preserving the original <code>/docs/</code> route.</dd>
+        <dd>Changes to the product page, its assets, the prototype, the web checker or the <a href="https://github.com/LongSeb/choralim/blob/v0.3.0-alpha.2/.github/workflows/pages.yml">Pages workflow</a> on <code>main</code> trigger assembly. Ubuntu copies the product page, selected assets and browser prototype into <code>_site</code>. It rewrites paths for the root while preserving the original <code>/docs/</code> route.</dd>
         <dt>Deploy</dt>
         <dd>The deploy job requires a successful build. It publishes the uploaded artifact through the <code>github-pages</code> environment with Pages and identity-token permissions. New runs leave active deployments running.</dd>
       </dl>
@@ -270,20 +276,18 @@
     <blockquote>“We test the audio engine separately on Linux so it stays independent of the desktop framework. On Mac and Windows we build the real app and plug-ins. We also read the test report to catch a subtle failure where the build skips an entire suite and still passes. Version tags trigger fresh builds, checksums and release publication. We measure guitar accuracy and hardware latency separately.”</blockquote>
   </section>
   <section class="local" aria-labelledby="local">
-    <h2 id="local">Local development · Unreleased</h2>
+    <h2 id="local">A failure worth explaining</h2>
     <dl>
-      <dt>Apple silicon</dt>
-      <dd>The revised release job builds optional AU and VST3 inserts alongside the CoreML app and runs the full desktop test guard. Seven local packaging tests passed, covering runtime files, model integrity and signing steps with simulated platform tools.</dd>
-      <dt>Audio &amp; tab</dt>
-      <dd>New native and CLI tests cover audio import, playback with recorded effects, DAW recording permissions and how hand position influences fret selection. The desktop guard now requires six additional checks. On Apple silicon, 246 checks passed and one external DI fixture was missing.</dd>
-      <dt>DAW companions</dt>
-      <dd>Eight JavaScript tests simulate Live and twelve Python tests simulate FL Studio. They check the track-arm signal and failure cases. A real host still needs a two-track recording test.</dd>
-      <dt>Studio controls</dt>
-      <dd>A local run passed 129 UI tests across nine files. New suites cover media import and camera controls, live pitch and video sync, workspace layouts and insert consent. The camera tests simulate the host. Live capture in the embedded WebView still needs device verification.</dd>
+      <dt>What happened</dt>
+      <dd>The VST3 renderer built locally. The hosted Mac toolchain lacked the C++ library support for <code>std::jthread</code>, so the first alpha candidate failed before packaging.</dd>
+      <dt>What changed</dt>
+      <dd>The helper now launches the render with <code>std::async</code> and collects the result before releasing the instrument and effect. The message loop stays responsive. Alpha 2 has its own tag so the earlier build remains traceable.</dd>
+      <dt>What to verify</dt>
+      <dd>Use the release run to check the package for each platform. Separate actual DAW, hardware and musical accuracy checks from automated code coverage.</dd>
     </dl>
   </section>
   <footer>
-    <span>Published source · <a href="https://github.com/LongSeb/choralim/tree/64cc9816484664bf4f4faf8ccb2c5b38d743e071/tests">Tests</a> · <a href="https://github.com/LongSeb/choralim/tree/64cc9816484664bf4f4faf8ccb2c5b38d743e071/scripts">Build scripts</a> · <a href="https://github.com/LongSeb/choralim/actions">Actions history</a></span>
+    <span>Published source · <a href="https://github.com/LongSeb/choralim/tree/v0.3.0-alpha.2/tests">Tests</a> · <a href="https://github.com/LongSeb/choralim/tree/v0.3.0-alpha.2/scripts">Build scripts</a> · <a href="https://github.com/LongSeb/choralim/actions">Actions history</a></span>
     <button type="button" id="theme" aria-pressed="false" hidden>Royal purple</button>
   </footer>
 </main>

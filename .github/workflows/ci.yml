@@ -248,7 +248,7 @@ jobs:
       - name: Measure native code coverage
         env:
           MACOSX_DEPLOYMENT_TARGET: '14.0'
-        run: python scripts/coverage.py
+        run: python scripts/coverage.py --fail-under 95
       - name: Show native coverage in the run summary
         if: always()
         run: |

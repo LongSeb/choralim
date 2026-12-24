@@ -37,7 +37,8 @@ SCOPE = (
     "Only mapped lines count. Inactive conditional code (including Windows), declarations "
     "and uninstantiated templates may have no mapping. Tests, developer tools, generated "
     "JUCE wrappers (including the AU transport patch), third-party code and non-native "
-    "sources are out of scope. No GUI, device or DAW session is launched. "
+    "sources are out of scope. Headless shell tests substitute device, camera, file picker and "
+    "WebView boundaries. No physical device or DAW session is launched. "
     "The Night Ferry example generator is omitted. External DI and monitor fixtures are unset."
 )
 
@@ -168,6 +169,16 @@ def measure(files):
     return lines
 
 
+def code_lines(lines):
+    # LLVM may emit one coarse zero-hit region for an unused inline body in
+    # a second object. Its span also marks blank lines and full-line comments
+    # as missed. Keep the unmodified union for audits and the original gate.
+    for path, hits in lines.items():
+        source = (ROOT / path).read_text().splitlines()
+        yield path, {n: hit for n, hit in hits.items()
+                     if source[n - 1].strip() and not source[n - 1].lstrip().startswith("//")}
+
+
 def write_details(lines):
     folder = REPORT / "html"
     folder.mkdir(exist_ok=True)
@@ -193,12 +204,13 @@ def write_details(lines):
 
 
 def total(rows):
+    rows = list(rows)
     count = sum(row["count"] for row in rows)
     covered = sum(row["covered"] for row in rows)
     return dict(count=count, covered=covered, percent=100 * covered / count if count else 0)
 
 
-def report(lines, units, tests, floor):
+def report(lines, units, tests, floor, code):
     sources = {p.relative_to(ROOT).as_posix() for area in AREAS for p in (ROOT / area).rglob("*")
                if p.suffix.lower() in NATIVE and p.is_file()}
     absent = sorted(p for p in sources if not lines.get(p, {}).get("count"))
@@ -221,7 +233,7 @@ def report(lines, units, tests, floor):
     result = dict(scope=SCOPE, revision=output("git", "rev-parse", "HEAD"),
                   changes=output("git", "status", "--short", "--", *AREAS, "tests", "CMakeLists.txt", "cmake"),
                   compiler=output("xcrun", "clang++", "--version").splitlines()[0],
-                  tests=tests, total=overall, areas=areas, files=lines, unmapped=absent,
+                  tests=tests, total=overall, code_lines=code, areas=areas, files=lines, unmapped=absent,
                   uncompiled=sorted(p for p in sources - units if Path(p).suffix in UNITS),
                   fail_under=floor, needed_to_exceed_95=gap, errors=errors)
     (REPORT / "summary.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
@@ -230,7 +242,12 @@ def report(lines, units, tests, floor):
                "function hashes across objects. See llvm.log for diagnostics.", "",
                f"CTest had {tests['passed']} passes, {len(tests['failed'])} failures "
                f"and {len(tests['skipped'])} skips.", "",
-               f"Exceeding 95% requires {gap:,} additional lines at the current denominator.", "",
+               f"Mapped code lines excluding only blanks and full-line // comments: "
+               f"{code['covered']:,}/{code['count']:,} ({code['percent']:.2f}%). "
+               f"The original LLVM totals, --fail-under gate and LCOV retain all "
+               f"{overall['count'] - code['count']:,} of those lines.", "",
+               (f"Exceeding 95% on the raw mapping requires {gap:,} additional lines."
+                if gap else "Raw mapped line coverage exceeds 95%."), "",
                *errors, "",
                "| Source | Covered | Mapped | Missed | Coverage |", "|---|---:|---:|---:|---:|"]
     ranked = sorted(lines.items(), key=lambda row: row[1]["covered"] - row[1]["count"])
@@ -276,7 +293,9 @@ def main():
         lines = measure(files)
         if source_state() != before:
             raise RuntimeError("Native sources or tests changed during coverage. Rerun on a stable tree.")
-        return report(write_details(lines), units, tests, args.fail_under)
+        code = total(dict(count=len(hits), covered=sum(hits.values()))
+                     for _, hits in code_lines(lines))
+        return report(write_details(lines), units, tests, args.fail_under, code)
     except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError, ET.ParseError) as exc:
         (REPORT / "error.txt").write_text(str(exc) + "\n")
         print(exc, file=sys.stderr)

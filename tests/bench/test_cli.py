@@ -50,6 +50,28 @@ class CliTests(unittest.TestCase):
         self.assertEqual(proc.stdout, b"")
         self.assertTrue(proc.stderr.strip())
 
+    def test_help_and_invalid_auxiliary_inputs(self):
+        info = subprocess.run([cli, "--help"], capture_output=True, timeout=10, check=True)
+        self.assertIn(b"--fret-hints", info.stdout)
+        self.assertIn(b"--isolate", info.stdout)
+        with wave.open(str(self.wav), "wb") as out:
+            out.setparams((1, 2, 48000, 0, "NONE", ""))
+            out.writeframes(bytes(96000))
+        self.transcribe("--profile", self.wav.with_suffix(".missing"), success=False)
+        hints = self.wav.with_suffix(".json")
+        with hints.open("wb") as dest:
+            dest.truncate(8 * 1024 * 1024 + 1)
+        self.transcribe("--fret-hints", hints, success=False)
+
+    def test_stereo_isolation_silence_and_bad_model(self):
+        with wave.open(str(self.wav), "wb") as out:
+            out.setparams((2, 2, 48000, 0, "NONE", ""))
+            out.writeframes(bytes(192000))
+        self.transcribe("--isolate", self.wav.with_suffix(".missing"), success=False)
+        isolation = Path(__file__).resolve().parents[2] / "models" / "guitar.onnx"
+        if models and isolation.is_file():
+            self.assertEqual(self.transcribe("--isolate", isolation)["notes"], [])
+
     def test_lead_mode_uses_one_detector(self):
         pluck(self.wav, 48000, pitch=329.62756)
         result = self.transcribe("--part", "lead")

@@ -1379,3 +1379,202 @@ TEST_CASE("A 171-event project keeps every timestamp after playback on a differe
         CHECK(saved.notes[i].offsetSec == input.notes[i].offsetSec);
     }
 }
+
+TEST_CASE("Session retries a failed camera analysis without losing captured samples", "[take-edge]")
+{
+    struct Camera final : ca::TakeSession::Video {
+        int attempts = 0;
+        std::vector<cc::FretHint> analyzeHand() override
+        {
+            if (++attempts == 1) throw std::runtime_error("Frame unavailable");
+            return {};
+        }
+    };
+    auto camera = std::make_shared<Camera>();
+    ca::TakeTransport transport(1);
+    ca::TakeSession session(transport);
+    cc::CalibrationSnapshot calibration;
+    calibration.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    const auto send = [&](const char* action) {
+        return session.command(request(action), calibration, 48000, true);
+    };
+    REQUIRE_THROWS_AS(session.attachCamera(camera), std::logic_error);
+    CHECK(send("play")["error"].toString().isNotEmpty());
+    transport.onDeviceStopped();
+    CHECK(send("record")["error"].toString().isNotEmpty());
+    transport.onDeviceAboutToStart(48000);
+    REQUIRE(send("record")["phase"].toString() == "recording");
+    CHECK(send("stop")["phase"].toString() == "error");
+    CHECK(send("retry")["phase"].toString() == "error");
+    REQUIRE(send("clear")["phase"].toString() == "empty");
+    REQUIRE(send("record")["phase"].toString() == "recording");
+    session.attachCamera(camera);
+    REQUIRE_THROWS_AS(session.attachCamera(camera), std::logic_error);
+    const std::vector<float> silence(4800);
+    transport.processCapture(silence.data(), silence.size(), 48000);
+    send("stop");
+    REQUIRE(finishAnalysis(session)["error"].toString() == "Frame unavailable");
+    CHECK(send("undo")["error"].toString().contains("Retry"));
+    CHECK(session.command(timelineRequest("selectTake", {{"takeId", 0}}), calibration, 48000, true)
+          ["error"].toString().isNotEmpty());
+    send("retry");
+    REQUIRE(finishAnalysis(session)["phase"].toString() == "ready");
+    CHECK(session.video() == camera);
+    CHECK(camera->attempts == 2);
+    CHECK(transport.copySamples() == silence);
+    calibration.active = true;
+    CHECK(send("play")["error"].toString().contains("calibration"));
+    CHECK_FALSE(session.playing());
+}
+
+TEST_CASE("A rejected clip edit restores both undo and redo stacks", "[take-edge]")
+{
+    ca::TakeTransport transport;
+    ca::TakeSession session(transport);
+    ca::TakeProject project;
+    project.sampleRate = 8000;
+    project.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    project.samples.resize(8000);
+    session.openProject(project, "Editing");
+    const auto send = [&](const char* action) {
+        return session.command(timelineRequest(action, {{"startSec", .25}, {"endSec", .5}}), {}, 8000, true);
+    };
+    // Park the audio to model the transport being unavailable at commit.
+    // Restore it before the next valid operation, without replacing the tab.
+    ca::TakeTransport::StoredTake audio;
+    const auto refuse = [&](const char* action) {
+        REQUIRE(transport.exchangeStoppedTake(audio));
+        const auto response = send(action);
+        REQUIRE(transport.exchangeStoppedTake(audio));
+        CHECK(response["error"].toString().contains("edit"));
+    };
+    refuse("cut");
+    CHECK_FALSE(static_cast<bool>(session.state()["canUndo"]));
+    CHECK_FALSE(static_cast<bool>(session.state()["canRedo"]));
+    CHECK_FALSE(session.projectDirty());
+    REQUIRE(send("cut")["error"].toString().isEmpty());
+    REQUIRE(transport.sampleCount() == 6000);
+    refuse("undo");
+    CHECK(static_cast<bool>(session.state()["canUndo"]));
+    CHECK_FALSE(static_cast<bool>(session.state()["canRedo"]));
+    REQUIRE(send("undo")["error"].toString().isEmpty());
+    REQUIRE(transport.sampleCount() == 8000);
+    refuse("redo");
+    CHECK(static_cast<bool>(session.state()["canRedo"]));
+    CHECK_FALSE(static_cast<bool>(session.state()["canUndo"]));
+    REQUIRE(send("redo")["error"].toString().isEmpty());
+    CHECK(transport.sampleCount() == 6000);
+}
+
+TEST_CASE("Invalid project metadata cannot displace an active take or dirty its bookmarks", "[take-edge]")
+{
+    ca::TakeTransport transport(60);
+    ca::TakeSession session(transport);
+    ca::TakeProject project;
+    project.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    project.sampleRate = 8000;
+    project.samples.resize(480000);
+    project.bpm = 300;
+    project.beatsPerBar = 3;
+    for (int i = 1; i <= 64; ++i)
+        project.sections.emplace(i, "Marker");
+    session.openProject(project, "Keep");
+    ca::TakeSet set;
+    set.takes.push_back({project, "Invalid", 61});
+    REQUIRE_THROWS_AS(session.openSet(set), std::invalid_argument);
+    project.singleString = 7;
+    REQUIRE_THROWS_AS(session.openProject(project, "Invalid"), std::invalid_argument);
+    project.singleString = 0;
+    project.samples.clear();
+    REQUIRE_THROWS_AS(session.openProject(project, "Invalid"), std::invalid_argument);
+    const auto send = [&](const char* json) {
+        return session.command(juce::JSON::parse(json), {}, 8000, true);
+    };
+    CHECK(send(R"({"action":"selectTake","takeId":1})")["error"].toString().isEmpty());
+    CHECK(send(R"({"action":"section","bar":1,"name":"Marker"})")["error"].toString().isEmpty());
+    CHECK(send(R"({"action":"section","bar":65,"name":""})")["error"].toString().isEmpty());
+    for (auto json : {R"({"action":"section","bar":65,"name":"Overflow"})",
+                      R"({"action":"section","bar":0,"name":false})",
+                      R"({"action":"rhythm","bpm":301,"enabled":true,"beatsPerBar":4})",
+                      R"({"action":"technique","id":1,"technique":12})",
+                      R"({"action":"unknown"})"})
+        CHECK(send(json)["error"].toString().isNotEmpty());
+    CHECK_FALSE(session.projectDirty());
+    CHECK(session.state()["sections"].size() == 64);
+    CHECK(session.state()["projectName"].toString() == "Keep");
+}
+
+TEST_CASE("Practice rendering handles a disappearing instrument and stale play requests", "[take-edge]")
+{
+    ca::TakeTransport transport;
+    ca::PracticePlayback practice(transport);
+    const auto profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    REQUIRE_THROWS_AS(practice.play(nullptr, profile), std::runtime_error);
+    REQUIRE(transport.loadTake(std::vector<float>(4800), 48000));
+    cc::TabNote note;
+    note.id = 1;
+    note.offsetSec = .09;
+    note.original = {2, 8, 1.};
+    note.position = cc::TabPosition{2, 8};
+    note.technique = "b";
+    note.bendSemitones = 1;
+    auto trace = std::make_shared<cc::BendTrace>();
+    trace->cents = {0, 5, std::nullopt, 50, 90};
+    note.bendTrace = trace;
+    const auto tab = cc::TabDocument::restore(6, {note}, 48000, 4800);
+    juce::TemporaryFile missing(".vst3");
+    REQUIRE_THROWS_AS(practice.selectPlugin(true, missing.getFile()), std::invalid_argument);
+    REQUIRE(missing.getFile().create().wasOk());
+    practice.selectPlugin(true, missing.getFile());
+    REQUIRE(missing.getFile().deleteFile());
+    practice.configure(juce::JSON::parse(R"({"mode":"synthesized"})"));
+    practice.play(&tab, profile);
+    practice.pause();
+    practice.play(&tab, profile);
+    REQUIRE(practice.rendering());
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (practice.rendering() && std::chrono::steady_clock::now() < until) {
+        practice.advance();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_FALSE(practice.rendering());
+    CHECK(practice.error.isNotEmpty());
+    CHECK_FALSE(transport.isPlaying());
+    practice.play(&tab, profile);
+    practice.invalidate(false);
+    REQUIRE_THROWS_AS(practice.play(&tab, profile), std::logic_error);
+    CHECK_FALSE(practice.rendering());
+    CHECK(practice.error.isEmpty());
+}
+
+#ifdef CHORALIM_ENABLE_ONNX
+TEST_CASE("Mono and stereo lead isolation leave the original take available when weights are missing",
+          "[take-edge]")
+{
+    auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+#if JUCE_MAC
+    folder = folder.getSiblingFile("Resources");
+#endif
+    const bool installed = folder.getChildFile("guitar.onnx").existsAsFile();
+    cc::CalibrationSnapshot tuning;
+    tuning.profile = cc::makeDefaultGuitarProfile(cc::Tuning{});
+    for (bool stereo : {false, true}) {
+        CAPTURE(stereo);
+        ca::TakeTransport transport(1);
+        ca::TakeSession session(transport);
+        const std::vector<float> silence(4410);
+        std::vector<float> side(stereo ? silence.size() : 0u);
+        session.importAudio(silence, 44100, tuning, 0, "Silence", {}, "lead", std::move(side));
+        const auto finished = finishAnalysis(session);
+        if (installed) {
+            CHECK(finished["phase"].toString() == "ready");
+            CHECK(finished["notes"].size() == 0);
+        } else {
+            CHECK(finished["phase"].toString() == "error");
+            CHECK(finished["error"].toString().contains("model file not found"));
+        }
+        CHECK(transport.sampleRate() == 44100);
+        CHECK(session.snapshotForExport("wav").audio == silence);
+    }
+}
+#endif

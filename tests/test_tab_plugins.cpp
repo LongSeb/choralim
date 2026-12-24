@@ -2,6 +2,7 @@
 #include "TabPluginRender.h"
 #include "../host/worker/TabRenderIpc.h"
 #include "MonitorPaths.h"
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -96,11 +97,122 @@ TEST_CASE("Tab effect preserves stereo ordering and handles partial blocks", "[t
     CHECK(audio == expected);
 }
 
+TEST_CASE("Offline rendering refuses malformed, oversized, and duplicate sessions", "[tab-plugins][host-edge]")
+{
+    CHECK_THROWS_AS(tab::mappingSize(0, 1), std::runtime_error);
+    CHECK_THROWS_AS(tab::mappingSize(tab::maxFrames + 1, 0), std::runtime_error);
+    CHECK_THROWS_AS(tab::mappingSize(1, tab::maxEvents + 1), std::runtime_error);
+    const auto prefix = juce::Uuid().toString().substring(0, 24).toStdString() + "_";
+    for (const auto& token : std::array<std::string, 6>{
+            "bad", prefix + "0", prefix + "a", prefix + "10000_", prefix + "999999999999999999999",
+            prefix + std::to_string(tab::mappingSize(tab::maxFrames, tab::maxEvents) + 1)}) {
+        tab::Mapping bad;
+        CHECK_THROWS_AS(bad.attach(token, true), std::runtime_error);
+        CHECK(bad.header == nullptr);
+    }
+
+    tab::Mapping owner;
+    const auto token = prefix + std::to_string(tab::mappingSize(1, 0));
+    owner.attach(token, true);
+    owner.header->frames = 1;
+    {
+        tab::Mapping duplicate;
+        CHECK_THROWS_AS(duplicate.attach(token, true), std::runtime_error);
+    }
+    tab::Mapping reader;
+    reader.attach(token, false);
+    CHECK(reader.header->frames == 1);
+    CHECK(reader.header->magic == tab::protocolMagic);
+    CHECK(reader.header->result.load() == tab::Result::waiting);
+}
+
+TEST_CASE("Tab worker validates ordered event data before loading a plug-in", "[tab-plugins][host-edge]")
+{
+    auto invoke = [](const juce::String& token) {
+        juce::ChildProcess worker;
+        REQUIRE(worker.start(juce::StringArray{workerPath, "--render-tab", token}, 0));
+        const bool done = worker.waitForProcessToFinish(10000);
+        if (!done) worker.kill();
+        REQUIRE(done);
+        REQUIRE(worker.getExitCode() == 1);
+    };
+    invoke("missing");
+    const juce::TemporaryFile absent(".vst3");
+    auto submit = [&](tab::Event second) {
+        constexpr std::uint32_t frames = 32;
+        const auto bytes = tab::mappingSize(frames, 2);
+        const auto token = juce::Uuid().toString().substring(0, 24) + "_" + juce::String(static_cast<int>(bytes));
+        tab::Mapping request;
+        request.attach(token.toStdString(), true);
+        auto& job = *request.header;
+        job.frames = frames;
+        job.rate = 48000;
+        job.eventCount = 2;
+        absent.getFile().getFullPathName().copyToUTF8(job.instrument, sizeof(job.instrument));
+        request.events()[0] = {1, {0xe0, 0, 64}};
+        request.events()[1] = second;
+        job.result.store(tab::Result::ready, std::memory_order_release);
+        invoke(token);
+        return job.result.load(std::memory_order_acquire);
+    };
+    CHECK(submit({0, {0xe0, 0, 64}}) == tab::Result::invalid);
+    CHECK(submit({33, {0x80, 0, 0}}) == tab::Result::invalid);
+    CHECK(submit({1, {0xb0, 0, 0}}) == tab::Result::invalid);
+    CHECK(submit({1, {0x90, 128, 0}}) == tab::Result::invalid);
+    CHECK(submit({1, {0xe0, 0, 128}}) == tab::Result::invalid);
+    // An end-of-buffer release on channel 16 is legal. The missing plug-in
+    // must be reported only after validating the entire event stream.
+    CHECK(submit({32, {0x8f, 127, 0}}) == tab::Result::instrument);
+}
+
+TEST_CASE("A rejected instrument leaves stereo intact after scheduling overlapping events", "[tab-plugins][host-edge]")
+{
+    const auto gain = gainFixture();
+    if (gain.isEmpty()) SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 fixture.");
+    // A non-instrument fixture rejects every request after event validation.
+    // Probe a re-strike, fractional pitch, independent bend channels, a
+    // clipped end time and invalid inputs without synthesizing any audio.
+    const std::array voices{
+        TabVoice{.010, .030, 60, 1, 0, 1},
+        TabVoice{0, .020, 60.25, .5, 2, 1},
+        TabVoice{0, .010, 60, .5, 0, 0},
+        TabVoice{0, .012, 60, .5, 0, 0, {0.f, 300.f, -300.f}, .004},
+        TabVoice{-1., .010, 60, .5},
+        TabVoice{0, NAN, 60, .5},
+        TabVoice{0, .010, 128, .5},
+        TabVoice{0, .010, 60, 0}
+    };
+    auto audio = impulses();
+    CHECK_THROWS_WITH(renderTabPlugins(voices, audio, 48000, 1, gain, {}),
+                      "Could not open this VST3 as a MIDI instrument.");
+    CHECK(audio == impulses());
+}
+
+TEST_CASE("Offline effects bound overloads and discard both channels on nonfinite output", "[tab-plugins][host-edge]")
+{
+    const auto gain = gainFixture();
+    if (gain.isEmpty()) SKIP("Set CHORALIM_TEST_GAIN_VST3 to the half-gain VST3 fixture.");
+    auto audio = impulses();
+    audio[0][0] = -4;
+    audio[1][0] = 4;
+    renderTabPlugins({}, audio, 48000, 1, {}, gain);
+    CHECK(audio[0][0] == -1.f);
+    CHECK(audio[1][0] == 1.f);
+    audio[1].back() = std::numeric_limits<float>::infinity();
+    const auto prior = audio;
+    CHECK_THROWS_WITH(renderTabPlugins({}, audio, 48000, 1, {}, gain),
+                      "The plug-in returned invalid audio.");
+    CHECK(audio == prior);
+}
+
 // Probe fixture emits a +/- 0.5 impulse for MIDI on/off on the left and
 // sampleRate / 96000 on the right, with 29 samples of reported latency.
 TEST_CASE("Instrument events retain timeline position through speed, latency and gain", "[tab-plugins][fixture]")
 {
-    const auto probe = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_EVENT_VST3", {});
+    auto probe = juce::SystemStats::getEnvironmentVariable("CHORALIM_TEST_EVENT_VST3", {});
+#ifdef CHORALIM_BUILTIN_EVENT_VST3
+    if (probe.isEmpty()) probe = CHORALIM_BUILTIN_EVENT_VST3;
+#endif
     if (probe.isEmpty()) SKIP("Set CHORALIM_TEST_EVENT_VST3 to the MIDI event probe fixture.");
     const auto gain = gainFixture();
     const std::array voices{ TabVoice{ 0.01, 0.0225, 60, 0.75, 0, 1 } };
