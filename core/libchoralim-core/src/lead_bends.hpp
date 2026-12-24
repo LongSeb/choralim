@@ -178,11 +178,19 @@ inline std::optional<PartialPitch> partialPitch(const FeatureFrame& frame, doubl
     }
     std::array<double, 6> pitches{};
     std::size_t count = 0;
-    for (const auto& p : strongest)
-        if (p.magnitude > .025 * level)
-            pitches[count++] = 12 * std::log2(p.hz / baseHz);
+    // Insert at most six votes in pitch order. This also keeps the range
+    // statically bounded on libstdc++ versions with a 16-element sort tail.
+    for (const auto& p : strongest) {
+        if (!(p.magnitude > .025 * level)) continue;
+        const double value = 12 * std::log2(p.hz / baseHz);
+        auto i = count++;
+        while (i > 0 && pitches[i - 1] > value) {
+            pitches[i] = pitches[i - 1];
+            --i;
+        }
+        pitches[i] = value;
+    }
     if (count < 2) return {};
-    std::ranges::sort(std::span{pitches}.first(count));
     const double centre = .5 * (pitches[(count - 1) / 2] + pitches[count / 2]);
     std::size_t support = 0;
     for (std::size_t i = 0; i < count; ++i)
